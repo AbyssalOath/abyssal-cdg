@@ -48,7 +48,7 @@
 use crate::cdg::{CdgColor, CdgWriter, TilePixels, BLANK_TILE, SAFE_COLS};
 use crate::font;
 use crate::lyrics::{
-    backing_display_windows, countdown_window, countdown_window_between, effective_singer_label,
+    backing_display_windows, countdown_window, effective_singer_label, intro_countdown_window,
     singer_legend, word_timings, CountdownMode, LeadInMode, LeadInSettings, Singer, TimedLine,
     TimingSettings, SUNG_LINGER_SECS,
 };
@@ -883,12 +883,12 @@ pub fn title_card_end(timed_lines: &[TimedLine]) -> f64 {
 pub const TITLE_CARD_SECS: f64 = 5.0;
 
 /// The first line has to start at least this late for the title card to
-/// show in full *and* the intro countdown to show after it (a countdown
-/// needs a gap of `countdown_gap_threshold` after the card - see
-/// `lyrics::countdown_window_between`). Songs whose first line starts
-/// sooner get the Auto lead-in.
+/// show in full *and* the intro countdown to show (it needs
+/// `countdown_gap_threshold` seconds from the start of the song, and may
+/// run under the card - see `lyrics::intro_countdown_window`). Songs whose
+/// first line starts sooner get the Auto lead-in.
 pub fn lead_in_threshold(timing: &TimingSettings) -> f64 {
-    TITLE_CARD_SECS + timing.countdown_gap_threshold
+    TITLE_CARD_SECS.max(timing.countdown_gap_threshold)
 }
 
 /// Seconds of silence an export adds to the start of the song (0.0 for
@@ -1132,6 +1132,48 @@ fn schedule_countdown_dots(
     }
 }
 
+/// Clears the title/artist intro card's rows.
+fn clear_title_card(w: &mut CdgWriter) {
+    clear_band(w, TITLE_ROW, PREFERRED_SCALE);
+    clear_row(w, ARTIST_ROW);
+    clear_row(w, LEGEND_ROW);
+}
+
+/// [`schedule_countdown_dots`] for the intro countdown, which can overlap
+/// the title card: when `card_clear_at` is given, the card is cleared at
+/// that time, in order with the dots (the writer only moves forward).
+fn schedule_intro_countdown(
+    w: &mut CdgWriter,
+    lane: &mut BackingLane,
+    cd_start: f64,
+    cd_end: f64,
+    lit_color: u8,
+    card_clear_at: Option<f64>,
+) {
+    let mut card_clear_at = card_clear_at;
+    let mut clear_card_by = |w: &mut CdgWriter, lane: &mut BackingLane, t: f64| {
+        if let Some(at) = card_clear_at.filter(|&at| at <= t) {
+            lane.advance(w, at);
+            clear_title_card(w);
+            card_clear_at = None;
+        }
+    };
+    clear_card_by(w, lane, cd_start);
+    lane.advance(w, cd_start);
+    let cols = countdown_columns();
+    for &col in &cols {
+        draw_countdown_dot(w, col, PREVIEW);
+    }
+    for (k, &col) in cols.iter().enumerate() {
+        let t = cd_start + (k as f64) * (cd_end - cd_start) / 4.0;
+        clear_card_by(w, lane, t);
+        lane.advance(w, t);
+        draw_countdown_dot(w, col, lit_color);
+    }
+    // A card still up after the last dot lit (it ends before `cd_end`).
+    clear_card_by(w, lane, f64::INFINITY);
+}
+
 /// A page layout's slot row for line `i` (see [`PageGeometry`]): lines fill
 /// the slots top to bottom from the first line of their page, wrapping
 /// around - line `k` of a page reuses the slot line `k - n` just left.
@@ -1352,29 +1394,39 @@ pub fn render_cdg_with_settings(
         && timed_lines
             .first()
             .is_some_and(|first| card_end >= first.start);
-    if has_card && !card_clear_with_first_line {
-        lane.advance(&mut w, card_end);
-        clear_band(&mut w, TITLE_ROW, PREFERRED_SCALE);
-        clear_row(&mut w, ARTIST_ROW);
-        clear_row(&mut w, LEGEND_ROW);
-    }
+    let clear_card = has_card && !card_clear_with_first_line;
 
-    // If there's a long stretch between the title card fading (or, if
-    // there's no title/artist, the equivalent point in the intro) and the
-    // first line actually starting, show the same "get ready" countdown
-    // used for mid-song breaks instead of leaving a blank screen. This must
-    // not be gated on title/artist being present - a long instrumental
-    // intro deserves the countdown either way (matches `video.rs`, which
-    // never gated this on the title card).
-    if let Some(first) = timed_lines.first() {
-        if let Some((cd_start, cd_end)) =
-            countdown_window_between(card_end, first.start, first.countdown_mode, timing_settings)
-        {
+    // The intro "get ready" countdown before the first line (see
+    // `lyrics::intro_countdown_window`) - not gated on title/artist being
+    // present, since a long instrumental intro deserves it either way. It
+    // can start while the title card is still up (its dots are on their own
+    // row, below the card), so the card's clear is slotted in among the
+    // dots in time order.
+    let intro_countdown = timed_lines
+        .first()
+        .and_then(|first| intro_countdown_window(first, timing_settings).map(|cd| (first, cd)));
+    match intro_countdown {
+        Some((first, (cd_start, cd_end))) => {
             let (_, highlight_idx) = palette.singer_colors(first.singer);
-            schedule_countdown_dots(&mut w, &mut lane, cd_start, cd_end, highlight_idx);
-            lane.advance(&mut w, cd_end);
-            clear_row(&mut w, COUNTDOWN_ROW);
+            let card_clear_at = clear_card.then_some(card_end);
+            schedule_intro_countdown(
+                &mut w,
+                &mut lane,
+                cd_start,
+                cd_end,
+                highlight_idx,
+                card_clear_at,
+            );
+            // No clear at `cd_end`: the first line's own early-start batch
+            // clears the dots (classic: COUNTDOWN_ROW; pages: every row
+            // outside the slots), like after a mid-song countdown. Moving
+            // the stream to `cd_end` first would draw the line late.
         }
+        None if clear_card => {
+            lane.advance(&mut w, card_end);
+            clear_title_card(&mut w);
+        }
+        None => {}
     }
 
     for (i, line) in timed_lines.iter().enumerate() {
@@ -1541,20 +1593,22 @@ pub fn render_cdg_with_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lyrics::countdown_window_between;
 
     #[test]
     fn lead_in_only_for_songs_whose_lyrics_start_too_soon() {
         let timing = TimingSettings::default();
         let auto = LeadInSettings::default();
+        assert_eq!(auto.secs, 5.0);
         let threshold = lead_in_threshold(&timing);
-        assert_eq!(threshold, TITLE_CARD_SECS + timing.countdown_gap_threshold);
-        assert_eq!(lead_in_secs(&auto, Some(0.3), &timing), auto.secs);
         assert_eq!(
-            lead_in_secs(&auto, Some(threshold - 0.01), &timing),
-            auto.secs
+            threshold, 5.0,
+            "the card's 5s, and the default countdown gap"
         );
-        // A long enough instrumental intro already fits the card + countdown.
-        assert_eq!(lead_in_secs(&auto, Some(threshold), &timing), 0.0);
+        assert_eq!(lead_in_secs(&auto, Some(0.3), &timing), 5.0);
+        assert_eq!(lead_in_secs(&auto, Some(4.99), &timing), 5.0);
+        // A first line at 5s+ already fits the card and countdown.
+        assert_eq!(lead_in_secs(&auto, Some(5.0), &timing), 0.0);
         assert_eq!(lead_in_secs(&auto, Some(30.0), &timing), 0.0);
         // Nothing timed yet, or Off: none.
         assert_eq!(lead_in_secs(&auto, None, &timing), 0.0);
@@ -1573,28 +1627,55 @@ mod tests {
             countdown_gap_threshold: 8.0,
             ..timing
         };
-        assert_eq!(lead_in_secs(&auto, Some(12.0), &strict), auto.secs);
+        assert_eq!(lead_in_threshold(&strict), 8.0);
+        assert_eq!(lead_in_secs(&auto, Some(6.0), &strict), 5.0);
     }
 
     #[test]
-    fn default_lead_in_makes_room_for_the_card_and_the_intro_countdown() {
-        // A song whose first line starts right away: after the default
-        // lead-in, the title card shows in full and the countdown follows.
+    fn default_lead_in_gives_the_card_and_a_countdown_under_it() {
+        // Lyrics right at the start: after the 5s lead-in, the card shows
+        // for its full 5s and the countdown runs under its last 4.
         let timing = TimingSettings::default();
         let lead = lead_in_secs(&LeadInSettings::default(), Some(0.0), &timing);
         let first = TimedLine::new("go".to_string(), lead, lead + 2.0, Singer::Default);
-        let card_end = title_card_end(std::slice::from_ref(&first));
-        assert_eq!(card_end, TITLE_CARD_SECS);
-        assert!(
-            countdown_window_between(card_end, first.start, CountdownMode::Auto, &timing).is_some()
+        assert_eq!(
+            title_card_end(std::slice::from_ref(&first)),
+            TITLE_CARD_SECS
         );
-        // Without it, no room for either.
+        assert_eq!(intro_countdown_window(&first, &timing), Some((1.0, 5.0)));
+        // Without it: no room for the countdown.
         let unpadded = TimedLine::new("go".to_string(), 0.3, 2.0, Singer::Default);
-        let card_end = title_card_end(std::slice::from_ref(&unpadded));
+        assert_eq!(intro_countdown_window(&unpadded, &timing), None);
+        // A first line at 7s (no lead-in needed) gets one too, from 3s -
+        // it used to be measured from the card's end and miss out.
+        let seven = TimedLine::new("go".to_string(), 7.0, 9.0, Singer::Default);
+        assert_eq!(intro_countdown_window(&seven, &timing), Some((3.0, 7.0)));
+    }
+
+    #[test]
+    fn cdg_intro_countdown_runs_under_the_title_card() {
+        use crate::cdg_decode::CdgPlayback;
+        let mut l = crate::lyrics::LyricLine::new("hello there");
+        l.sing_end_override = Some(7.0);
+        let first = TimedLine::from_line(&l, 5.3, 7.0);
+        let bytes = render_cdg(&[first], 9.0, &Palette::default(), Some("My Song"), None);
+        let mut pb = CdgPlayback::new(bytes);
+        let mut frame = |t: f64| {
+            pb.seek(t);
+            pb.rgba()
+        };
+        let diff =
+            |a: &[u8], b: &[u8]| a.chunks(4).zip(b.chunks(4)).filter(|(x, y)| x != y).count();
+        let card_only = frame(1.0); // countdown starts at 1.3
+        let card_and_dots = frame(2.0);
+        let dots_lit_more = frame(4.5);
+        let card_gone = frame(5.15);
         assert!(
-            countdown_window_between(card_end, unpadded.start, CountdownMode::Auto, &timing)
-                .is_none()
+            diff(&card_only, &card_and_dots) > 0,
+            "dots appear under the card"
         );
+        assert!(diff(&card_and_dots, &dots_lit_more) > 0, "dots count down");
+        assert!(diff(&dots_lit_more, &card_gone) > 300, "card cleared at 5s");
     }
 
     #[test]

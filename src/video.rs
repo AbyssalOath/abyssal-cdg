@@ -24,10 +24,9 @@
 use crate::lyrics::MAX_BLOCK_LINES;
 use crate::lyrics::{
     active_backing_line, backing_display_windows, backing_line_alpha, countdown_window,
-    countdown_window_between, current_line_wipe_fraction, effective_singer_label,
-    group_into_blocks, hide_upcoming_lines, normalize_text, reveal_fade_alpha,
-    rolling_preview_lines, singer_legend, slot_fade_alpha, sung_line_fade_alpha, Singer, TimedLine,
-    TimingSettings,
+    current_line_wipe_fraction, effective_singer_label, group_into_blocks, hide_upcoming_lines,
+    intro_countdown_window, normalize_text, reveal_fade_alpha, rolling_preview_lines,
+    singer_legend, slot_fade_alpha, sung_line_fade_alpha, Singer, TimedLine, TimingSettings,
 };
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use anyhow::{anyhow, bail, Context, Result};
@@ -960,20 +959,28 @@ fn render_frame(
                 1.0,
             );
         }
+        // The intro countdown can start while the card is still up (see
+        // `lyrics::intro_countdown_window`) - its dots sit near the top,
+        // clear of the card's text. The first block's reveal waits for
+        // the card to go, below.
+        if let Some(first) = timed_lines.first().filter(|f| t < f.start) {
+            if let Some((cd_start, cd_end)) = intro_countdown_window(first, timing_settings) {
+                if t >= cd_start {
+                    let (_, highlight) = palette.singer_colors(first.singer);
+                    let lit = countdown_lit_count(cd_start, cd_end, t);
+                    draw_countdown_dots(canvas, w, h, lit, highlight, palette.preview);
+                }
+            }
+        }
         return;
     }
 
-    // Between the title card fading and the first line actually starting:
-    // if that gap is long, show the same "get ready" countdown used for
-    // mid-song breaks, instead of just sitting on a blank screen.
+    // Before the first line starts (and after any title card): the same
+    // "get ready" countdown used for mid-song breaks, instead of just
+    // sitting on a blank screen.
     if let Some(first) = timed_lines.first() {
         if t < first.start {
-            if let Some((cd_start, cd_end)) = countdown_window_between(
-                card_end,
-                first.start,
-                first.countdown_mode,
-                timing_settings,
-            ) {
+            if let Some((cd_start, cd_end)) = intro_countdown_window(first, timing_settings) {
                 if t >= cd_start {
                     let (_, highlight) = palette.singer_colors(first.singer);
                     let lit = countdown_lit_count(cd_start, cd_end, t);
@@ -997,7 +1004,17 @@ fn render_frame(
                         w,
                         h,
                         max_width,
-                        reveal_fade_alpha(cd_start, t),
+                        // Fades in from when it first appears: the
+                        // countdown's start, or the card's end if the
+                        // countdown began under the card.
+                        reveal_fade_alpha(
+                            if has_title_card {
+                                cd_start.max(card_end)
+                            } else {
+                                cd_start
+                            },
+                            t,
+                        ),
                     );
                 }
             }
@@ -2061,6 +2078,57 @@ mod tests {
         let female_start = "Male   ".chars().count();
         assert_eq!(colors[female_start].r, palette.female_unsung.r);
         assert_eq!(colors[female_start].g, palette.female_unsung.g);
+    }
+
+    #[test]
+    fn intro_countdown_dots_draw_under_the_title_card() {
+        // A first line at 5.3s (e.g. after a 5s lead-in): its countdown
+        // runs 1.3-5.3s, while the card is up until 5s.
+        let mut lines = vec![LyricLine::new("hello")];
+        lines[0].start = Some(5.3);
+        let timed = resolve_timing(&lines, Some(9.0));
+        let blocks = group_into_blocks(&timed);
+        let palette = test_palette();
+        let regular = FontArc::try_from_slice(DEJAVU_REGULAR).unwrap();
+        let bold = FontArc::try_from_slice(DEJAVU_BOLD).unwrap();
+        let card_end = crate::export::title_card_end(&timed);
+        let (w, h) = (320usize, 180usize);
+        let render_at = |t: f64| -> Canvas {
+            let mut canvas = Canvas::new(w, h);
+            canvas.fill(palette.background);
+            render_frame(
+                &mut canvas,
+                &regular,
+                &bold,
+                &timed,
+                &[],
+                &blocks,
+                &palette,
+                Some("Song"),
+                None,
+                card_end,
+                t,
+                &TimingSettings::default(),
+                false,
+                None,
+            );
+            canvas
+        };
+        // Non-background pixels in the dots' band near the top (around
+        // h * 0.12), clear of the card's text.
+        let bg = [
+            palette.background.r,
+            palette.background.g,
+            palette.background.b,
+        ];
+        let dots_band = |c: &Canvas| -> usize {
+            c.buf[..w * (h * 20 / 100) * 3]
+                .chunks(3)
+                .filter(|p| *p != bg)
+                .count()
+        };
+        assert_eq!(dots_band(&render_at(1.0)), 0, "before the countdown");
+        assert!(dots_band(&render_at(3.0)) > 0, "dots under the card");
     }
 
     #[test]

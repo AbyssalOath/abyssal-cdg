@@ -391,10 +391,12 @@ begins - a heads-up so the singer knows to get ready. Each dot lights up at
 the start of its own quarter of that window and then stays lit, so by the
 time the next line actually starts all 4 have been visibly lit for a moment
 rather than the last one flashing on for a single instant right as the line
-changes. The same indicator also appears if there's a long instrumental
-intro before the very first line (after the title card fades), so a long
-intro doesn't just sit on a blank screen with no clue when the singing
-starts. This is based on an estimate of how long each line takes to sing
+changes. The same indicator also appears before the very first line when
+it starts at least that long (~5 seconds) into the song, so an
+instrumental intro doesn't leave the singer with no clue when the singing
+starts. It can run while the title card is still up - the dots sit apart
+from the card's text - so a first line at, say, 7 seconds gets its
+countdown from 3 seconds. This is based on an estimate of how long each line takes to sing
 (word count x a rough seconds-per-word figure), unless you've tapped/set
 that line's end explicitly (see below).
 
@@ -841,14 +843,15 @@ line. **Intro lead-in** (under the song title/artist fields) fixes that
 on export by adding silence to the start of the song:
 
 - **Auto** (the default for new projects) adds the silence only when the
-  first line starts too soon for the 5-second title card *and* the
-  countdown after it - before 5 seconds plus the countdown threshold
-  (Timing settings; 10 seconds by default). Songs with a long enough
+  first line starts too soon for the 5-second title card and the
+  countdown - before 5 seconds (or the countdown threshold in Timing
+  settings, if you've raised it past 5). Songs with a long enough
   instrumental intro are left alone.
-- The length is adjustable (1-30 seconds, **10** by default). 10 seconds
-  fits the title card and the countdown; the note under the setting says
-  if a shorter length is too short for the countdown, and shows where the
-  first line ends up.
+- The length is adjustable (1-30 seconds, **5** by default). 5 seconds
+  shows the title card in full, with the countdown dots counting down
+  under its last 4 seconds into the first line. The note under the
+  setting says if a shorter length is too short for the countdown, and
+  shows where the first line ends up.
 - **Off** leaves the exported audio exactly as it is.
 
 Every file an export writes gets the same lead-in, so they stay in sync:

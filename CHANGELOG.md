@@ -16,14 +16,25 @@ ready" countdown: exports can add a few seconds of silence to the start.
 
 - **Intro lead-in.** Songs whose lyrics start right away now get time for
   the title card and the "get ready" countdown: on export, silence is
-  added to the start of the song (10 seconds by default, adjustable from
+  added to the start of the song (5 seconds by default, adjustable from
   1 to 30) and every exported time moves with it, so the audio, `.cdg`,
   video, zip, stems and lyric files all stay in sync. **Auto** only adds
-  it when the first line starts too soon for the card and countdown;
-  **Off** leaves the audio exactly as it is. Your audio file, the
-  project's timing and the live preview don't change. New projects
-  default to Auto; projects saved before this open with it Off. Under
-  the song title/artist fields. See FEATURES.md.
+  it when the first line starts before 5 seconds; **Off** leaves the
+  audio exactly as it is. Your audio file, the project's timing and the
+  live preview don't change. New projects default to Auto; projects
+  saved before this open with it Off. Under the song title/artist
+  fields. See FEATURES.md.
+
+### Fixed
+
+- **No "get ready" countdown before a first line less than 10 seconds
+  in.** The intro countdown only started after the 5-second title card
+  was gone, so a song with a 5-9 second intro got no countdown. It's now
+  measured from the start of the song and can run while the title card
+  is up, in the `.cdg`, the video and the live preview.
+- **The first line could be drawn late after an intro countdown in the
+  `.cdg`.** The stream moved to the line's start before drawing it, rather
+  than drawing it just ahead of time as every other line is.
 
 ## [0.3.0] - 2026-11-19
 

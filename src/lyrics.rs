@@ -402,9 +402,10 @@ pub enum LeadInMode {
     Off,
 }
 
-/// The default [`LeadInSettings::secs`]: the 5s title card plus a 5s gap
-/// (the default countdown threshold), so the intro countdown shows.
-pub const DEFAULT_LEAD_IN_SECS: f64 = 10.0;
+/// The default [`LeadInSettings::secs`]: long enough for the 5s title card,
+/// with the intro countdown running under its last 4 seconds (see
+/// [`intro_countdown_window`]).
+pub const DEFAULT_LEAD_IN_SECS: f64 = 5.0;
 /// The range [`LeadInSettings::secs`] is clamped to.
 pub const MIN_LEAD_IN_SECS: f64 = 1.0;
 pub const MAX_LEAD_IN_SECS: f64 = 30.0;
@@ -2332,10 +2333,8 @@ pub fn group_into_blocks(timed_lines: &[TimedLine]) -> Vec<Vec<usize>> {
 ///
 /// This is the general form shared by two call sites: the gap between one
 /// line's estimated singing end and the next line's start ([`countdown_window`]),
-/// and the gap between the title card fading (or song start, if there's no
-/// title card) and the first lyric line's start - used by the CDG exporter,
-/// the video exporter, and the live preview, so all three agree on when the
-/// intro countdown appears.
+/// and the gap between the song's start and the first lyric line's start
+/// ([`intro_countdown_window`]).
 ///
 /// `mode` is the [`CountdownMode`] of whichever line begins at `next_start`
 /// (the one the countdown announces) - `Suppress` always returns `None`
@@ -2360,6 +2359,17 @@ pub fn countdown_window_between(
     } else {
         None
     }
+}
+
+/// The intro "get ready" countdown before the first main line, if any: the
+/// same rule as a mid-song break, measured from the start of the song. It
+/// may overlap the title card (which shows for the first 5 seconds) - the
+/// renderers draw the dots clear of the card - so a song whose first line
+/// starts at 5-10 seconds still gets its countdown, and so does one given
+/// a short export lead-in. Shared by the CDG exporter, the video exporter
+/// and the live preview.
+pub fn intro_countdown_window(first: &TimedLine, settings: &TimingSettings) -> Option<(f64, f64)> {
+    countdown_window_between(0.0, first.start, first.countdown_mode, settings)
 }
 
 /// If a line has a long enough musical break before the *next* line starts,

@@ -2260,6 +2260,35 @@ fn run_export(
     outcomes
 }
 
+/// How many of the 4 countdown dots are lit at `t` in a countdown from
+/// `cd_start` to `cd_end` - one per quarter, matching the video's.
+fn countdown_lit(cd_start: f64, cd_end: f64, t: f64) -> usize {
+    let frac = ((t - cd_start) / (cd_end - cd_start).max(0.001)).clamp(0.0, 1.0);
+    ((frac * 4.0).floor() as i32 + 1).clamp(0, 4) as usize
+}
+
+/// The live preview's row of 4 "get ready" countdown dots, `lit` of them in
+/// `highlight` and the rest in `dim`.
+fn preview_countdown_dots(
+    ui: &mut egui::Ui,
+    s: f32,
+    width: f32,
+    lit: usize,
+    highlight: egui::Color32,
+    dim: egui::Color32,
+) {
+    ui.horizontal(|ui| {
+        ui.add_space(width / 2.0 - 40.0 * s);
+        for dot in 0..4 {
+            let color = if dot < lit { highlight } else { dim };
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(14.0 * s, 14.0 * s), egui::Sense::hover());
+            ui.painter().circle_filled(rect.center(), 6.0 * s, color);
+            ui.add_space(8.0 * s);
+        }
+    });
+}
+
 /// Hover text for the "Intro lead-in" setting.
 const LEAD_IN_HOVER: &str =
     "Adds silence to the start of the exported song when the lyrics start right away, so \
@@ -7088,44 +7117,50 @@ impl KaraokeApp {
                             egui::RichText::new(video::CREDIT_TEXT).size(unit * 0.028),
                         );
                     }
+                    // The intro countdown can start while the card is still
+                    // up (see `lyrics::intro_countdown_window`); the first
+                    // block's reveal waits for the card to go, below.
+                    if let Some(first) = timed.first().filter(|f| t < f.start) {
+                        if let Some((cd_start, cd_end)) =
+                            lyrics::intro_countdown_window(first, &self.timing_settings)
+                        {
+                            if t >= cd_start {
+                                let (_, highlight) = self.singer_colors(first.singer);
+                                ui.add_space(10.0 * s);
+                                preview_countdown_dots(
+                                    ui,
+                                    s,
+                                    width,
+                                    countdown_lit(cd_start, cd_end, t),
+                                    highlight,
+                                    self.color_preview,
+                                );
+                            }
+                        }
+                    }
                     return;
                 }
 
-                // Between the title card fading (or song start, if there's
-                // no title card) and the first lyric line actually
-                // starting: show the same "get ready" countdown used for
+                // Before the first lyric line starts (and after any title
+                // card): show the same "get ready" countdown used for
                 // mid-song breaks and the exported files, instead of
                 // sitting on the generic "nothing timed yet" note icon.
                 if let Some(first) = timed.first() {
                     if t < first.start {
-                        if let Some((cd_start, cd_end)) = lyrics::countdown_window_between(
-                            card_end,
-                            first.start,
-                            first.countdown_mode,
-                            &self.timing_settings,
-                        ) {
+                        if let Some((cd_start, cd_end)) =
+                            lyrics::intro_countdown_window(first, &self.timing_settings)
+                        {
                             if t >= cd_start {
-                                let frac = ((t - cd_start) / (cd_end - cd_start).max(0.001))
-                                    .clamp(0.0, 1.0);
-                                let lit = ((frac * 4.0).floor() as i32 + 1).clamp(0, 4) as usize;
                                 let (_, highlight) = self.singer_colors(first.singer);
                                 ui.add_space(10.0 * s);
-                                ui.horizontal(|ui| {
-                                    ui.add_space(width / 2.0 - 40.0 * s);
-                                    for dot in 0..4 {
-                                        let color = if dot < lit {
-                                            highlight
-                                        } else {
-                                            self.color_preview
-                                        };
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(14.0 * s, 14.0 * s),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().circle_filled(rect.center(), 6.0 * s, color);
-                                        ui.add_space(8.0 * s);
-                                    }
-                                });
+                                preview_countdown_dots(
+                                    ui,
+                                    s,
+                                    width,
+                                    countdown_lit(cd_start, cd_end, t),
+                                    highlight,
+                                    self.color_preview,
+                                );
 
                                 // Reveal the first block's lines too, same
                                 // idea as the mid-song countdown's reveal -
@@ -7138,7 +7173,15 @@ impl KaraokeApp {
                                     .cloned()
                                     .unwrap_or_else(|| vec![0]);
                                 let lyric_family = self.lyric_font_family();
-                                let reveal_alpha = lyrics::reveal_fade_alpha(cd_start, t);
+                                // From when it first appears: the countdown's
+                                // start, or the card's end if the countdown
+                                // began under the card.
+                                let shown_from = if has_title_card {
+                                    cd_start.max(card_end)
+                                } else {
+                                    cd_start
+                                };
+                                let reveal_alpha = lyrics::reveal_fade_alpha(shown_from, t);
                                 ui.add_space(10.0 * s);
                                 if reveal_alpha > 0.0 {
                                     for &idx in &block {
@@ -11059,15 +11102,15 @@ mod tests {
         let note = lead_in_note(&auto, None, &timing);
         assert!(note.contains("once lines are timed"), "{note}");
         let note = lead_in_note(&auto, Some(0.5), &timing);
-        assert!(note.contains("10.0s of silence"), "{note}");
-        assert!(note.contains("00:10.50"), "{note}");
+        assert!(note.contains("5.0s of silence"), "{note}");
+        assert!(note.contains("00:05.50"), "{note}");
         assert!(!note.contains("Too short"), "{note}");
         let note = lead_in_note(&auto, Some(25.0), &timing);
         assert!(note.starts_with("Not needed"), "{note}");
-        let short = lyrics::LeadInSettings { secs: 5.0, ..auto };
+        let short = lyrics::LeadInSettings { secs: 2.0, ..auto };
         let note = lead_in_note(&short, Some(0.5), &timing);
         assert!(
-            note.contains("Too short for the countdown - use at least 9.5s"),
+            note.contains("Too short for the countdown - use at least 4.5s"),
             "{note}"
         );
     }
@@ -11158,14 +11201,14 @@ mod tests {
         assert!(
             outcomes
                 .iter()
-                .any(|o| o.label == "Paired audio (+10.0s lead-in)"),
+                .any(|o| o.label == "Paired audio (+5.0s lead-in)"),
             "{report:?}"
         );
         let lrc = std::fs::read_to_string(out.join("Song.lrc")).unwrap();
-        assert!(lrc.contains("[00:10.50]"), "{lrc}");
+        assert!(lrc.contains("[00:05.50]"), "{lrc}");
         let paired = hound::WavReader::open(out.join("Song.wav")).unwrap();
         let secs = paired.duration() as f64 / paired.spec().sample_rate as f64;
-        assert!((secs - 13.0).abs() < 0.01, "padded length {secs}");
+        assert!((secs - 8.0).abs() < 0.01, "padded length {secs}");
         // Our padded temp copy is cleaned up.
         let prefix = format!("abyssal-cdg-leadin-{}-", std::process::id());
         let leftover = std::fs::read_dir(std::env::temp_dir())
