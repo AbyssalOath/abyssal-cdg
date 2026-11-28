@@ -71,7 +71,8 @@ once you know your way around.
   16-color palette.
 - Overlapping **backing vocals** in their own lane.
 - Background image or video, custom fonts, text outline/shadow, an outro
-  card.
+  card, and an optional intro lead-in so songs that start right away
+  still get their title card and countdown.
 - A live preview that can switch to the **exact** `.cdg` output.
 
 **Exports** (any combination at once, or a batch of saved projects)

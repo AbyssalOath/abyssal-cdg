@@ -7,6 +7,24 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-28
+
+Songs whose lyrics start right away now get their title card and "get
+ready" countdown: exports can add a few seconds of silence to the start.
+
+### Added
+
+- **Intro lead-in.** Songs whose lyrics start right away now get time for
+  the title card and the "get ready" countdown: on export, silence is
+  added to the start of the song (10 seconds by default, adjustable from
+  1 to 30) and every exported time moves with it, so the audio, `.cdg`,
+  video, zip, stems and lyric files all stay in sync. **Auto** only adds
+  it when the first line starts too soon for the card and countdown;
+  **Off** leaves the audio exactly as it is. Your audio file, the
+  project's timing and the live preview don't change. New projects
+  default to Auto; projects saved before this open with it Off. Under
+  the song title/artist fields. See FEATURES.md.
+
 ## [0.3.0] - 2026-11-19
 
 Give every custom singer their own color: songs with several named

@@ -111,6 +111,12 @@ pub struct ProjectFile {
     /// `#[serde(default)]`) for every project saved before it existed.
     #[serde(default)]
     pub outro: crate::lyrics::OutroSettings,
+    /// The export intro lead-in (see [`crate::lyrics::LeadInSettings`]) -
+    /// off (via `LeadInSettings::off`, not the Auto a new project gets) for
+    /// every project saved before it existed, so re-exporting one doesn't
+    /// change its audio.
+    #[serde(default = "crate::lyrics::LeadInSettings::off")]
+    pub lead_in: crate::lyrics::LeadInSettings,
     /// The `.cdg` screen layout - classic (via `#[serde(default)]`) for
     /// every project saved before it existed.
     #[serde(default)]
@@ -308,6 +314,10 @@ mod tests {
                 text: "Thanks!\nSee you next time".to_string(),
                 show_title: false,
             },
+            lead_in: crate::lyrics::LeadInSettings {
+                mode: crate::lyrics::LeadInMode::Auto,
+                secs: 7.5,
+            },
             cdg_layout: crate::export::CdgLayout::Page4,
             video_style: VideoStyle {
                 orientation: crate::video::Orientation::Portrait,
@@ -373,6 +383,9 @@ mod tests {
         assert_eq!(loaded.video_codec, VideoCodec::default());
         assert_eq!(loaded.video_style, VideoStyle::default());
         assert_eq!(loaded.outro, crate::lyrics::OutroSettings::default());
+        // Off, not a new project's Auto: re-exporting an old project
+        // mustn't change its audio.
+        assert_eq!(loaded.lead_in, crate::lyrics::LeadInSettings::off());
         assert_eq!(loaded.cdg_layout, crate::export::CdgLayout::Classic);
         assert!(loaded.show_credit_line);
 
@@ -474,6 +487,7 @@ mod tests {
             video_codec: VideoCodec::default(),
             video_style: VideoStyle::default(),
             outro: crate::lyrics::OutroSettings::default(),
+            lead_in: crate::lyrics::LeadInSettings::default(),
             cdg_layout: crate::export::CdgLayout::default(),
             show_credit_line: true,
             background: None,

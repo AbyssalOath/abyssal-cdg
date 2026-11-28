@@ -49,8 +49,8 @@ use crate::cdg::{CdgColor, CdgWriter, TilePixels, BLANK_TILE, SAFE_COLS};
 use crate::font;
 use crate::lyrics::{
     backing_display_windows, countdown_window, countdown_window_between, effective_singer_label,
-    singer_legend, word_timings, CountdownMode, Singer, TimedLine, TimingSettings,
-    SUNG_LINGER_SECS,
+    singer_legend, word_timings, CountdownMode, LeadInMode, LeadInSettings, Singer, TimedLine,
+    TimingSettings, SUNG_LINGER_SECS,
 };
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
@@ -873,8 +873,73 @@ fn apply_writes(w: &mut CdgWriter, writes: &[TileWrite]) {
 /// exactly. Capped so it never eats into the first line's start time.
 pub fn title_card_end(timed_lines: &[TimedLine]) -> f64 {
     match timed_lines.first() {
-        Some(first) => first.start.min(5.0),
+        Some(first) => first.start.min(TITLE_CARD_SECS),
         None => 4.0,
+    }
+}
+
+/// How long the title/artist intro card is shown when the first line
+/// starts late enough to allow it (see [`title_card_end`]).
+pub const TITLE_CARD_SECS: f64 = 5.0;
+
+/// The first line has to start at least this late for the title card to
+/// show in full *and* the intro countdown to show after it (a countdown
+/// needs a gap of `countdown_gap_threshold` after the card - see
+/// `lyrics::countdown_window_between`). Songs whose first line starts
+/// sooner get the Auto lead-in.
+pub fn lead_in_threshold(timing: &TimingSettings) -> f64 {
+    TITLE_CARD_SECS + timing.countdown_gap_threshold
+}
+
+/// Seconds of silence an export adds to the start of the song (0.0 for
+/// none), given the lead-in setting and when the first main line starts.
+/// Auto adds [`LeadInSettings::clamped_secs`] only when the first line
+/// starts before [`lead_in_threshold`]; a song with a long enough
+/// instrumental intro already has room for the card and countdown.
+pub fn lead_in_secs(
+    settings: &LeadInSettings,
+    first_line_start: Option<f64>,
+    timing: &TimingSettings,
+) -> f64 {
+    match (settings.mode, first_line_start) {
+        (LeadInMode::Auto, Some(start)) if start < lead_in_threshold(timing) => {
+            settings.clamped_secs()
+        }
+        _ => 0.0,
+    }
+}
+
+/// The extension of the paired audio file when it's re-encoded with a
+/// lead-in: the source's own format where the bundled ffmpeg has a good
+/// encoder for it, MP3 otherwise (Ogg - ffmpeg's built-in Vorbis encoder
+/// is experimental).
+pub fn lead_in_audio_ext(audio_path: &Path) -> &'static str {
+    let ext = audio_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "wav" => "wav",
+        "flac" => "flac",
+        "m4a" => "m4a",
+        "aac" => "aac",
+        _ => "mp3",
+    }
+}
+
+/// Where the paired audio goes next to `sibling_path` (see
+/// [`paired_audio_path`]) - with a lead-in, it's a re-encode, possibly in a
+/// different format (see [`lead_in_audio_ext`]).
+pub fn paired_audio_path_for_export(
+    audio_path: &Path,
+    sibling_path: &Path,
+    with_lead_in: bool,
+) -> PathBuf {
+    if with_lead_in {
+        sibling_path.with_extension(lead_in_audio_ext(audio_path))
+    } else {
+        paired_audio_path(audio_path, sibling_path)
     }
 }
 
@@ -1476,6 +1541,82 @@ pub fn render_cdg_with_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lead_in_only_for_songs_whose_lyrics_start_too_soon() {
+        let timing = TimingSettings::default();
+        let auto = LeadInSettings::default();
+        let threshold = lead_in_threshold(&timing);
+        assert_eq!(threshold, TITLE_CARD_SECS + timing.countdown_gap_threshold);
+        assert_eq!(lead_in_secs(&auto, Some(0.3), &timing), auto.secs);
+        assert_eq!(
+            lead_in_secs(&auto, Some(threshold - 0.01), &timing),
+            auto.secs
+        );
+        // A long enough instrumental intro already fits the card + countdown.
+        assert_eq!(lead_in_secs(&auto, Some(threshold), &timing), 0.0);
+        assert_eq!(lead_in_secs(&auto, Some(30.0), &timing), 0.0);
+        // Nothing timed yet, or Off: none.
+        assert_eq!(lead_in_secs(&auto, None, &timing), 0.0);
+        assert_eq!(
+            lead_in_secs(&LeadInSettings::off(), Some(0.3), &timing),
+            0.0
+        );
+        // The length is clamped.
+        let long = LeadInSettings {
+            secs: 500.0,
+            ..auto
+        };
+        assert_eq!(lead_in_secs(&long, Some(0.0), &timing), 30.0);
+        // A higher countdown threshold raises the bar.
+        let strict = TimingSettings {
+            countdown_gap_threshold: 8.0,
+            ..timing
+        };
+        assert_eq!(lead_in_secs(&auto, Some(12.0), &strict), auto.secs);
+    }
+
+    #[test]
+    fn default_lead_in_makes_room_for_the_card_and_the_intro_countdown() {
+        // A song whose first line starts right away: after the default
+        // lead-in, the title card shows in full and the countdown follows.
+        let timing = TimingSettings::default();
+        let lead = lead_in_secs(&LeadInSettings::default(), Some(0.0), &timing);
+        let first = TimedLine::new("go".to_string(), lead, lead + 2.0, Singer::Default);
+        let card_end = title_card_end(std::slice::from_ref(&first));
+        assert_eq!(card_end, TITLE_CARD_SECS);
+        assert!(
+            countdown_window_between(card_end, first.start, CountdownMode::Auto, &timing).is_some()
+        );
+        // Without it, no room for either.
+        let unpadded = TimedLine::new("go".to_string(), 0.3, 2.0, Singer::Default);
+        let card_end = title_card_end(std::slice::from_ref(&unpadded));
+        assert!(
+            countdown_window_between(card_end, unpadded.start, CountdownMode::Auto, &timing)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn lead_in_paired_audio_keeps_formats_ffmpeg_encodes_well() {
+        let p = |s: &str| lead_in_audio_ext(Path::new(s));
+        assert_eq!(p("/m/a.MP3"), "mp3");
+        assert_eq!(p("/m/a.flac"), "flac");
+        assert_eq!(p("/m/a.wav"), "wav");
+        assert_eq!(p("/m/a.m4a"), "m4a");
+        assert_eq!(p("/m/a.aac"), "aac");
+        assert_eq!(p("/m/a.ogg"), "mp3");
+        assert_eq!(p("/m/noext"), "mp3");
+        let sib = Path::new("/out/Song.cdg");
+        assert_eq!(
+            paired_audio_path_for_export(Path::new("/m/a.ogg"), sib, true),
+            PathBuf::from("/out/Song.mp3")
+        );
+        assert_eq!(
+            paired_audio_path_for_export(Path::new("/m/a.ogg"), sib, false),
+            PathBuf::from("/out/Song.ogg")
+        );
+    }
 
     #[test]
     fn outro_window_follows_the_last_line_main_or_backing() {

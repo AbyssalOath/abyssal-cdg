@@ -32,6 +32,7 @@ create afterward.
 - [Syllables (per-syllable timing)](#syllables-per-syllable-timing)
 - [Video export options](#video-export-options)
 - [Exporting subtitles (.ass / .srt)](#exporting-subtitles-ass--srt)
+- [Intro lead-in](#intro-lead-in)
 - [Outro card](#outro-card)
 - [Batch export](#batch-export)
 - [Pre-export checklist](#pre-export-checklist)
@@ -831,6 +832,43 @@ video or uploading captions:
   The most widely supported format - YouTube captions, any player.
 
 Both need every line timed, like the other lyric exports.
+
+## Intro lead-in
+
+A song whose lyrics start right away leaves no time for the title/artist
+card or the "get ready" countdown - the card is cut short at the first
+line. **Intro lead-in** (under the song title/artist fields) fixes that
+on export by adding silence to the start of the song:
+
+- **Auto** (the default for new projects) adds the silence only when the
+  first line starts too soon for the 5-second title card *and* the
+  countdown after it - before 5 seconds plus the countdown threshold
+  (Timing settings; 10 seconds by default). Songs with a long enough
+  instrumental intro are left alone.
+- The length is adjustable (1-30 seconds, **10** by default). 10 seconds
+  fits the title card and the countdown; the note under the setting says
+  if a shorter length is too short for the countdown, and shows where the
+  first line ends up.
+- **Off** leaves the exported audio exactly as it is.
+
+Every file an export writes gets the same lead-in, so they stay in sync:
+the paired audio, the MP3+G zip's `.mp3`, the video, the instrumental/
+vocals stems, and every time in the `.cdg`, `.lrc`, UltraStar, `.ass` and
+`.srt`. Your own audio file, the project's timing and the live preview
+don't change. A few details:
+
+- The paired audio is re-encoded with the silence in the song's own
+  format (MP3, WAV, FLAC, M4A, AAC); an Ogg song's paired audio becomes
+  an `.mp3`.
+- It's only added when the export writes audio. Lyric or subtitle files
+  exported on their own are played against your original audio, so they
+  keep its timing.
+- Exporting into the song's own folder under the song's own file name is
+  refused for the paired audio, since it would replace your original
+  with the padded copy.
+
+Saved with the project. Projects saved before v0.3.1 open with it Off, so
+re-exporting them gives the same files as before.
 
 ## Outro card
 

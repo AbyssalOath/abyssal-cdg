@@ -391,6 +391,87 @@ impl OutroSettings {
     }
 }
 
+/// Whether exports add an intro lead-in (see [`LeadInSettings`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum LeadInMode {
+    /// Add the lead-in only to a song whose lyrics start too soon for the
+    /// title card and the intro countdown (see `export::lead_in_secs`).
+    #[default]
+    Auto,
+    /// Never - the exported audio is left exactly as it is.
+    Off,
+}
+
+/// The default [`LeadInSettings::secs`]: the 5s title card plus a 5s gap
+/// (the default countdown threshold), so the intro countdown shows.
+pub const DEFAULT_LEAD_IN_SECS: f64 = 10.0;
+/// The range [`LeadInSettings::secs`] is clamped to.
+pub const MIN_LEAD_IN_SECS: f64 = 1.0;
+pub const MAX_LEAD_IN_SECS: f64 = 30.0;
+
+/// Silence added to the start of the exported song, so a song whose lyrics
+/// start right away still gets its title card and intro countdown. Applied
+/// at export time only: every exported audio file gets the silence and
+/// every exported time is shifted by the same amount, while the project's
+/// own timing, the loaded audio file and the live preview stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LeadInSettings {
+    pub mode: LeadInMode,
+    /// How many seconds of silence to add.
+    pub secs: f64,
+}
+
+impl Default for LeadInSettings {
+    fn default() -> Self {
+        Self {
+            mode: LeadInMode::Auto,
+            secs: DEFAULT_LEAD_IN_SECS,
+        }
+    }
+}
+
+impl LeadInSettings {
+    /// Off - for projects saved before the lead-in existed, so re-exporting
+    /// them doesn't change their audio.
+    pub fn off() -> Self {
+        Self {
+            mode: LeadInMode::Off,
+            ..Self::default()
+        }
+    }
+
+    /// [`Self::secs`], clamped to the allowed range (and rounded to whole
+    /// milliseconds, the precision the audio padding uses).
+    pub fn clamped_secs(&self) -> f64 {
+        let s = if self.secs.is_finite() {
+            self.secs
+        } else {
+            DEFAULT_LEAD_IN_SECS
+        };
+        (s.clamp(MIN_LEAD_IN_SECS, MAX_LEAD_IN_SECS) * 1000.0).round() / 1000.0
+    }
+}
+
+/// Moves every timed line (main and backing) - its start, explicit end and
+/// word start/end overrides - later by `delta` seconds. Unlike
+/// [`shift_lines`] this can't fail: it's for shifting a whole song at once
+/// by a positive amount (the export lead-in), which keeps every line's
+/// order and spacing.
+pub fn offset_all_timing(lines: &mut [LyricLine], delta: f64) {
+    let shift = |t: &mut Option<f64>| {
+        if let Some(v) = t {
+            *v += delta;
+        }
+    };
+    for line in lines.iter_mut().filter(|l| l.start.is_some()) {
+        shift(&mut line.start);
+        shift(&mut line.sing_end_override);
+        line.word_overrides.iter_mut().for_each(shift);
+        line.word_end_overrides.iter_mut().for_each(shift);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LyricLine {
     pub text: String,
@@ -2315,6 +2396,42 @@ pub fn hide_upcoming_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offset_all_timing_moves_every_timed_field_and_skips_untimed_lines() {
+        let mut a = LyricLine::new("one two");
+        a.start = Some(1.0);
+        a.sing_end_override = Some(3.0);
+        a.word_overrides = vec![None, Some(2.0)];
+        a.word_end_overrides = vec![Some(1.5), None];
+        let mut back = LyricLine::new("ooh");
+        back.start = Some(2.0);
+        back.is_backing = true;
+        let untimed = LyricLine::new("later");
+        let mut lines = vec![a, back, untimed];
+        offset_all_timing(&mut lines, 10.0);
+        assert_eq!(lines[0].start, Some(11.0));
+        assert_eq!(lines[0].sing_end_override, Some(13.0));
+        assert_eq!(lines[0].word_overrides, vec![None, Some(12.0)]);
+        assert_eq!(lines[0].word_end_overrides, vec![Some(11.5), None]);
+        assert_eq!(lines[1].start, Some(12.0));
+        assert_eq!(lines[2].start, None);
+    }
+
+    #[test]
+    fn lead_in_secs_are_clamped_and_sane() {
+        let s = |secs| LeadInSettings {
+            secs,
+            ..LeadInSettings::default()
+        };
+        assert_eq!(s(10.0).clamped_secs(), 10.0);
+        assert_eq!(s(0.0).clamped_secs(), MIN_LEAD_IN_SECS);
+        assert_eq!(s(99.0).clamped_secs(), MAX_LEAD_IN_SECS);
+        assert_eq!(s(f64::NAN).clamped_secs(), DEFAULT_LEAD_IN_SECS);
+        assert_eq!(s(7.12345).clamped_secs(), 7.123);
+        assert_eq!(LeadInSettings::default().mode, LeadInMode::Auto);
+        assert_eq!(LeadInSettings::off().mode, LeadInMode::Off);
+    }
 
     #[test]
     fn parses_and_drops_blank_lines() {

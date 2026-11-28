@@ -163,13 +163,37 @@ fn write_wav(stem: &[Vec<f32>; 2], sample_rate: u32, path: &Path) -> Result<()> 
 /// addressed separately. ffmpeg reads any input format, so the MP3+G zip
 /// export also uses this to turn a non-MP3 source song into an `.mp3`.
 pub fn encode_via_ffmpeg(wav_path: &Path, output_path: &Path, ext: &str) -> Result<()> {
+    run_ffmpeg_audio(wav_path, output_path, ext, &[])
+}
+
+/// Writes `input` (any format ffmpeg reads) to `output_wav` as a 32-bit
+/// float WAV with `secs` of silence added at the start - the export
+/// lead-in (see `lyrics::LeadInSettings`). Every channel is delayed by the
+/// same whole number of milliseconds.
+pub fn pad_with_silence(input: &Path, output_wav: &Path, secs: f64) -> Result<()> {
+    let ms = (secs * 1000.0).round().max(0.0) as u64;
+    run_ffmpeg_audio(
+        input,
+        output_wav,
+        "wav",
+        &[
+            "-af".to_string(),
+            format!("adelay=delays={ms}:all=1"),
+            "-c:a".to_string(),
+            "pcm_f32le".to_string(),
+        ],
+    )
+}
+
+fn run_ffmpeg_audio(input: &Path, output_path: &Path, ext: &str, extra: &[String]) -> Result<()> {
     let mut cmd = crate::ffmpeg_path::command()?;
-    cmd.args(["-y", "-i"]).arg(wav_path);
+    cmd.args(["-y", "-i"]).arg(input);
     // Audio only: a source song with embedded cover art (an "attached pic"
     // stream in a FLAC/M4A) would otherwise be mapped into the output as a
     // video stream, and the mp3 muxer then wants a PNG encoder that some
     // ffmpeg builds don't ship - "Encoder not found".
     cmd.args(["-map", "0:a:0", "-vn"]);
+    cmd.args(extra);
     if ext == "mp3" {
         cmd.args(["-b:a", "320k"]);
     }
@@ -346,6 +370,33 @@ mod tests {
 
         encode_via_ffmpeg(&flac, &mp3, "mp3").expect("cover art must not break the MP3 encode");
         assert!(std::fs::metadata(&mp3).unwrap().len() > 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The export lead-in's padding: exactly `secs` of silence first, then
+    /// the original audio, in a WAV the separation decoder can read. Needs
+    /// the real bundled/cached ffmpeg, so not run by default. Run with:
+    ///   cargo test vocals::tests::pad_with_silence_prepends_exact_silence -- --ignored
+    #[test]
+    #[ignore]
+    fn pad_with_silence_prepends_exact_silence() {
+        let dir = std::env::temp_dir().join(format!("abyssal-cdg-pad-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("tone.wav");
+        let padded = dir.join("padded.wav");
+        let sr = 44_100usize;
+        let tone: Vec<f32> = (0..sr)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / sr as f32).sin() * 0.5)
+            .collect();
+        write_wav(&[tone.clone(), tone], sr as u32, &src).unwrap();
+
+        pad_with_silence(&src, &padded, 1.5).unwrap();
+        let [left, right] = load_stereo_44100(&padded).unwrap();
+        let lead = sr * 3 / 2;
+        assert_eq!(left.len(), lead + sr, "1.5s of silence + the 1s tone");
+        assert_eq!(right.len(), left.len());
+        assert!(left[..lead].iter().all(|&v| v == 0.0));
+        assert!(left[lead..].iter().any(|&v| v.abs() > 0.4));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

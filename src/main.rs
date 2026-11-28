@@ -1186,6 +1186,8 @@ struct KaraokeApp {
     video_style: video::VideoStyle,
     /// The outro card settings (saved with the project).
     outro: lyrics::OutroSettings,
+    /// The export intro lead-in (saved with the project).
+    lead_in: lyrics::LeadInSettings,
     /// The `.cdg` screen layout - classic 2-line or a 3/4-line page
     /// (saved with the project).
     cdg_layout: export::CdgLayout,
@@ -1660,6 +1662,7 @@ impl ExportOptions {
 /// (`KaraokeApp::export_inputs`) or straight from a saved `.abyzl` file
 /// ([`ExportInputs::from_project`], for batch export) without loading it
 /// into the app.
+#[derive(Clone)]
 struct ExportInputs {
     lines: Vec<LyricLine>,
     title: String,
@@ -1670,6 +1673,7 @@ struct ExportInputs {
     video_codec: VideoCodec,
     video_style: video::VideoStyle,
     outro: lyrics::OutroSettings,
+    lead_in: lyrics::LeadInSettings,
     cdg_layout: export::CdgLayout,
     show_credit_line: bool,
     background: Option<video::Background>,
@@ -1706,6 +1710,7 @@ impl ExportInputs {
             video_codec: p.video_codec,
             video_style: p.video_style,
             outro: p.outro,
+            lead_in: p.lead_in,
             cdg_layout: p.cdg_layout,
             show_credit_line: p.show_credit_line,
             background: p.background,
@@ -1742,6 +1747,31 @@ impl ExportInputs {
     fn resolved_backing(&self) -> Vec<TimedLine> {
         lyrics::resolve_backing_track(&self.lines, &self.timing_settings)
     }
+
+    /// Seconds of silence an export of this song adds at the start (see
+    /// [`export::lead_in_secs`]) - 0.0 for none.
+    fn lead_in_secs(&self) -> f64 {
+        let first_start = self.resolved().0.first().map(|t| t.start);
+        export::lead_in_secs(&self.lead_in, first_start, &self.timing_settings)
+    }
+
+    /// This song as if it had `secs` of silence at the start: every timed
+    /// line moved later and the song that much longer. The audio itself is
+    /// padded separately (see `run_export`).
+    fn shifted_by(&self, secs: f64) -> Self {
+        let mut shifted = self.clone();
+        lyrics::offset_all_timing(&mut shifted.lines, secs);
+        shifted.audio_duration = shifted.audio_duration.map(|d| d + secs);
+        shifted
+    }
+}
+
+/// A fresh temp file path for one export's lead-in audio - unique per
+/// call, so songs in a batch export never share one.
+fn lead_in_temp_path() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("abyssal-cdg-leadin-{}-{n}.wav", std::process::id()))
 }
 
 /// Why `lines` can't be exported yet, if every line isn't timed - a line
@@ -1785,7 +1815,50 @@ fn run_export(
     let do_vocals = opts.vocals;
     let do_zip = do_cdg && opts.zip;
     let zip_instrumental = opts.zip_instrumental;
-    let audio_path = inputs.audio_path.clone();
+    let mut outcomes = Vec::new();
+
+    // The intro lead-in (see `lyrics::LeadInSettings`): pad the song's
+    // audio with silence once, up front, and export everything from that
+    // padded copy with every time shifted to match - so the .cdg, video,
+    // lyric files, paired audio, zip and stems all line up with each other.
+    // Only when this export writes audio: lyric/subtitle files on their own
+    // are played against the user's original audio, which has no lead-in.
+    let original_audio = inputs.audio_path.clone();
+    let writes_audio =
+        original_audio.is_some() && (do_cdg || do_lrc || do_ultrastar || opts.needs_audio());
+    let mut lead_in = if writes_audio {
+        inputs.lead_in_secs()
+    } else {
+        0.0
+    };
+    let mut lead_in_audio: Option<PathBuf> = None;
+    if let Some(source) = original_audio.as_ref().filter(|_| lead_in > 0.0) {
+        let tmp = lead_in_temp_path();
+        match vocals::pad_with_silence(source, &tmp, lead_in) {
+            Ok(()) => lead_in_audio = Some(tmp),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                outcomes.push(ExportOutcome {
+                    label: "Intro lead-in".into(),
+                    result: Err(format!(
+                        "couldn't add the {lead_in:.1}s of silence, so this export has no \
+                         lead-in: {e}"
+                    )),
+                });
+                lead_in = 0.0;
+            }
+        }
+    }
+    let shifted_inputs;
+    let inputs = if lead_in > 0.0 {
+        shifted_inputs = inputs.shifted_by(lead_in);
+        &shifted_inputs
+    } else {
+        inputs
+    };
+    // Everything below reads the song's audio from here - the padded copy
+    // when there's a lead-in.
+    let audio_path = lead_in_audio.clone().or_else(|| original_audio.clone());
 
     let (timed, total_duration) = inputs.resolved();
     let backing = inputs.resolved_backing();
@@ -1838,8 +1911,6 @@ fn run_export(
     let zip_path = folder.join(format!("{base}.zip"));
     let zip_cdg_name = format!("{base}.cdg");
     let zip_mp3_name = format!("{base}.mp3");
-
-    let mut outcomes = Vec::new();
 
     // Equal-weighted phases across whatever was selected - video
     // reports its own fine-grained sub-progress within its slice
@@ -1929,8 +2000,8 @@ fn run_export(
         // the note file's own folder, not a path - it needs to
         // match whatever the paired-audio copy below actually ends
         // up named as.
-        let mp3_filename = audio_path.as_ref().and_then(|a| {
-            export::paired_audio_path(a, &ultrastar_path)
+        let mp3_filename = original_audio.as_ref().and_then(|a| {
+            export::paired_audio_path_for_export(a, &ultrastar_path, lead_in_audio.is_some())
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
         });
@@ -1999,10 +2070,19 @@ fn run_export(
     }
 
     if let Some(sibling) = &paired_audio_sibling {
-        if let Some(audio_path) = &audio_path {
-            let paired = export::copy_paired_audio(audio_path, sibling).map_err(|e| e.to_string());
+        if let Some(original) = &original_audio {
+            let (label, paired) = match &lead_in_audio {
+                Some(padded) => (
+                    format!("Paired audio (+{lead_in:.1}s lead-in)").into(),
+                    write_lead_in_paired_audio(original, padded, sibling),
+                ),
+                None => (
+                    "Paired audio".into(),
+                    export::copy_paired_audio(original, sibling).map_err(|e| e.to_string()),
+                ),
+            };
             outcomes.push(ExportOutcome {
-                label: "Paired audio".into(),
+                label,
                 result: paired,
             });
         }
@@ -2173,7 +2253,86 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
+    if let Some(tmp) = &lead_in_audio {
+        let _ = std::fs::remove_file(tmp);
+    }
+
     outcomes
+}
+
+/// Hover text for the "Intro lead-in" setting.
+const LEAD_IN_HOVER: &str =
+    "Adds silence to the start of the exported song when the lyrics start right away, so \
+     the title card and the \"get ready\" countdown have time to show. Every exported file \
+     gets it - the audio, the .cdg, the video, the lyric files - so they stay in sync. \
+     Your audio file, the project's timing and the live preview stay as they are. Off \
+     leaves the exported audio untouched.";
+
+/// The one-line note under the "Intro lead-in" setting (Auto): whether this
+/// song gets a lead-in and what it does to the first line.
+fn lead_in_note(
+    settings: &lyrics::LeadInSettings,
+    first_line_start: Option<f64>,
+    timing: &lyrics::TimingSettings,
+) -> String {
+    let threshold = export::lead_in_threshold(timing);
+    let Some(first) = first_line_start else {
+        return format!(
+            "Adds {:.1}s of silence on export if the lyrics start before {threshold:.1}s \
+             (checked once lines are timed).",
+            settings.clamped_secs()
+        );
+    };
+    let lead = export::lead_in_secs(settings, Some(first), timing);
+    if lead <= 0.0 {
+        return format!(
+            "Not needed: the lyrics start at {}, leaving room for the title card and \
+             countdown.",
+            lyrics::format_timecode(first)
+        );
+    }
+    let mut note = format!(
+        "Exports get {lead:.1}s of silence at the start: the first line moves from {} to {}.",
+        lyrics::format_timecode(first),
+        lyrics::format_timecode(first + lead)
+    );
+    // The countdown needs `threshold` seconds between the song start and the
+    // first line (the title card, then the countdown's own gap).
+    let needed = threshold - first;
+    if lead < needed {
+        note.push_str(&format!(
+            " Too short for the countdown - use at least {:.1}s.",
+            (needed * 10.0).ceil() / 10.0
+        ));
+    }
+    note
+}
+
+/// The paired audio for an export with a lead-in: the padded copy
+/// re-encoded next to `sibling` (see [`export::paired_audio_path_for_export`]).
+/// Refuses to write over the song's own audio file - exporting into the
+/// audio's folder under its own name would otherwise replace the original
+/// with the padded copy, and the next export would pad it again.
+fn write_lead_in_paired_audio(
+    original: &Path,
+    padded: &Path,
+    sibling: &Path,
+) -> Result<PathBuf, String> {
+    let dest = export::paired_audio_path_for_export(original, sibling, true);
+    let same_file = std::fs::canonicalize(original)
+        .ok()
+        .zip(std::fs::canonicalize(&dest).ok())
+        .is_some_and(|(a, b)| a == b);
+    if same_file {
+        return Err(format!(
+            "{} is the song's own audio file - adding the lead-in would replace it. \
+             Export to another folder or under another name.",
+            dest.display()
+        ));
+    }
+    vocals::encode_via_ffmpeg(padded, &dest, export::lead_in_audio_ext(original))
+        .map(|()| dest)
+        .map_err(|e| e.to_string())
 }
 
 /// One output's result from a combined export - a combined export can
@@ -2349,6 +2508,7 @@ impl KaraokeApp {
             video_codec: VideoCodec::default(),
             video_style: video::VideoStyle::default(),
             outro: lyrics::OutroSettings::default(),
+            lead_in: lyrics::LeadInSettings::default(),
             cdg_layout: export::CdgLayout::default(),
             show_credit_line: true,
             background: None,
@@ -2594,6 +2754,7 @@ impl KaraokeApp {
             video_codec: self.video_codec,
             video_style: self.video_style,
             outro: self.outro.clone(),
+            lead_in: self.lead_in,
             cdg_layout: self.cdg_layout,
             show_credit_line: self.show_credit_line,
             background: self.background.clone(),
@@ -2746,6 +2907,7 @@ impl KaraokeApp {
         self.video_codec = project.video_codec;
         self.video_style = project.video_style;
         self.outro = project.outro;
+        self.lead_in = project.lead_in;
         self.cdg_layout = project.cdg_layout;
         self.show_credit_line = project.show_credit_line;
         self.background = project.background;
@@ -6028,6 +6190,7 @@ impl KaraokeApp {
             video_codec: self.video_codec,
             video_style: self.video_style,
             outro: self.outro.clone(),
+            lead_in: self.lead_in,
             cdg_layout: self.cdg_layout,
             show_credit_line: self.show_credit_line,
             background: self.background.clone(),
@@ -8470,6 +8633,51 @@ impl eframe::App for KaraokeApp {
             );
 
             ui.horizontal(|ui| {
+                ui.label("Intro lead-in:").on_hover_text(LEAD_IN_HOVER);
+                egui::ComboBox::from_id_salt("lead_in_mode")
+                    .selected_text(match self.lead_in.mode {
+                        lyrics::LeadInMode::Auto => "Auto",
+                        lyrics::LeadInMode::Off => "Off",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut self.lead_in.mode,
+                            lyrics::LeadInMode::Auto,
+                            "Auto",
+                        )
+                        .on_hover_text(
+                            "Add silence when the lyrics start too soon for the title \
+                                 card and countdown.",
+                        );
+                        ui.selectable_value(&mut self.lead_in.mode, lyrics::LeadInMode::Off, "Off")
+                            .on_hover_text("Leave the exported audio exactly as it is.");
+                    })
+                    .response
+                    .on_hover_text(LEAD_IN_HOVER);
+                ui.add_enabled(
+                    self.lead_in.mode == lyrics::LeadInMode::Auto,
+                    egui::DragValue::new(&mut self.lead_in.secs)
+                        .range(lyrics::MIN_LEAD_IN_SECS..=lyrics::MAX_LEAD_IN_SECS)
+                        .speed(0.1)
+                        .fixed_decimals(1)
+                        .suffix(" s"),
+                )
+                .on_hover_text("How much silence to add at the start of the song.");
+            });
+            if self.lead_in.mode == lyrics::LeadInMode::Auto {
+                let first_start = self.resolved().0.first().map(|t| t.start);
+                ui.label(
+                    egui::RichText::new(lead_in_note(
+                        &self.lead_in,
+                        first_start,
+                        &self.timing_settings,
+                    ))
+                    .small()
+                    .weak(),
+                );
+            }
+
+            ui.horizontal(|ui| {
                 ui.checkbox(&mut self.outro.enabled, "Outro card")
                     .on_hover_text(
                         "A closing card after the last line, until the song ends - in the \
@@ -10841,6 +11049,149 @@ mod tests {
             .as_ref()
             .unwrap_err()
             .contains("audio file wasn't found"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lead_in_note_says_whether_the_song_gets_one() {
+        let timing = lyrics::TimingSettings::default();
+        let auto = lyrics::LeadInSettings::default();
+        let note = lead_in_note(&auto, None, &timing);
+        assert!(note.contains("once lines are timed"), "{note}");
+        let note = lead_in_note(&auto, Some(0.5), &timing);
+        assert!(note.contains("10.0s of silence"), "{note}");
+        assert!(note.contains("00:10.50"), "{note}");
+        assert!(!note.contains("Too short"), "{note}");
+        let note = lead_in_note(&auto, Some(25.0), &timing);
+        assert!(note.starts_with("Not needed"), "{note}");
+        let short = lyrics::LeadInSettings { secs: 5.0, ..auto };
+        let note = lead_in_note(&short, Some(0.5), &timing);
+        assert!(
+            note.contains("Too short for the countdown - use at least 9.5s"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn lyric_only_exports_get_no_lead_in() {
+        // Subtitles on their own play against the original audio, which has
+        // no lead-in - so they mustn't be shifted, even with Auto on and an
+        // audio file present.
+        let dir = std::env::temp_dir().join(format!("abyssal-leadin-srt-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.wav");
+        std::fs::write(&audio, b"not really audio").unwrap();
+        let path = write_test_project(
+            &dir,
+            "song",
+            "Song",
+            Some(&audio),
+            &[timed_line("right away", 0.5, 2.0)],
+        );
+        let mut p = project::ProjectFile::load_from_file(&path).unwrap();
+        p.lead_in = lyrics::LeadInSettings::default();
+        let inputs = ExportInputs::from_project(p);
+        assert_eq!(inputs.lead_in_secs(), lyrics::DEFAULT_LEAD_IN_SECS);
+        let opts = ExportOptions {
+            cdg: false,
+            lrc: false,
+            srt: true,
+            ..text_only_options()
+        };
+        let outcomes = run_export(&inputs, &opts, &dir, "out", &|_| {});
+        assert_eq!(outcomes.len(), 1);
+        let srt = std::fs::read_to_string(dir.join("out.srt")).unwrap();
+        assert!(srt.contains("00:00:00,500 -->"), "{srt}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The whole lead-in export: the paired audio is padded and every
+    /// lyric time moves with it, and the original audio is never replaced.
+    /// Needs the real bundled/cached ffmpeg, so not run by default:
+    ///   cargo test tests::lead_in_export_pads_audio_and_shifts_lyrics -- --ignored
+    #[test]
+    #[ignore]
+    fn lead_in_export_pads_audio_and_shifts_lyrics() {
+        let dir = std::env::temp_dir().join(format!("abyssal-leadin-e2e-{}", std::process::id()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let audio = dir.join("song.wav");
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&audio, spec).unwrap();
+        for i in 0..44_100 * 3 {
+            let v = ((i as f32 * 0.05).sin() * 8000.0) as i16;
+            w.write_sample(v).unwrap();
+            w.write_sample(v).unwrap();
+        }
+        w.finalize().unwrap();
+        let path = write_test_project(
+            &dir,
+            "song",
+            "Song",
+            Some(&audio),
+            &[timed_line("right away", 0.5, 2.0)],
+        );
+        let mut p = project::ProjectFile::load_from_file(&path).unwrap();
+        p.lead_in = lyrics::LeadInSettings::default();
+        let inputs = ExportInputs::from_project(p);
+
+        let mut p = project::ProjectFile::load_from_file(&path).unwrap();
+        p.lead_in = lyrics::LeadInSettings::default();
+        p.video_resolution = Resolution::Hd720;
+        // H.264: older dev ffmpeg builds have no AV1 encoder.
+        p.video_codec = VideoCodec::H264;
+        let video_inputs = ExportInputs::from_project(p);
+        let opts = ExportOptions {
+            zip: true,
+            video: true,
+            ..text_only_options()
+        };
+        let outcomes = run_export(&video_inputs, &opts, &out, "Song", &|_| {});
+        let report: Vec<_> = outcomes.iter().map(|o| (&o.label, &o.result)).collect();
+        assert!(outcomes.iter().all(|o| o.result.is_ok()), "{report:?}");
+        assert!(out.join("Song.zip").is_file() && out.join("Song.mp4").is_file());
+        assert!(
+            outcomes
+                .iter()
+                .any(|o| o.label == "Paired audio (+10.0s lead-in)"),
+            "{report:?}"
+        );
+        let lrc = std::fs::read_to_string(out.join("Song.lrc")).unwrap();
+        assert!(lrc.contains("[00:10.50]"), "{lrc}");
+        let paired = hound::WavReader::open(out.join("Song.wav")).unwrap();
+        let secs = paired.duration() as f64 / paired.spec().sample_rate as f64;
+        assert!((secs - 13.0).abs() < 0.01, "padded length {secs}");
+        // Our padded temp copy is cleaned up.
+        let prefix = format!("abyssal-cdg-leadin-{}-", std::process::id());
+        let leftover = std::fs::read_dir(std::env::temp_dir())
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(&prefix));
+        assert!(!leftover, "lead-in temp file left behind");
+
+        // Exporting next to the audio under its own name: refused, original
+        // left alone.
+        let before = std::fs::read(&audio).unwrap();
+        let outcomes = run_export(&inputs, &text_only_options(), &dir, "song", &|_| {});
+        let paired = outcomes
+            .iter()
+            .find(|o| o.label.starts_with("Paired audio"))
+            .unwrap();
+        assert!(
+            paired
+                .result
+                .as_ref()
+                .unwrap_err()
+                .contains("song's own audio file"),
+            "{:?}",
+            paired.result
+        );
+        assert_eq!(std::fs::read(&audio).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
