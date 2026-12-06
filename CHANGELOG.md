@@ -7,6 +7,31 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-06
+
+The in-app Learn the Code guide (and `docs/LEARN_THE_CODE.md`) is now a
+way to learn Rust from a real app, for beginners as well as experienced
+programmers. No changes to the app's features.
+
+### Changed
+
+- **Learn the Code is beginner-friendly.**
+  - A "Where to start" path for people new to programming or to Rust.
+  - 47 programming and Rust terms in the Glossary, each with a real
+    example from this code and a link to the official Rust book.
+  - A new "Start Here: Your First Rust File" chapter that reads
+    `recent.rs` line by line, then has you break it on purpose to see
+    how the compiler and tests catch mistakes.
+  - A separate reading order for beginners, starting with the small
+    files.
+  - Five step-by-step practice exercises with worked answers.
+  - Plainer wording in the chapters beginners read first.
+- **Every source file now has its own chapter**, including the
+  pre-export checklist, the MP3+G zip writer, the exact `.cdg` preview
+  and Import timing from .cdg.
+- Out-of-date details in the guide corrected (file sizes, function
+  names, how to open the Codex).
+
 ## [0.3.2] - 2026-12-06
 
 Vocal removal can now leave the real voice in where it belongs: spoken
