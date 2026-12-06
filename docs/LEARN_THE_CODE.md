@@ -1,79 +1,128 @@
 # Learn the Code
 
-A guided tour of how Abyssal CDG Creator's source code actually works, for
-anyone who wants to read it, fix something, or add a feature with
-confidence. It's written for someone who can program but isn't necessarily
-a Rust, DSP, or karaoke-format expert - jargon is defined the first time it
-comes up (see the Glossary too), and every claim here is checked against
-the real source rather than guessed.
+A guided tour of how Abyssal CDG Creator's source code actually works -
+and a way to learn Rust from a real, working app rather than toy
+examples. It's for anyone who wants to read the code, fix something, add
+a feature, or just understand how a program like this is built, whether
+you've been programming for years or are just starting out.
 
-This isn't a replacement for [ARCHITECTURE.md](../ARCHITECTURE.md) (the
-concise reference) or [FEATURES.md](../FEATURES.md) (the user-facing
-feature list) - it's the longer-form walkthrough that explains *how* the
-code gets there, file by file, with pointers to exact functions and structs
-you can jump to in your editor. This same content is also built into the
-app itself as a "Learn the Code" section of the in-app Codex (Help menu)
-- one source file, rendered in both places, so it can't drift between the
-two the way a hand-duplicated copy would.
+Everything here is checked against the real source rather than guessed,
+and every function or struct it names is one you can find and open in
+your editor.
 
-This guide is a living document: it's built incrementally alongside the
-rest of the codebase, so some chapters below are still placeholders. See
-[CONTRIBUTING.md](../CONTRIBUTING.md) for when/how to update it.
+### Where to start
+
+**New to programming or to Rust?** Welcome - this codebase is a good place
+to learn, because every piece of it does something you can see and use
+in the app. A suggested path:
+
+1. Read the [Big Picture](#big-picture) below for what the app does and
+   how its parts fit together. No code knowledge needed.
+2. Skim [Programming and Rust terms](#programming-and-rust-terms) in the
+   Glossary. Each term has a plain explanation and a real example from
+   this code. Come back to it whenever a word stops you.
+3. Get the code running yourself: [docs/BUILDING.md](BUILDING.md) shows
+   how to install Rust and build the app. Then run `cargo test` - seeing
+   400+ tests pass is a good first win, and every one of them is a small
+   example of how a piece of code is meant to behave.
+4. Work through [Start Here: Your First Rust File](#start-here-your-first-rust-file),
+   which reads one small file line by line, then has you break it on
+   purpose to see how the compiler and tests catch mistakes.
+5. Read [Rust Concepts Used Here](#rust-concepts-used-here) to connect
+   the language features to where they show up in this app.
+6. Do the step-by-step [Practice Exercises](#practice-exercises)
+   (1-5): small, real changes, each with the exact commands to run,
+   what you should see, and a worked answer to compare with.
+
+Alongside this guide, keep
+[*The Rust Programming Language*](https://doc.rust-lang.org/book/) (the
+free official Rust book) open. This guide shows you *where* things are
+used in a real app; the Book explains the language itself, step by step.
+Don't worry about understanding everything at once - the audio
+processing and machine learning chapters are hard for experienced
+programmers too, and you can use the app's features long before you
+understand how they work inside.
+
+**Already comfortable with Rust?** Start with the [Project Map](#project-map),
+then go straight to whichever chapter or [Deep Dive](#deep-dives) matches
+what you want to work on. The [How-To Recipes](#how-to-recipes) cover the
+most common kinds of change.
+
+### How this guide fits with the other docs
+
+[ARCHITECTURE.md](../ARCHITECTURE.md) is the short reference (the module
+map and data flow) and [FEATURES.md](../FEATURES.md) explains every
+feature from a user's point of view. This guide is the longer
+walkthrough of *how* the code makes those features work, file by file.
+It's also built into the app: open the **📖 Codex** button in the top
+bar and choose "Learn the Code". Both places show the same file, so they
+can never disagree.
+
+This guide is a living document, updated alongside the code it
+describes. See [CONTRIBUTING.md](../CONTRIBUTING.md) for when/how to
+update it.
 
 ## Table of Contents
 
 1. [Big Picture](#big-picture)
 2. [Project Map](#project-map)
 3. [Glossary](#glossary)
-4. [App Core: `main.rs`](#app-core-mainrs)
-5. [Data Model: `lyrics.rs`, `formats.rs`, `timeline.rs`, `project.rs`, `recent.rs`, `onboarding.rs`](#data-model-lyricsrs-formatsrs-timeliners-projectrs-recentrs-onboardingrs)
-6. [Audio, DSP & ML](#audio-dsp--ml)
-7. [Rendering & Output](#rendering--output)
-8. [How the Modules Talk](#how-the-modules-talk)
-9. [Deep Dives](#deep-dives)
-10. [Rust Concepts Used Here](#rust-concepts-used-here)
-11. [How-To Recipes](#how-to-recipes)
-12. [Build, Test, CI & Release](#build-test-ci--release)
-13. [Suggested Reading Order](#suggested-reading-order)
-14. [Practice Exercises](#practice-exercises)
-15. [Ideas for Future Improvements](#ideas-for-future-improvements)
+4. [Start Here: Your First Rust File](#start-here-your-first-rust-file)
+5. [App Core: `main.rs`](#app-core-mainrs)
+6. [Data Model: `lyrics.rs`, `formats.rs`, `timeline.rs`, `project.rs`, `recent.rs`, `onboarding.rs`](#data-model-lyricsrs-formatsrs-timeliners-projectrs-recentrs-onboardingrs)
+7. [Audio, DSP & ML](#audio-dsp--ml)
+8. [Rendering & Output](#rendering--output)
+9. [How the Modules Talk](#how-the-modules-talk)
+10. [Deep Dives](#deep-dives)
+11. [Rust Concepts Used Here](#rust-concepts-used-here)
+12. [How-To Recipes](#how-to-recipes)
+13. [Build, Test, CI & Release](#build-test-ci--release)
+14. [Suggested Reading Order](#suggested-reading-order)
+15. [Practice Exercises](#practice-exercises)
+16. [Ideas for Future Improvements](#ideas-for-future-improvements)
 
 ## Big Picture
 
-Abyssal CDG Creator turns an audio file and a set of lyrics into real
-karaoke output: a legacy `.cdg` graphics file (the format actual karaoke
-machines and MP3+G jukebox software read), a modern `.mp4` video, and/or
-plain lyrics files (`.lrc`, UltraStar `.txt`) - any combination, from one
-export dialog. The hard part isn't the file formats themselves; it's
-knowing *when* each word is sung. Everything in this app exists to answer
-that question as accurately as possible, in one data model that every
-output format then reads from identically.
+Abyssal CDG Creator turns a song and its lyrics into karaoke files. It
+can export any combination of these at once, from one export dialog:
+
+- a `.cdg` graphics file - the old format that real karaoke machines and
+  MP3+G jukebox software read;
+- an `.mp4` karaoke video;
+- lyric and subtitle files (`.lrc`, UltraStar `.txt`, `.ass`, `.srt`);
+- the instrumental, with the vocals removed.
+
+The file formats aren't the hard part. The hard part is knowing *when*
+each word is sung. Almost everything in the app exists to answer that
+question accurately. The answer is stored once, in one data model, and
+every export format reads it the same way.
 
 **The pipeline, in plain language:**
 
-1. **Load audio.** You pick a file; `audio.rs` decodes/plays it and tracks
-   playback position.
-2. **Get lyrics in.** Either paste plain text, or import a file that
-   already carries real timing (LRC, UltraStar, KOK) - `formats.rs` detects
-   which format it is automatically.
-3. **Time it.** Three ways to fill in when each line starts/ends, all
-   converging on the same underlying fields so they stay interchangeable:
-   tapping along with playback, dragging bubbles on the fine-tuning
-   timeline, or typing a timecode directly.
-4. **(Optional) Auto-align words.** Rather than guessing word-by-word
-   timing from word count, `align.rs` runs a real speech-recognition model
-   against the *already-timed* audio to find exactly where each word falls
-   - and first isolates the vocals from the instrumental (`vocals.rs` +
-   `mdx.rs`) so that speech model isn't fighting a wall of music.
-5. **Resolve.** `lyrics::resolve_timing` turns the raw, user-edited line
-   list into a clean, sequential `Vec<TimedLine>` - sorted, with each
-   line's end chained to the next line's start.
-6. **Render, three ways, from the same data.** `export.rs`/`cdg.rs` write
-   the fixed 300x216 `.cdg` packet stream; `video.rs` renders arbitrary-
-   resolution video frames and pipes them into a bundled `ffmpeg`;
-   `formats.rs` writes the same timing back out as LRC/UltraStar text. The
-   in-app live preview is a *fourth* reader of this same resolved timing,
-   so what you see while editing matches what gets exported.
+1. **Load audio.** You pick a file. `audio.rs` decodes it, plays it, and
+   keeps track of the playback position.
+2. **Get the lyrics in.** Paste plain text, or import a file that
+   already has timing: LRC, UltraStar or KOK (`formats.rs` works out
+   which by itself), or an existing `.cdg` (`cdg_import.rs`).
+3. **Time it.** There are three ways to set when each line starts and
+   ends: tap along while the song plays, drag bubbles on the
+   fine-tuning timeline, or type a time. All three write to the same
+   fields, so you can mix them freely.
+4. **(Optional) Auto-align the words.** Without this, each word's
+   timing is an estimate based on its length. `align.rs` instead runs a
+   speech-recognition model on each already-timed line's audio, to find
+   where each word really falls. First it removes the music
+   (`vocals.rs` and `mdx.rs`), so the model hears only the voice.
+5. **Resolve.** `lyrics::resolve_timing` turns your edited list of lines
+   into a clean `Vec<TimedLine>`: sorted by start time, with each
+   line's end set to the next line's start.
+6. **Render, from the same data.** `export.rs` and `cdg.rs` write the
+   `.cdg`: a stream of small 24-byte instructions for a fixed 300×216
+   screen. `video.rs` draws video frames at any resolution and sends
+   them to a bundled copy of `ffmpeg`, which encodes the `.mp4`.
+   `formats.rs` writes the same timing out as lyric files. The live
+   preview in the app reads the same timing too, so what you see while
+   editing is what gets exported.
 
 ```
    Audio file                         Pasted / imported lyrics
@@ -101,12 +150,12 @@ output format then reads from identically.
                           .cdg file          .mp4 file          lyrics file
 ```
 
-The fine-tuning timeline (owned by `main.rs`, math in `timeline.rs`) is
-both a reader *and* a writer of the same `Vec<TimedLine>`/`Vec<LyricLine>`
-data: dragging a bubble reads the resolved timing to position itself, then
-writes back into the exact same `LyricLine` fields tapping and manual
-entry use, so all three input methods stay perfectly interchangeable.
-Later chapters cover each box in this diagram in depth.
+The fine-tuning timeline (drawn by `main.rs`, with its math in
+`timeline.rs`) both reads and writes this data. To place a bubble, it
+reads the resolved timing. When you drag one, it writes into the same
+`LyricLine` fields that tapping and typed times use. That's why all
+three ways of timing stay interchangeable. Later chapters cover each box
+in this diagram in depth.
 
 ## Project Map
 
@@ -115,7 +164,7 @@ whenever you're not sure where something lives.
 
 ```
 abyssal-cdg/
-├── src/                  23 Rust modules - see the per-module chapters below
+├── src/                  28 Rust modules - see the per-module chapters below
 ├── assets/
 │   ├── fonts/            Bundled fonts: DejaVu Sans (video text), font8x8
 │   │                     (.cdg's bitmap font comes from the font8x8 crate,
@@ -124,7 +173,8 @@ abyssal-cdg/
 │   ├── icons/            App icon source images (.ico/.png)
 │   ├── align_vocab/      Per-language vocab.json for forced alignment -
 │   │                     see the Audio/DSP/ML chapter
-│   ├── codex/            (if present) supporting assets for in-app docs
+│   ├── macos/            entitlements.plist for the macOS app bundle -
+│   │                     see the `ffmpeg_path.rs` gotchas for why
 │   └── screenshots/      README/marketing screenshots
 ├── scripts/
 │   └── build-ffmpeg.sh   Builds this project's own LGPL-only ffmpeg
@@ -157,42 +207,377 @@ abyssal-cdg/
 └── LICENSE               This project's own license (AGPL-3.0)
 ```
 
-`src/` itself, one line each (depth comes in later chapters):
+`src/` itself, one line each (each file has its own chapter later):
 
 | File | What it's for |
 |---|---|
-| `main.rs` | GUI shell (eframe/egui): owns all app state, wires every button/shortcut, hosts the live preview and fine-tuning timeline, undo/redo, drag-and-drop, crash recovery |
-| `lyrics.rs` | The data model: `LyricLine` (raw/user-entered) and `TimedLine` (resolved), word-highlight timing, countdown-window math, timecode parsing |
-| `formats.rs` | Import/export for LRC, UltraStar, and KOK lyric files, plus format auto-detection |
-| `timeline.rs` | Pure time↔pixel mapping and drag math for the fine-tuning timeline - no egui dependency, unit-tested directly |
-| `project.rs` | Save/load for `.abyzl` project files, plus the crash-recovery autosave slot |
-| `recent.rs` | Persisted "recently opened" files list |
-| `onboarding.rs` | The one-time first-run disclaimer flag |
-| `prefs.rs` | Per-machine user preferences (tap latency, Tips toggle, last export folder, UI size) |
-| `audio.rs` | Audio decode/playback and the play/pause/seek state machine used for tap-to-time |
-| `waveform.rs` | Decodes audio into coarse peaks, drawn behind the timeline as a visual aid |
-| `ffmpeg_path.rs` | Locates the bundled `ffmpeg` binary and the `openh264` shared library it needs |
-| `checks.rs` | The export dialog's pre-export checklist - pure checks over the lyric data returning warnings/notes with optional one-click fixes |
-| `cdg_decode.rs` | CD+G *decoder* for the preview's ".cdg (exact)" mode - plays back the real exported bytes, with 5-second decoder checkpoints for instant seeking |
-| `zipfile.rs` | Minimal PKZIP 2.0 writer (deflate/stored, UTF-8 names) for the MP3+G `.zip` export, on `flate2` + `crc32fast` |
-| `cdg.rs` | Low-level CD+Graphics packet encoder - no knowledge of lyrics, just a byte-stream writer |
-| `font.rs` | Renders characters into CDG's 6x12 tile bitmap format |
-| `export.rs` | The `.cdg` renderer: lays out lines/words/countdown dots on the CDG canvas |
-| `video.rs` | The `.mp4` renderer: RGB24 frames piped into `ffmpeg`, anti-aliased text |
-| `vocals.rs` | Runs MDX-Net vocal/instrumental separation natively via ONNX Runtime |
-| `mdx.rs` | The MDX-Net separation algorithm itself (STFT → model → ISTFT, chunked) |
-| `stft.rs` | Short-time Fourier transform matching PyTorch's exact convention |
-| `align.rs` | Runs a wav2vec2-CTC speech model for forced word-level alignment |
-| `ctc.rs` | The CTC forced-alignment trellis/tokenization math, no ONNX dependency |
-| `model_assets.rs` | Locates/downloads/hash-verifies bundled ONNX model files |
-| `onnxrt.rs` | Locates/loads the ONNX Runtime shared library itself |
-| `fonts.rs` | System font enumeration/loading for the selectable lyric-text font |
-| `codex.rs` | The in-app documentation browser you may be reading this in right now |
+| `main.rs` | The app's window and everything in it. Holds all the app's state while it runs, connects every button and shortcut to the code that does the work, and draws the live preview, timeline and timing table. Also undo/redo, drag-and-drop and crash recovery |
+| `lyrics.rs` | The core data: `LyricLine` (a line as you edited it) and `TimedLine` (the same line with its final timing worked out). Also when each word lights up, when the countdown shows, and reading and writing times like `01:23.45` |
+| `formats.rs` | Reads lyric files (LRC, UltraStar, KOK) and works out which format a file is; writes LRC, UltraStar, and `.ass`/`.srt` subtitles |
+| `timeline.rs` | The fine-tuning timeline's math: converting between seconds and pixels, and what a drag does. No GUI code, so it's tested directly |
+| `project.rs` | Saving and opening `.abyzl` project files, and the crash-recovery autosave |
+| `recent.rs` | The list of recently opened files (the Recent menu) |
+| `onboarding.rs` | Remembers that you've accepted the first-run disclaimer |
+| `prefs.rs` | Settings that belong to your computer rather than a song, such as tap latency, the Tips toggle, the last export folder and UI size |
+| `audio.rs` | Loading and playing audio, and the playback clock that taps are measured against |
+| `waveform.rs` | The sound wave drawn behind the timeline, and finding where sounds start (for drag snapping) |
+| `ffmpeg_path.rs` | Finds the bundled `ffmpeg` program (used to encode video and audio) and the `openh264` library it needs |
+| `checks.rs` | The export dialog's checklist: things that would look wrong in the output, with one-click fixes where possible |
+| `cdg_import.rs` | Import timing from .cdg: reads line and word timing out of an existing `.cdg` by watching its highlight wipe, then matches it to your lyrics by word count |
+| `cdg_decode.rs` | Plays a `.cdg` back as pixels, for the preview's ".cdg (exact)" mode - exactly what a karaoke machine will show |
+| `zipfile.rs` | Writes the MP3+G `.zip` (a `.cdg` and `.mp3` together) without a zip library |
+| `cdg.rs` | The lowest level of the `.cdg` format: writes its 24-byte instructions (*packets*). Knows nothing about lyrics |
+| `font.rs` | The `.cdg`'s built-in pixel font: turns each character into a 6×12 tile |
+| `export.rs` | Builds the `.cdg`: where each line and word goes on screen, the color wipe, the countdown dots |
+| `video.rs` | Builds the `.mp4`: draws each frame (smooth text, backgrounds) and sends the frames to `ffmpeg` |
+| `vocals.rs` | Vocal removal: splits a song into instrumental and vocals with an AI model run by ONNX Runtime, and keeps the original voice in chosen sections |
+| `mdx.rs` | The vocal-removal algorithm itself (MDX-Net): audio to spectrogram, through the model, and back to audio, a chunk at a time |
+| `stft.rs` | The math that turns audio into a spectrogram and back (the short-time Fourier transform), matching PyTorch exactly |
+| `align.rs` | Auto-align: runs a speech-recognition model (wav2vec2) to find when each word is sung |
+| `ctc.rs` | The math auto-align uses to match the model's output to your words (CTC alignment). Needs no ML library, so it's tested directly |
+| `model_assets.rs` | Finds the AI model files - bundled with the app, or downloaded and checked against a known SHA-256 fingerprint |
+| `onnxrt.rs` | Finds and loads ONNX Runtime, the library that runs the AI models |
+| `fonts.rs` | Lists and loads the fonts installed on your computer, for the lyric font picker |
+| `codex.rs` | The in-app help browser (the 📖 Codex), which shows this guide too |
 
 ## Glossary
 
-Terms the code and this guide use, defined once here rather than
-re-explained every time. More are added as later chapters need them.
+Words the code and this guide use, each defined once here so later
+chapters don't have to stop and explain them. There are two parts:
+**programming and Rust terms** first, then **karaoke, audio and ML
+terms** specific to what this app does.
+
+### Programming and Rust terms
+
+New to programming, or to Rust? Start here. Each term gets a
+plain-language definition and a real example from this app's code -
+open the file in your editor and look at it in context. Where it helps,
+there's a link to the matching chapter of
+[*The Rust Programming Language*](https://doc.rust-lang.org/book/), the
+free official Rust book (usually just called "the Book"). You don't need
+to memorize any of this. Come back whenever a word in a later chapter
+stops you.
+
+#### Tools and project layout
+
+- **Cargo** - Rust's build tool and package manager, the command you'll
+  type most. `cargo build` compiles the app, `cargo run` compiles and
+  starts it, `cargo test` runs the tests, `cargo fmt` formats the code,
+  and `cargo clippy` checks it for common mistakes.
+  ([Book: Hello, Cargo!](https://doc.rust-lang.org/book/ch01-03-hello-cargo.html))
+- **`Cargo.toml` / `Cargo.lock`** - `Cargo.toml` is the project's
+  settings file: its name, its version number, and the libraries it
+  uses. `Cargo.lock` records the *exact* version of every library that
+  was used, so everyone who builds the project gets the same ones. You
+  edit `Cargo.toml` by hand; Cargo writes `Cargo.lock` for you.
+- **Crate** - Rust's word for a package of code. This whole app is one
+  crate. The libraries it uses - `egui` (the GUI), `serde` (saving
+  files), `anyhow` (errors), and others - are crates too, downloaded
+  from [crates.io](https://crates.io) and listed in `Cargo.toml`. A crate
+  you use is called a **dependency**.
+- **Module (`mod`), `use`, `pub`** - a module is one named section of a
+  crate; here, each `.rs` file in `src/` is one module. `main.rs` lists
+  them (`mod vocals;` tells Rust that `src/vocals.rs` exists). `use`
+  brings names from another module into scope so you can write them
+  short: `vocals.rs` starts with `use crate::mdx::{MdxModel,
+  MdxSeparator};`. Everything is private to its own module unless it's
+  marked `pub` (public).
+  ([Book: Modules](https://doc.rust-lang.org/book/ch07-02-defining-modules-to-control-scope-and-privacy.html))
+- **Compiler, compile time, run time** - the compiler (`rustc`, which
+  Cargo runs for you) turns your source code into a program you can run.
+  *Compile time* is while that happens; *run time* is while the program
+  is actually running. Rust catches a lot of mistakes at compile time -
+  wrong types, using a value after giving it away, forgetting a case in
+  a `match` - so they never reach a user.
+- **Warning, lint, Clippy, rustfmt** - a *warning* is the compiler
+  saying "this works, but it looks wrong" (an unused variable, say). A
+  *lint* is a rule that produces warnings. **Clippy** is a tool with
+  hundreds of extra lints; this project's CI runs it with
+  `-D warnings`, which turns every warning into an error, so the code
+  stays warning-free. **rustfmt** (`cargo fmt`) formats code the
+  standard way, so nobody argues about spacing.
+- **Comments and doc comments** - `//` starts an ordinary comment the
+  compiler ignores. `///` is a *doc comment*: it documents the item right
+  below it, and your editor shows it when you hover that item's name
+  anywhere. `//!` documents the whole file. Read the `///` comments
+  above functions in this codebase - most explain *why*, not just what.
+
+#### Values and types
+
+- **Variable, `let`, `mut`** - `let` gives a value a name. In Rust a
+  variable can't be changed unless you say so with `mut` (mutable). In
+  `vocals::mix_keep_ranges`, `let mut out = sep.instrumental.clone();`
+  makes a copy of the instrumental that the function then changes.
+  ([Book: Variables and Mutability](https://doc.rust-lang.org/book/ch03-01-variables-and-mutability.html))
+- **Constant (`const`)** - a fixed value with a name, known at compile
+  time and never changed: `const KEEP_FADE: f64 = 0.04;` in `vocals.rs`
+  is the 40ms fade at each edge of a kept-vocals section. By
+  convention constants are written in `UPPER_SNAKE_CASE`.
+- **Type** - what kind of value something is. Every value in Rust has
+  exactly one, and the compiler checks you use it correctly. Common
+  ones here: `f64` (a decimal number - every time in seconds is one),
+  `f32` (a smaller, less precise decimal - audio samples), `usize` (a
+  whole number of zero or more, used for counts and positions in a
+  list), `bool` (`true`/`false`).
+  ([Book: Data Types](https://doc.rust-lang.org/book/ch03-02-data-types.html))
+- **`String` vs `&str`** - both are text. A `String` *owns* its text and
+  can grow or change; `LyricLine::text` is a `String` because each line
+  keeps its own words. A `&str` (a "string slice") only *looks at* text
+  that something else owns - cheaper, but read-only.
+  `lyrics::effective_singer_label` returns a `&str` because it just
+  points at a name that already exists.
+  ([Book: Strings](https://doc.rust-lang.org/book/ch08-02-strings.html))
+- **`Vec` and slices** - a `Vec<T>` is a growable list of values of type
+  `T`: `Vec<LyricLine>` is a song's lines. A *slice*, written `&[T]`, is
+  a view of part or all of a list without owning it.
+  `lyrics::shift_keep_sections` takes `&mut [KeepSection]` - "let me
+  change the items in your list" - because it moves each section but
+  never adds or removes one.
+  ([Book: Vectors](https://doc.rust-lang.org/book/ch08-01-vectors.html),
+  [Slices](https://doc.rust-lang.org/book/ch04-03-slices.html))
+- **Struct** - your own type that groups named values (*fields*)
+  together. One of the simplest in this app is `lyrics::KeepSection`,
+  a kept-vocals section:
+
+  ```rust
+  pub struct KeepSection {
+      pub start: f64,
+      pub end: f64,
+  }
+  ```
+
+  ([Book: Structs](https://doc.rust-lang.org/book/ch05-01-defining-structs.html))
+- **Enum** - a type whose value is exactly *one* of a fixed list of
+  choices (*variants*). A variant can carry data of its own.
+  `main.rs`'s `TimelineDragTarget` says what's being dragged on the
+  timeline: `Line`, `Word(usize)` (which word - the variant carries its
+  number), or `KeepSection`.
+  ([Book: Enums](https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html))
+- **Generics, `<T>`** - a type that works with *any* type you plug in.
+  `Vec<T>` is "a list of some type `T`": `Vec<LyricLine>`, `Vec<f32>`,
+  and `Vec<KeepSection>` are all the same code, with a different `T`.
+  ([Book: Generic Data Types](https://doc.rust-lang.org/book/ch10-01-syntax.html))
+- **`Option`** - Rust has no "null". A value that might be missing is
+  an `Option<T>`: either `Some(value)` or `None`, and the compiler
+  makes you handle both. `LyricLine::start` is an `Option<f64>` -
+  `None` means "this line isn't timed yet", which is different from
+  `Some(0.0)` (timed, at the very start of the song).
+- **`Result`** - the same idea, for things that can fail: either
+  `Ok(value)` or `Err(error)`. `ProjectFile::load_from_file` returns a
+  `Result`, because the file might be missing or not be a project at
+  all. See **Error handling** below for how the code deals with one.
+  ([Book: Result](https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html))
+
+#### Functions and behaviour
+
+- **Function, method, `self`** - a *function* is a named, reusable piece
+  of code (`fn name(inputs) -> output`). A *method* is a function that
+  belongs to a type and works on one value of it, which it receives as
+  `self`: `KaraokeApp::toggle_backing_line(&mut self, idx: usize)`
+  changes the app it's called on. A function that belongs to no type is
+  often called a **free function** - `vocals::encode_via_ffmpeg` is one.
+  ([Book: Functions](https://doc.rust-lang.org/book/ch03-03-how-functions-work.html),
+  [Methods](https://doc.rust-lang.org/book/ch05-03-method-syntax.html))
+- **`impl` block, associated function** - `impl SomeType { ... }` holds
+  that type's functions. One without a `self` input is an *associated
+  function*, called with `::` - usually a constructor named `new`, like
+  `vocals::KeepRanges::new(...)`. Functions with `self` are called with
+  a dot on a value: `ranges.is_empty()`.
+- **Trait** - a named set of abilities a type can promise to have, like
+  an interface in other languages. The standard library's `Default`
+  trait means "this type has a sensible starting value";
+  `TimingSettings` implements it by hand so its default is this app's
+  long-standing timing constants. The whole GUI hangs off one trait:
+  `KaraokeApp` implements `eframe::App`, whose `ui` method the GUI
+  library calls every frame.
+  ([Book: Traits](https://doc.rust-lang.org/book/ch10-02-traits.html))
+- **Attribute, `#[derive(...)]`** - `#[...]` above an item is an
+  *attribute*: an instruction to the compiler or a tool about that item.
+  `#[derive(...)]` asks the compiler to write trait implementations for
+  you. `KeepSection` has `#[derive(Clone, Copy, Debug, PartialEq,
+  serde::Serialize, serde::Deserialize)]` - it can be copied, printed
+  for debugging, compared with `==`, and saved to / loaded from a
+  project file, all without writing that code by hand. Others you'll
+  see: `#[test]`, `#[serde(default)]`, `#[allow(dead_code)]`.
+- **Macro (the `!`)** - a name ending in `!` is a *macro*: code that
+  writes more code at compile time. The common ones: `format!` (build a
+  `String` from a template, like `format!("Line {} starts", n)`),
+  `vec!` (make a `Vec`), `assert_eq!` (check two values are equal, in
+  tests), and `include_str!` (paste a file's text into the program -
+  it's how this very guide ends up inside the app).
+  ([Book: Macros](https://doc.rust-lang.org/book/ch20-05-macros.html))
+- **`match`, pattern** - `match` picks what to do based on which shape a
+  value has. Each arm is a *pattern* plus the code to run.
+  `mark_keep_point` (the K key) uses one on an `Option`:
+  `match self.keep_mark_start.take() { None => /* first press: remember
+  the start */, Some(start) => /* second press: make the section */ }`.
+  The compiler refuses to build if any possible case is missing.
+  ([Book: match](https://doc.rust-lang.org/book/ch06-02-match.html))
+- **`if let`, `let`-`else`** - shortcuts for a `match` where you only
+  care about one case. `if let Some(x) = value { ... }` runs only when
+  there's a value. `let Some(x) = value else { return; };` means "get
+  the value out, or leave this function now" - see the Rust Concepts
+  chapter for a real example.
+- **Closure** - a small unnamed function written inline, often handed to
+  another function: `|k| k.start < t` takes a section `k` and answers
+  "does it start before `t`?". `main.rs` passes exactly that to
+  `partition_point` to find where a new kept-vocals section belongs in
+  the sorted list. A closure can use variables from around it (`t`
+  here).
+  ([Book: Closures](https://doc.rust-lang.org/book/ch13-01-closures.html))
+- **`impl FnMut(f32)` and friends** - how a function says "give me a
+  closure". `MdxSeparator::separate` takes `on_progress: impl
+  FnMut(f32)` - any closure that accepts a progress number - and calls it
+  as vocal separation runs, without knowing what the caller does with it.
+- **Iterator** - something that hands out values one at a time, which
+  you can chain steps onto. `lyrics::keep_vocal_sections` is a good
+  example: `main.iter().chain(backing)` (go through both tracks),
+  `.filter(|l| l.keep_vocals)` (keep only flagged lines),
+  `.map(|l| (l.start, l.sing_end))` (turn each into a start/end pair),
+  `.collect()` (gather the results into a `Vec`).
+  ([Book: Iterators](https://doc.rust-lang.org/book/ch13-02-iterators.html))
+
+#### Ownership and memory - Rust's big idea
+
+Most languages either make you free memory by hand (easy to get wrong)
+or use a *garbage collector* that cleans up as the program runs (slower,
+less predictable). Rust does neither: every value has exactly one
+**owner**, and it's cleaned up automatically the moment its owner goes
+away. The rules below are how that works, and they're the part of Rust
+that takes the longest to click - that's normal.
+([Book: What Is Ownership?](https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html))
+
+- **Ownership, move** - assigning or passing a value usually *moves* it:
+  the new place owns it, and the old name can't be used any more.
+  `shift_selection` builds a shifted copy of the kept-vocals sections in
+  `sections`, then `self.keep_sections = sections;` moves it into the
+  app. After that line, `sections` is gone - the compiler won't let you
+  touch it.
+- **Borrowing, references (`&`, `&mut`)** - instead of moving a value,
+  you can *lend* it. `&x` is a shared reference: look, don't touch, and
+  any number can exist at once. `&mut x` is a mutable reference: you may
+  change it, but only one can exist at a time, and no `&` alongside it.
+  `vocals::mix_keep_ranges(sep: &Separation, ranges: &KeepRanges)` only
+  reads its inputs, so it borrows them; `lyrics::shift_keep_sections`
+  takes `&mut [KeepSection]` because it changes them.
+  ([Book: References and Borrowing](https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html))
+- **Borrow checker** - the part of the compiler that enforces those
+  rules. It sometimes shapes code in ways that look odd at first. The
+  timing table in `main.rs` is drawn while borrowing `self.lines`, so a
+  button press in a row can't change `self.lines` right there. Instead
+  it records what to do (`let mut retap_idx: Option<usize> = None;`,
+  then `retap_idx = Some(i)` when Tap is clicked) and does it after the
+  table is finished. You'll see this "remember now, change later"
+  pattern a lot in GUI code.
+- **`clone`** - an explicit, full copy. `mix_keep_ranges` starts with
+  `sep.instrumental.clone()` because it must not change the original:
+  other exports in the same run still need the untouched stem. Cloning
+  big data costs time and memory, so in Rust you can see every place
+  it happens.
+- **Lifetime (`'a`)** - a label that tells the compiler how long a
+  reference stays valid, so nothing can point at data that's already
+  gone. `lyrics::TimedWord<'a>` holds `text: &'a str` - a word borrowed
+  from its line's text - and the `'a` says a `TimedWord` can't outlive
+  that line. Most of the time the compiler works lifetimes out itself
+  and you never write them.
+  ([Book: Lifetimes](https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html))
+
+#### When things go wrong
+
+- **Error handling with `?`** - put `?` after something that returns a
+  `Result` (or `Option`) and it means: "if this worked, give me the
+  value; if not, stop and return the error to my caller". In
+  `ProjectFile::load_from_file`, `std::fs::read_to_string(path)
+  .with_context(|| format!("failed to read {}", path.display()))?`
+  reads the file, and if that fails, attaches a readable message and
+  hands the error back. `anyhow` is the crate that provides
+  `with_context`.
+- **Panic, `unwrap`, `expect`** - a *panic* stops the program (or the
+  current thread) because something happened that "can't happen".
+  `.unwrap()` takes the value out of an `Option`/`Result` and panics if
+  there isn't one; `.expect("message")` does the same with a message.
+  They're fine in tests and for real impossibilities, but code that
+  handles user files or downloads returns errors instead, so one bad
+  file can't crash the app.
+  ([Book: panic!](https://doc.rust-lang.org/book/ch09-01-unrecoverable-errors-with-panic.html))
+
+#### Testing
+
+- **Unit test, `#[test]`, `#[cfg(test)]`** - a unit test is a small
+  function that checks one piece of code does what it should. It's
+  marked `#[test]` and usually ends with `assert!`/`assert_eq!`. Tests
+  live at the bottom of each file in a `mod tests` block marked
+  `#[cfg(test)]` ("only compile this when testing"). Run them all with
+  `cargo test`, or only some by name: `cargo test keep_ranges` runs
+  every test with "keep_ranges" in its name. A test marked `#[ignore]`
+  only runs when asked (`-- --ignored`) - used here for slow tests that
+  need real ML models or `ffmpeg`.
+  ([Book: Writing Tests](https://doc.rust-lang.org/book/ch11-01-writing-tests.html))
+
+#### Doing several things at once
+
+- **Thread** - a separate line of work that runs at the same time as the
+  rest of the program. Slow jobs here - exporting, vocal separation,
+  auto-align - run on their own thread (`std::thread::spawn(move ||
+  { ... })`) so the window stays responsive. `move` hands the closure
+  ownership of what it uses, since the thread may outlive the code that
+  started it.
+  ([Book: Threads](https://doc.rust-lang.org/book/ch16-01-threads.html))
+- **`Arc`, `Mutex`, atomics** - how threads share data safely. `Arc`
+  lets several owners share one value. `Mutex` ("mutual exclusion")
+  makes sure only one thread uses the value at a time - the export's
+  final result is an `Arc<Mutex<Option<...>>>`. An *atomic* like
+  `AtomicU32` is a single number threads can update without a lock -
+  the export's progress bar is an `Arc<AtomicU32>`. Rust's compiler
+  refuses to build code that shares data between threads unsafely.
+  ([Book: Shared-State Concurrency](https://doc.rust-lang.org/book/ch16-03-shared-state.html))
+
+#### Design words this guide uses
+
+- **Pure function / pure logic** - code whose output depends only on its
+  inputs, and that changes nothing else (no files, screen, or network).
+  Easy to test: same input, same answer. Most modules here are pure
+  logic; `main.rs` is the exception - most of it draws the window, so
+  it's checked by running the app rather than by tests.
+  `lyrics::normalize_keep_sections` is a pure function.
+- **Side effect** - anything a function does besides returning a value:
+  writing a file, playing audio, drawing on screen, changing a variable
+  outside itself.
+- **State** - the data a program remembers from moment to moment. In
+  this app, almost all of it lives in one struct, `KaraokeApp`.
+- **Immediate-mode GUI, frame** - `egui`, the GUI library here, redraws
+  the whole window whenever something may have changed: on every mouse
+  move or key press, and continuously while a song plays or a job is
+  running. Each redraw is a *frame*. Every frame, `KaraokeApp::ui` runs from top to bottom and describes the
+  window from the current state - "draw a button here; was it
+  clicked?". There are no saved widget objects; the code *is* the UI.
+  (Audio also uses "frame" for a short slice of sound - context makes
+  it clear which.)
+- **Invariant** - a rule the code promises always holds. Example:
+  `KaraokeApp::keep_sections` is always sorted by start time with no
+  overlaps; every edit calls `lyrics::normalize_keep_sections` to keep
+  it that way, so the timeline can rely on it.
+- **Idempotent** - safe to do more than once; extra calls change
+  nothing. `onnxrt::ensure_loaded` loads the ML runtime the first time
+  and does nothing after that, so callers can call it every time.
+- **Serialization, `serde`** - turning a value into text or bytes to
+  save or send (*serialize*), and back again (*deserialize*). `serde`
+  is the crate that does it; a `.abyzl` project file is the
+  `ProjectFile` struct serialized as JSON. `#[serde(default)]` on a
+  field means "if an older file doesn't have this, use the default" -
+  how old projects keep opening after new features are added.
+- **Snapshot, frame-diffing** - a *snapshot* is a saved copy of some
+  state at one moment. Undo here works by *frame-diffing*: each frame
+  the app compares a snapshot of the song against the one from the
+  frame before, and when they differ, the old one becomes an undo step.
+  See "Project files, undo/redo" in the `main.rs` chapter.
+- **Fan-out** - how many places one change has to reach. "This fans out
+  everywhere" means adding it touches many files.
+- **Dead code** - code nothing calls. The compiler warns about it;
+  `#[allow(dead_code)]` silences the warning where the code is kept on
+  purpose (for example, only used by tests).
+
+### Karaoke, audio and ML terms
 
 - **CD+G (CDG)** - "Compact Disc + Graphics," a legacy format that encodes
   a simple graphics display as data hidden in an audio CD's subchannel.
@@ -265,37 +650,368 @@ re-explained every time. More are added as later chapters need them.
   `lyrics::KeepSection` saved with the project. Export pads, merges and
   fades them (`vocals::KeepRanges`, `vocals::mix_keep_ranges`).
 
+## Start Here: Your First Rust File
+
+This chapter reads one complete file from this app, top to bottom, and
+explains every line. Then you'll break it on purpose to see how Rust and
+the tests catch mistakes. By the end you'll have read a real,
+working part of the app, and every other file uses the same building
+blocks, just more of them.
+
+The file is `src/recent.rs`. Open it in your editor alongside this
+chapter. It's 141 lines, and it does one thing you can see in the app:
+the **🕘 Recent** menu in the top bar, which lists the projects and
+audio files you opened most recently. If a word below is new to you,
+look it up in [Programming and Rust terms](#programming-and-rust-terms).
+
+### 1. What the file is for
+
+```rust
+//! A small persisted "recently used files" list, so re-opening something
+//! you worked on yesterday doesn't mean hunting through a file picker
+//! again. ...
+```
+
+Lines starting with `//!` describe the whole file. Almost every file in
+this app starts this way, so reading the top few lines is always a good
+first step. "Persisted" means saved to disk, so the list is still there
+the next time you open the app.
+
+### 2. Bringing in tools from elsewhere
+
+```rust
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+```
+
+Each `use` line makes names from another crate or module available here
+by their short name.
+
+- `anyhow` gives a simple `Result` type for errors, and `Context` lets
+  you attach a readable message to an error.
+- `serde` turns Rust values into text (here, JSON) and back.
+- `std` is Rust's standard library, built into every Rust program.
+  `PathBuf` is a file path you own; `Path` is a borrowed view of one,
+  the same owned/borrowed pair as `String` and `&str`.
+
+### 3. Fixed values
+
+```rust
+const MAX_ENTRIES: usize = 8;
+const RECENT_FILENAME: &str = "recent-files.json";
+```
+
+Two constants. The list keeps at most 8 entries, and it's saved in a
+file called `recent-files.json`. Giving these names, instead of typing
+`8` wherever it's needed, means changing the limit is a one-line edit,
+and the tests can use the same name.
+
+### 4. The data
+
+```rust
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct RecentFiles {
+    pub projects: Vec<PathBuf>,
+    pub audio: Vec<PathBuf>,
+}
+```
+
+A struct with two lists of file paths: one for projects, one for audio.
+The `#[derive(...)]` line asks the compiler to write four abilities for
+you:
+
+- `Default` - an empty `RecentFiles` (both lists empty), made with
+  `RecentFiles::default()`.
+- `Clone` - a full copy can be made with `.clone()`.
+- `Serialize` / `Deserialize` - `serde` can save it as JSON and load it
+  back. On disk the file looks like
+  `{ "projects": ["/home/you/song.abyzl"], "audio": [] }`.
+
+`pub` means `main.rs` can use the struct and read its fields.
+
+### 5. A small helper that might have no answer
+
+```rust
+fn recent_path(app_id: &str) -> Option<PathBuf> {
+    Some(eframe::storage_dir(app_id)?.join(RECENT_FILENAME))
+}
+```
+
+This works out where the file lives. `eframe::storage_dir` asks the
+operating system for this app's data folder. It returns an `Option`,
+because a computer might not have one. The `?` means "if that was
+`None`, return `None` from this function right now". Otherwise it gives
+the folder, `.join` adds the file name to it, and `Some(...)` wraps the
+result back up. The return type `Option<PathBuf>` tells every caller
+that it, too, must handle "no answer".
+
+No `pub` here: this is private, used only inside `recent.rs`.
+
+### 6. Loading, and giving up gracefully
+
+```rust
+pub fn load(app_id: &str) -> RecentFiles {
+    let Some(path) = recent_path(app_id) else {
+        return RecentFiles::default();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return RecentFiles::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+```
+
+Read it as three steps, each with a way out:
+
+1. Find the file's path. `let Some(path) = ... else { ... }` gets the
+   path out of the `Option`, or returns an empty list if there isn't
+   one.
+2. Read the file's text. `std::fs::read_to_string` returns a `Result`,
+   because reading can fail (the very first time you run the app, the
+   file doesn't exist yet). Same pattern: get the text, or return an
+   empty list.
+3. Turn the JSON text into a `RecentFiles`. If the file is damaged,
+   `unwrap_or_default()` uses an empty list instead.
+
+Notice the last line has no `;` and no `return`. In Rust, the last
+expression in a function *is* its return value.
+
+Why never report an error here? The doc comment above `load` explains:
+a broken recent-files list isn't worth bothering the user about.
+Starting with an empty list is fine. Deciding what deserves an error
+message, and what can quietly recover, is a real design choice you'll
+see all over this codebase.
+
+### 7. Saving, where errors do matter
+
+```rust
+fn save(app_id: &str, recent: &RecentFiles) -> Result<()> {
+    let path = recent_path(app_id).context("no data directory available")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create {}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(recent).context("failed to serialize recent files")?;
+    std::fs::write(&path, json).with_context(|| format!("failed to write {}", path.display()))
+}
+```
+
+This one returns `Result<()>`: either `Ok(())` ("it worked, and there's
+nothing to give back") or an error explaining what went wrong.
+
+- `recent: &RecentFiles` *borrows* the list. `save` only needs to read
+  it, so it doesn't take ownership, and the caller keeps it.
+- `.context("...")?` turns a missing value or a failure into an error
+  with a message, and `?` returns it straight away.
+- `if let Some(parent) = path.parent()` makes sure the folder exists
+  before writing into it.
+- `with_context(|| format!(...))` is like `context`, but the message is
+  built by a closure (`|| ...`), so the `format!` work only happens if
+  there actually is an error.
+- The last line writes the file. Its `Result` is the function's return
+  value, again with no `;`.
+
+### 8. The core logic: three lines
+
+```rust
+fn push_front(list: &mut Vec<PathBuf>, path: PathBuf) {
+    list.retain(|p| p != &path);
+    list.insert(0, path);
+    list.truncate(MAX_ENTRIES);
+}
+```
+
+This is what actually makes it a "most recent first" list.
+
+- `list: &mut Vec<PathBuf>` borrows the list *mutably*: this function
+  is allowed to change the caller's list.
+- `path: PathBuf` (no `&`) takes ownership of the new path, because it's
+  going to be stored in the list.
+- `retain` keeps only the items the closure says yes to. `|p| p !=
+  &path` says "keep every path that isn't this one", which removes an
+  older copy of it, so the list never shows the same file twice.
+- `insert(0, path)` puts it at the front. This *moves* `path` into the
+  list; after this line, `path` can't be used any more.
+- `truncate(MAX_ENTRIES)` drops anything past the 8th entry.
+
+Because it doesn't touch files or the screen, this is a *pure* function,
+which makes it easy to test (see step 10).
+
+### 9. The public functions `main.rs` calls
+
+```rust
+pub fn record_project(app_id: &str, path: &Path) {
+    let mut recent = load(app_id);
+    push_front(&mut recent.projects, path.to_path_buf());
+    let _ = save(app_id, &recent);
+}
+```
+
+Load the list, move this project to the front, save it. Line by line:
+
+- `let mut recent` - `mut` because the next line changes it.
+- `path.to_path_buf()` turns the borrowed `&Path` into an owned
+  `PathBuf`, which is what `push_front` needs to store it.
+- `let _ = save(...)` - `save` returns a `Result`, and Rust warns if you
+  ignore one. `let _ =` says "I'm ignoring this on purpose". The doc
+  comment explains why: failing to update the recent list shouldn't
+  interrupt saving or opening your actual project.
+
+`record_audio` is the same, for the audio list.
+
+**Where `main.rs` uses this file**: `recent::load(APP_ID)` when the app
+starts; `recent::record_project(...)` after a project is opened or
+saved; `recent::record_audio(...)` after audio loads; and the
+**🕘 Recent** menu (search `main.rs` for `menu_button("🕘 Recent"`)
+draws one button per path in `self.recent_files.projects` and
+`self.recent_files.audio`. That's the whole feature: one small module
+for the logic, a few lines in `main.rs` to show it. Most features in
+this app are built the same way.
+
+### 10. The tests
+
+At the bottom, inside `#[cfg(test)] mod tests { ... }`, are four tests.
+`use super::*;` brings in everything from the file above, including the
+private `push_front`. Here's the first:
+
+```rust
+#[test]
+fn push_front_dedupes_and_moves_to_front() {
+    let mut list = vec![PathBuf::from("a"), PathBuf::from("b"), PathBuf::from("c")];
+    push_front(&mut list, PathBuf::from("b"));
+    assert_eq!(
+        list,
+        vec![PathBuf::from("b"), PathBuf::from("a"), PathBuf::from("c")]
+    );
+}
+```
+
+Make a list `a, b, c`. Open `b` again. Check the list is now `b, a, c`:
+`b` moved to the front and wasn't duplicated. `assert_eq!` fails the
+test if the two values differ.
+
+The other tests check the 8-entry limit, and that saving and loading a
+real file works. Those two use a made-up app id (`test_app_id`) so they
+never touch your real recent-files list, and clean up after
+themselves.
+
+Run just this file's tests:
+
+```bash
+cargo test recent::
+```
+
+You should see four lines ending in `ok`, and
+`test result: ok. 4 passed`.
+
+### 11. Try it: break it on purpose
+
+The best way to learn what the compiler and tests do for you is to see
+them catch a mistake. Each change below takes one edit. Undo it when
+you're done, with your editor's undo or `git checkout src/recent.rs`.
+
+**Let the compiler catch a mistake.** In `record_project`, change
+`let mut recent` to `let recent` and run `cargo build`:
+
+```
+error[E0596]: cannot borrow `recent.projects` as mutable, as `recent` is not declared as mutable
+  --> src/recent.rs:63:16
+   |
+63 |     push_front(&mut recent.projects, path.to_path_buf());
+   |                ^^^^^^^^^^^^^^^^^^^^ cannot borrow as mutable
+   |
+help: consider changing this to be mutable
+   |
+62 |     let mut recent = load(app_id);
+   |         +++
+```
+
+The compiler points at the exact line, explains the problem in plain
+words, and shows the fix (`+++` marks what to add). Rust's error
+messages are famously helpful, so read them all the way through. For a
+longer explanation of any error code, run `rustc --explain E0596`.
+
+**Let a test catch a mistake.** Put `let mut recent` back. Now delete
+the `list.retain(|p| p != &path);` line from `push_front` and run
+`cargo test recent::`. It still compiles - this is a logic mistake, not
+a language one - but one test fails:
+
+```
+test recent::tests::push_front_dedupes_and_moves_to_front ... FAILED
+...
+assertion `left == right` failed
+  left: ["b", "a", "b", "c"]
+ right: ["b", "a", "c"]
+```
+
+`left` is what the code produced; `right` is what the test expected.
+Without `retain`, the old `b` was never removed, so it shows up twice.
+This is exactly the kind of bug that would otherwise reach users as a
+Recent menu listing the same file twice. Put the line back and run the
+tests again to see them all pass.
+
+**Change some behaviour.** Change `MAX_ENTRIES` to `3`, run `cargo run`,
+and open a few projects or audio files: the Recent menu now stops at
+three. Run `cargo test recent::` too - the tests still pass, because
+they use `MAX_ENTRIES` rather than the number `8`. That's the payoff
+from step 3.
+
+### Where to go next
+
+- Read `onboarding.rs` (about 90 lines). It saves a single "has the user
+  accepted the disclaimer?" flag, using the same patterns as
+  `recent.rs`, so it should feel familiar already.
+- Then `timeline.rs`, the math behind the fine-tuning timeline: pure
+  functions and lots of tests, with no files or GUI involved.
+- [Rust Concepts Used Here](#rust-concepts-used-here) lists more
+  patterns, with where each appears in the codebase.
+- When you're ready to make a real change, try
+  the step-by-step [Practice Exercises](#practice-exercises) - the
+  first one adds a test to `recent.rs`.
+
 ## App Core: `main.rs`
 
-**Purpose.** `main.rs` is the GUI shell: it owns every piece of live
-session state, draws the entire window every frame, wires every button/
-shortcut/drag to the pure-logic modules that actually do the work, and
-hosts the three pieces of UI with real complexity of their own (the live
-preview, the fine-tuning timeline, and the timing table). Nothing in this
-app calls *into* `main.rs` - it's the top of the dependency tree: it calls
-almost every other module (`audio.rs`, `lyrics.rs`, `formats.rs`,
-`project.rs`, `recent.rs`, `onboarding.rs`, `timeline.rs`, `export.rs`,
-`video.rs`, `vocals.rs`, `align.rs`, `mdx.rs`, `fonts.rs`, `waveform.rs`,
-`codex.rs`) and is itself only called by `fn main()` at the very bottom of
-the file.
+**Purpose.** `main.rs` is the app's window: the GUI. It has four jobs:
 
-At 6,300+ lines it's by far the largest file in the project - and
-structurally different from everything else in it. Every other module in
-this app is pure logic with no GUI dependency and real unit tests (see
-`ARCHITECTURE.md`'s "Testing strategy"). `main.rs` is the opposite: almost
-entirely GUI wiring, verified by running the app rather than by
-`cargo test`, with its only unit-tested pieces being a handful of free
-functions deliberately pulled out specifically *because* they're pure
-logic (`apply_row_selection_click`, `parse_artist_title_from_filename`,
-`sanitize_export_base_name`, `timeline_cursor_icon` - see their own tests
-at the bottom of the file).
+- It holds all of the app's state while it runs: the song, the lyrics,
+  the settings, what's selected.
+- It draws the whole window, every frame.
+- It connects every button, shortcut and drag to the code in other
+  files that does the actual work.
+- It contains the three most complex parts of the interface: the live
+  preview, the fine-tuning timeline, and the timing table.
+
+Nothing else in the app calls into `main.rs`. It sits at the top: it
+uses almost every other module, and the only thing that calls it is
+`fn main()` at the very bottom of the file, which starts the app.
+
+At over 12,000 lines it's by far the largest file, and it works
+differently from the rest. The other modules are *pure logic*: no GUI
+code, and thoroughly unit-tested (see `ARCHITECTURE.md`'s "Testing
+strategy"). `main.rs` is mostly GUI code, which is checked by running
+the app rather than by `cargo test`. Its tests, at the bottom of the
+file, cover:
+
+- small functions moved out of the GUI code so that they *could* be
+  tested, such as `apply_row_selection_click`,
+  `parse_artist_title_from_filename`, `sanitize_export_base_name`,
+  `timeline_cursor_icon` and `line_statuses`;
+- `run_export` and `run_batch_export`, run on real project files.
+
+**Tip for reading it:** don't start at the top. Search for something
+you can see in the app - a button's label, a keyboard shortcut - and
+follow it from there. The
+[Suggested Reading Order](#suggested-reading-order) has two features to
+start with.
 
 ### The `KaraokeApp` struct
 
-One big struct holds *all* live session state - there's no separate
-"model" object; `main.rs` owns the data and the widgets that edit it
-together. Grouped by concern (the struct itself isn't literally ordered
-this way, but it clusters similarly):
+One big struct, `KaraokeApp`, holds *all* of the app's state while it
+runs. There's no separate "model" object: `main.rs` keeps the data and
+the widgets that edit it together. The table groups its fields by what
+they're for. (The struct itself isn't in exactly this order, but it's
+close.)
 
 | Group | Fields (representative, not exhaustive) | Notes |
 |---|---|---|
@@ -650,142 +1366,151 @@ the project-file color fallbacks, shared with `apply_project_file`.
 
 ## Data Model: `lyrics.rs`, `formats.rs`, `timeline.rs`, `project.rs`, `recent.rs`, `onboarding.rs`
 
-Unlike `main.rs`, every file in this chapter is pure logic with no GUI
-dependency, and every one is covered by real unit tests (`cargo test`, no
-display or audio device needed - see `ARCHITECTURE.md`'s "Testing
-strategy"). They're presented here in dependency order rather than the
-order they were originally listed in: `lyrics.rs` is the foundation
-everything else in this chapter builds on, `formats.rs` and `timeline.rs`
-each consume it from a different angle (file import/export, and UI math,
-respectively), and `project.rs`/`recent.rs`/`onboarding.rs` are the three
-small persistence utilities that save/restore session state to disk.
+Unlike `main.rs`, every file in this chapter is pure logic: no GUI
+code, and covered by unit tests that run with `cargo test`, with no
+screen or sound card needed (see `ARCHITECTURE.md`'s "Testing
+strategy"). They're in dependency order:
+
+- `lyrics.rs` comes first, because everything else here builds on it.
+- `formats.rs` (lyric files) and `timeline.rs` (the timeline's math)
+  each use it in a different way.
+- `project.rs`, `recent.rs`, `prefs.rs` and `onboarding.rs` save things
+  to disk and load them back.
 
 ### `lyrics.rs` - the data model
 
-**Purpose.** This is the one place that decides *what a timed lyric line
-actually is* and *when each word lights up* - every renderer (`.cdg`,
-`.mp4`, the live preview) and every timing-input method (tapping, the
-timeline, typed timecodes, auto-align) reads or writes through this
-module's types and functions, never duplicating the math itself. It has
-**zero dependencies on any other module in this crate** - only `std` and
-`serde` - which is exactly why it can be the foundation everything else
-is built on.
+**Purpose.** This file decides *what a timed lyric line is* and *when
+each word lights up*. Everything else goes through it:
+
+- every output - the `.cdg`, the `.mp4`, the live preview - reads its
+  types and functions;
+- every way of timing - tapping, the timeline, typed times, auto-align -
+  writes through them.
+
+None of them repeat its math. It uses no other module in the app, only
+Rust's standard library and `serde`. That's what lets it be the
+foundation for everything else.
 
 **Key types:**
 
 | Type | What it holds |
 |---|---|
-| `Singer` | `Default`/`Male`/`Female`/`Duet`/`Screaming`/`Backing` - which voice sings a line. `Default` has its own customizable color pair (not forced to look like `Male`), but starts out rendering identically to it. |
-| `CountdownMode` | `Auto`/`Force`/`Suppress` - per-line override for whether the "get ready" countdown shows before this line. |
-| `TimingSettings` | User-configurable overrides for `SECONDS_PER_WORD`, `MIN_SING_DURATION`, `COUNTDOWN_GAP_THRESHOLD` - `Default` is exactly those three constants, so a project that never opens the Timing panel is byte-identical to before this setting existed. |
-| `LyricLine` | The **raw, user-edited** form: `text`, optional `start`, `singer`, per-word `word_overrides`/`word_end_overrides` (both `Vec<Option<f64>>`, one slot per word), optional `sing_end_override`, `starts_new_block`, `is_backing` (backing-track line - see Gotchas), `countdown_mode`, optional `custom_singer_name`, `keep_vocals` (vocal removal keeps this line's real voice). Also a legacy load-only `backing_vocal`, converted away on project load by `migrate_legacy_backing_vocals`. |
-| `BackingVocal` | **Legacy** - the old embedded "Echo" vocal, kept only so older projects still deserialize; `migrate_legacy_backing_vocals` turns each into an `is_backing` line. |
-| `TimedLine` | The **resolved, always-has-a-window** form `LyricLine` turns into for export/preview: adds `start`, `end` (next line's start, or the song's end), and `sing_end` (`<= end`; the word-wipe's own window; any gap after it is a musical break). |
-| `TimedWord` | One word's derived `highlight_at`/`held_until`, from [`word_timings`]. |
-| `KeepSection` | A free-form `start`/`end` (seconds) where vocal removal keeps the original voice - not tied to any line. Saved in `ProjectFile::keep_sections`. |
-| `ReparseReport` | Tallies what re-parsing changed (unchanged/reworded-same-word-count/reworded-word-count-changed/added/removed) - see `merge_reparsed_lyrics`. |
+| `Singer` | Which voice sings a line: `Default`, `Male`, `Female`, `Duet`, `Screaming` or `Backing`. Each has its own pair of colors. `Default` starts out with the same colors as `Male`, but they can be changed separately. |
+| `CountdownMode` | `Auto`, `Force` or `Suppress`: lets one line always show, or never show, the "get ready" countdown before it. `Auto` leaves it to the usual rule. |
+| `TimingSettings` | The timing numbers you can change in the Timing panel: seconds per word, minimum sing duration, and the countdown gap threshold. Its `Default` is the built-in constants (`SECONDS_PER_WORD`, `MIN_SING_DURATION`, `COUNTDOWN_GAP_THRESHOLD`), so a project that never changes them behaves exactly as it did before these settings existed. |
+| `LyricLine` | A line as you've edited it - the *raw* form. Its fields: `text`; `start` (`None` until the line is timed); `singer`; `word_overrides` and `word_end_overrides` (one optional time per word, for words timed by hand); `sing_end_override` (an end time set by hand); `starts_new_block` (starts a new verse); `is_backing` (a backing-vocal line - see Gotchas); `countdown_mode`; `custom_singer_name`; and `keep_vocals` (vocal removal keeps this line's real voice). There's also an old `backing_vocal` field, read only from older projects and converted on load by `migrate_legacy_backing_vocals`. |
+| `BackingVocal` | **Old format**: how older versions stored a backing ("Echo") vocal inside a line. Kept only so old projects still open; `migrate_legacy_backing_vocals` turns each into its own `is_backing` line. |
+| `TimedLine` | The *resolved* form a `LyricLine` becomes for export and the preview. It always has a full time window: `start`, `end` (the next line's start, or the end of the song), and `sing_end` (when the word wipe finishes - never after `end`; any gap between the two is a musical break). |
+| `TimedWord` | One word's highlight start (`highlight_at`) and end (`held_until`), worked out by `word_timings`. |
+| `KeepSection` | A stretch of the song (`start`/`end`, in seconds) where vocal removal keeps the original voice, not tied to any line. Saved in `ProjectFile::keep_sections`. |
+| `ReparseReport` | Counts what changed when the lyrics were re-parsed: lines unchanged, reworded (with the same or a different word count), added and removed. See `merge_reparsed_lyrics`. |
 
 **Key functions**, grouped by what they do:
 
-- **Parsing text in**: `parse_pasted_lyrics(raw) -> Vec<LyricLine>` - one
-  line per non-empty, non-section-marker (`[Verse 1]`-style) input line;
-  blank lines/section markers are dropped but their *position* is kept by
-  marking the following line `starts_new_block`. `merge_reparsed_lyrics(old,
-  raw) -> (Vec<LyricLine>, ReparseReport)` is what "Parse lyrics" actually
-  calls - see Gotchas for why it exists instead of just calling
-  `parse_pasted_lyrics` directly.
-- **Resolving timing**: `resolve_timing_with_settings(lines, total_duration,
-  settings) -> Vec<TimedLine>` sorts by `start`, chains each line's `end`
-  to the next line's `start` (or the audio's duration/`start + 4.0` for the
-  last line), and derives `sing_end` per line. Takes every line with a
-  `start` set; a line with none is silently excluded from the result (not
-  an error - it just isn't "timed" yet).
-- **Word timing**: `word_timings(line) -> Vec<TimedWord>` spreads words
-  across `[start, sing_end)` proportional to character count, unless
-  `word_overrides`/`word_end_overrides` pin a specific word - see Gotchas
-  for the exact start/end resolution order. `current_line_wipe_fraction(line,
-  t) -> f32` turns that into the single continuous 0.0-1.0 value the
-  color-wipe actually animates.
-- **Countdown/fade math**: `countdown_window`/`countdown_window_between`
-  decide if/when the "get ready" dots should show; `hide_upcoming_lines`
-  decides if not-yet-started lines in the same block should be hidden
-  during a real break; `sung_line_fade_alpha`/`reveal_fade_alpha`/
-  `slot_fade_alpha`/`rolling_preview_lines` are the video/live-preview-only
-  fade/roll-in curves `.cdg` doesn't use (its fixed 16-color canvas has no
-  reasonable way to do a smooth fade).
-- **Validation**: `check_start_change`/`check_end_change` (a main line's
-  neighbors are the nearest *main* lines, skipping backing lines; a
-  backing line only checks its own start < end) - both return
-  `Result<(), String>` without applying
-  anything, so a caller (tap, drag, typed timecode) can reject a change
-  *before* committing it.
-- **Timecode text**: `format_timecode`/`parse_timecode` - `MM:SS.CC`,
-  round-trip-safe, `parse_timecode` returns `None` (not `0.0`) for anything
-  that doesn't look like a time.
-- **Blocks**: `group_into_blocks(timed_lines) -> Vec<Vec<usize>>` - splits
-  wherever `starts_new_block` is set, capped at `MAX_BLOCK_LINES` (5) lines
-  per block, shared by `video.rs` and the live preview so both group
-  identically.
-- **Kept vocals**: `keep_vocal_sections(main, backing, free)` gathers
-  every flagged line's `[start, sing_end)` plus the free-form
-  `KeepSection`s as plain `(f64, f64)` pairs (unpadded - `vocals.rs`
-  pads them). `normalize_keep_sections` (sort, merge overlaps, drop bad
-  ones), `add_keep_section` and `shift_keep_sections` keep the
-  free-form list in the sorted, non-overlapping shape the timeline
-  relies on.
+- **Reading pasted text**: `parse_pasted_lyrics(raw) -> Vec<LyricLine>`
+  makes one line per line of text. Blank lines and section headings
+  like `[Verse 1]` don't become lines; instead, the line after one is
+  marked `starts_new_block`, so the verse break isn't lost. The
+  **Parse lyrics** button actually calls `merge_reparsed_lyrics(old,
+  raw) -> (Vec<LyricLine>, ReparseReport)`, which keeps existing timing
+  - see Gotchas for why.
+- **Resolving timing**: `resolve_timing_with_settings(lines,
+  total_duration, settings) -> Vec<TimedLine>` sorts the lines by
+  `start` and sets each line's `end` to the next line's `start`. The
+  last line ends at the end of the audio (or 4 seconds after it starts,
+  if the length isn't known). It also works out each line's `sing_end`.
+  Lines with no `start` yet are simply left out - that's not an error,
+  they just aren't timed.
+- **Word timing**: `word_timings(line) -> Vec<TimedWord>` spreads the
+  words across `[start, sing_end)` in proportion to how many characters
+  each has, except words given a time by hand (`word_overrides`/
+  `word_end_overrides`) - see Gotchas for the details.
+  `current_line_wipe_fraction(line, t) -> f32` turns that into a single
+  number from 0.0 to 1.0: how far the color wipe has got at time `t`.
+- **Countdown and fades**: `countdown_window` and
+  `countdown_window_between` decide whether and when the "get ready"
+  dots show. `hide_upcoming_lines` decides whether lines that haven't
+  started yet should be hidden during a long break. `sung_line_fade_alpha`,
+  `reveal_fade_alpha`, `slot_fade_alpha` and `rolling_preview_lines` are
+  fade and roll-in effects used only by the video and the live preview -
+  the `.cdg`'s fixed 16 colors can't do a smooth fade.
+- **Checking a change before making it**: `check_start_change` and
+  `check_end_change` return `Result<(), String>` and change nothing, so
+  tapping, dragging or typing a time can refuse a bad change before
+  applying it. A main line is checked against the nearest *main* lines
+  on either side (backing lines are skipped); a backing line only checks
+  that its own start is before its end.
+- **Times as text**: `format_timecode` and `parse_timecode` convert
+  between seconds and `MM:SS.CC` text, and back again without losing
+  anything. `parse_timecode` returns `None` (not `0.0`) for text that
+  isn't a time.
+- **Blocks** (verses on screen): `group_into_blocks(timed_lines) ->
+  Vec<Vec<usize>>` splits the lines wherever `starts_new_block` is set,
+  with at most `MAX_BLOCK_LINES` (5) lines per block. `video.rs` and the
+  live preview both use it, so they always group lines the same way.
+- **Kept vocals**: `keep_vocal_sections(main, backing, free)` collects
+  every flagged line's `[start, sing_end)` and every free-form
+  `KeepSection` as plain `(f64, f64)` pairs (without padding -
+  `vocals.rs` adds that). `normalize_keep_sections` (sort, merge
+  overlaps, drop bad ones), `add_keep_section` and
+  `shift_keep_sections` keep the free-form list sorted and
+  non-overlapping, which the timeline relies on.
 
-**Callers/callees.** Called by `main.rs` (extensively), `export.rs`,
-`video.rs`, and `formats.rs` (for `LyricLine`/`TimedLine`/`Singer`). Calls
-nothing else in this crate.
+**Callers/callees.** Used by `main.rs` (a lot), `export.rs`, `video.rs`,
+`formats.rs`, `project.rs`, `checks.rs` and `cdg_import.rs`. Uses no
+other module in this crate.
 
 **Non-obvious design decisions and gotchas:**
 
-- **Word-level timing is derived, not stored**, unless a word has been
-  explicitly tapped/dragged/aligned. This is *why* tapping only needs two
-  presses per line (start, end) instead of one per word - the character-
-  weighted spread in `resolve_word_timings` is what fills in everything
-  between, and it's just an estimate until fine-tuned.
-- **A word's automatic *end* is "the next word's resolved *start*"**, not
-  a fraction of the line's own duration - `resolve_word_timings` resolves
-  every word's start first, then derives defaults from that same list, so
-  the wipe runs continuously with no gaps unless a manual
-  `word_end_overrides` entry opens one deliberately.
-- **Backing lines are ordinary entries in the line list, flagged
-  `is_backing`, but live on a separate *track*.** Keeping them in the same
-  list means re-parsing (`merge_reparsed_lyrics`) handles them like any
-  other line - no cross-line references to keep in sync - while
-  `resolve_timing_indexed` leaves them out, so the main `Vec<TimedLine>`
-  keeps its sequential, non-overlapping shape (each line's `end` is the
-  next *main* line's start). `resolve_backing_track` resolves them on
-  their own, each window independent (`end == sing_end`), free to overlap
-  anything. One subtlety: a backing line can carry the blank-line verse
-  break meant for the main line after it, so `resolve_timing_indexed`
-  hands that `starts_new_block` on rather than losing it. Renderers show
-  one backing line at a time in a dedicated lane - `backing_display_windows`
-  is the shared, non-overlapping schedule for that.
-- **Validation only ever checks explicit neighboring times, never
-  automatic estimates.** `check_start_change`/`check_end_change`
-  deliberately look at a neighbor's `sing_end_override` (if any), not its
-  *derived* `sing_end` - the estimate shifts as timing fills in around it,
-  so treating it as a hard wall would reject perfectly reasonable taps
-  just because a neighboring line hasn't been fine-tuned yet.
-- **`merge_reparsed_lyrics` exists because re-parsing used to silently
-  wipe every line's timing** on any edit (even fixing a single typo) -
-  a real, serious problem on an already-tapped/tuned song. It matches
-  lines by a longest-common-subsequence pass first (`lcs_matches` - exact
-  text match, in order, O(n·m)), which is what keeps a duplicated line
-  (e.g. a chorus repeated twice) from having its two occurrences' timing
-  swapped: matched pairs must be strictly increasing in both old and new
-  indices, so the first old occurrence can only ever match the first
-  surviving new occurrence. Whatever's left in the gaps between LCS
-  anchors is paired positionally (`merge_edited_line`) - line-level timing
-  always carries over; word-level timing only carries over per-word where
-  both the count *and* that specific word's text are unchanged.
-- **`TimedLine::new`/`resolve_timing` (the non-`_with_settings` versions)
-  are marked `#[allow(dead_code)]`** - real production code (`main.rs`)
-  always calls the `_with_settings` variant directly, so these simpler
-  wrappers are only ever reached from tests in a normal build. Not a sign
-  of unused/dead code to remove.
+- **Word timing is worked out, not stored** - unless a word has been
+  timed by hand, by dragging, or by auto-align. That's why tapping needs
+  only two presses per line (start and end) instead of one per word:
+  `resolve_word_timings` fills in the words in between, weighted by
+  length. Until they're fine-tuned, those times are only an estimate.
+- **A word's automatic *end* is the next word's start**, not a share of
+  the line's length. `resolve_word_timings` works out every word's start
+  first, then uses that list for the ends. So the wipe runs on without
+  pausing, unless a hand-set end (`word_end_overrides`) deliberately
+  leaves a gap.
+- **Backing lines sit in the same list as every other line, but on
+  their own *track*.** Each is an ordinary `LyricLine` with `is_backing`
+  set.
+  - Keeping them in one list means re-parsing (`merge_reparsed_lyrics`)
+    handles them like any other line, with no links between lines to
+    keep in sync.
+  - `resolve_timing_indexed` leaves them out of the main track, so the
+    main `Vec<TimedLine>` stays in order with no overlaps: each line's
+    `end` is the next *main* line's start.
+  - `resolve_backing_track` resolves the backing lines separately. Each
+    has its own window (`end == sing_end`) and may overlap anything.
+  - A backing line can carry a verse break that was meant for the main
+    line after it, so `resolve_timing_indexed` passes its
+    `starts_new_block` on rather than losing it.
+  - Renderers show one backing line at a time in their own lane;
+    `backing_display_windows` is the shared schedule for that.
+- **Checks only compare against times you've actually set, never
+  estimates.** `check_start_change` and `check_end_change` look at a
+  neighbouring line's `sing_end_override` (if it has one), not its
+  worked-out `sing_end`. The estimate moves as more of the song gets
+  timed, so treating it as a hard limit would refuse perfectly good taps
+  just because a neighbour hasn't been fine-tuned yet.
+- **`merge_reparsed_lyrics` exists because re-parsing used to wipe all
+  the timing** - on any edit, even fixing one typo in an already-timed
+  song. Now it works in two passes:
+  1. It matches unchanged lines first, using a *longest common
+     subsequence* (`lcs_matches`): the longest run of lines with exactly
+     the same text, in the same order, in both the old and new lyrics.
+     Because matches must stay in order on both sides, a repeated line
+     (a chorus sung twice) can't have its two copies' timings swapped.
+  2. The lines left between those matches are paired by position
+     (`merge_edited_line`). A line's start and end always carry over.
+     Each word's timing carries over only if the word count *and* that
+     word's text are unchanged.
+- **`TimedLine::new` and `resolve_timing` (without `_with_settings`)
+  are marked `#[allow(dead_code)]`.** The app itself always calls the
+  `_with_settings` versions; these simpler ones are used only by tests,
+  so a normal build would warn they're unused. They're there on
+  purpose - don't delete them.
 
 ### `formats.rs` - lyric file import/export
 
@@ -1230,12 +1955,12 @@ resolution helpers and hash verification.
   from the same source `ffmpeg` links against for headers/ABI only.
 - **The openh264 download is checked against a SHA-256 hash pinned in
   this file** (`openh264_download_sha256`), verified right after download
-  and before the archive is ever decompressed - a real security fix made
-  this session, not a defensive-programming reflex: this binary gets
+  and before the archive is ever decompressed - a real security fix, not
+  a defensive-programming reflex: this binary gets
   `dlopen`'d into the process, so an unverified download would mean
   running arbitrary native code from the network.
 - **Getting the real ffmpeg binary onto a user's machine at all turned
-  out to need two separate, non-obvious fixes this session**, neither
+  out to need two separate, non-obvious fixes**, neither
   visible from reading `ffmpeg_path.rs` alone: on macOS, Apple Silicon's
   hardened-runtime "library validation" rejected loading `libopenh264`
   unless an entitlements file explicitly disabled it (fixed in
@@ -1251,9 +1976,8 @@ resolution helpers and hash verification.
 
 **Purpose.** The shared "find a bundled resource, else check the per-user
 cache, else download it" resolver for every ONNX model file this app
-uses (vocal separation, forced alignment) - plus, as of this session,
-SHA-256 verification of anything freshly downloaded, before it's ever
-trusted.
+uses (vocal separation, forced alignment) - plus SHA-256 verification
+of anything freshly downloaded, before it's ever trusted.
 
 **Key items:** `bundled_resource_candidates(relative)` (every plausible
 on-disk location relative to the running executable, across all 4
@@ -1315,7 +2039,7 @@ generalized from a model file to a shared library.
   source by the release workflow instead of downloaded, but loaded
   identically at runtime).
 - **`commit`'s error formatting uses `{e:?}` (Debug), not `{e}`
-  (Display)** - a real fix made this session, after a genuine macOS
+  (Display)** - a real fix, made after a genuine macOS
   dlopen failure report came back as the useless string "dlopen failed"
   with no further detail. `ort`'s own error type's `Display` never prints
   the underlying OS-level reason, and its `source()` override doesn't
@@ -1580,7 +2304,8 @@ input isn't already 16kHz mono.
 
 This chapter covers the two renderers that turn the same resolved
 `Vec<TimedLine>` (from the Data Model chapter) into actual output files,
-the in-app documentation system you may be reading this chapter in, and
+the export dialog's checklist and MP3+G `.zip` writer, the two files that
+read `.cdg` bytes back (the exact preview and timing import), the in-app documentation system you may be reading this chapter in, and
 the two layers of tooling - `build.rs` and `scripts/build-ffmpeg.sh` -
 that produce things the renderers (and the rest of the app) depend on at
 runtime. No new DSP/ML concepts here; CD+G, tile, and palette/CLUT are
@@ -1759,6 +2484,311 @@ for backing lines and unbreakable words.
   a carefully chosen preset can be off by a few values per channel from
   its nominal target. This is a real ceiling of the format itself, not a
   precision bug in this renderer.
+
+### `checks.rs` - the pre-export checklist
+
+**Purpose.** Before you export, the export dialog shows a short
+checklist: problems that would look wrong in the output, and things
+worth knowing. Nothing here *stops* an export - missing timing, which
+does, is handled separately by `main.rs`'s `missing_timing_reason`.
+Every check is a pure function over the song's data, so each one can
+be tested without opening a window.
+
+**Key items:**
+
+- `run(lines, title, artist, settings, duration, targets) -> Vec<Issue>`
+  - the only entry point for the checklist. It runs every check that
+  matters for the formats being exported, and returns the results with
+  warnings first.
+- `Targets { cdg, timed }` - which kinds of export are ticked. Some
+  checks only matter to the `.cdg` (its 48-character rows, its built-in
+  font); others matter to anything that uses timing.
+- `Issue { severity, message, line, fix }` - one checklist entry.
+  `Severity` is `Warning` ("will visibly look wrong") or `Note` ("worth
+  knowing, often fine"). `line` is the line a **Show** button jumps to.
+  `fix` is an optional one-click fix - currently only
+  `Fix::SplitLine(i)`, which splits a too-long line in two.
+- The checks themselves, one private function each:
+  - `cdg_line_length` - a line longer than a `.cdg` row (`SAFE_COLS`,
+    48 characters). A main line wraps onto two rows automatically, so
+    that's a note; a backing line, or one word that long, gets cut off,
+    so that's a warning.
+  - `cdg_unsupported_chars` - characters the `.cdg`'s bitmap font can't
+    draw (they show as blanks). One warning lists them all.
+  - `past_song_end` - lines that start after the audio ends.
+  - `short_lines` - lines sung for under 0.3s (`MIN_LINE_SECS`), almost
+    always an accidental double-tap.
+  - `short_words` - words highlighted for under 60ms, which flash
+    instead of wipe.
+  - `estimated_word_timing` - lines whose word timing is still the even
+    guess. Uses the public `lines_on_estimated_timing`.
+
+**Callers/callees.** `main.rs`'s `draw_export_checklist` calls `run`,
+adds its own color-readability notes, and draws the list.
+`lines_on_estimated_timing` is also used by `line_statuses` (the
+"estimated" status in the timing table) and by the step bar's
+Fine-tune step. Calls into `lyrics.rs` (resolving timing, word timings,
+`best_split_word`), `font.rs` (`cdg_unsupported_chars`) and `cdg.rs`
+(`SAFE_COLS`).
+
+**Rust worth noticing** (a good file for beginners - see the
+[Suggested Reading Order](#suggested-reading-order)):
+
+- **An "accumulator" parameter.** Each check takes
+  `issues: &mut Vec<Issue>` and pushes onto it, instead of returning its
+  own list. `run` makes one empty `Vec` and lends it to each check in
+  turn.
+- **Sorting by a `bool`.** `issues.sort_by_key(|i| i.severity !=
+  Severity::Warning)` puts warnings first: for a warning the key is
+  `false`, and `false` sorts before `true`. Rust's sort keeps items with
+  equal keys in their original order, so each group stays in the order
+  the checks found them.
+- **A closure that changes variables around it.** In
+  `cdg_unsupported_chars`, `let mut collect = |text, line| { ... }`
+  adds to the `chars` list and sets `first_line`, both declared just
+  above it. Because it changes them, the closure itself has to be
+  `mut`.
+- **Both loop styles side by side.** `short_lines` is a plain `for`
+  loop; `short_words` does the same kind of job as an iterator chain
+  (`.filter(...)`, `.map(...)`, `.collect()`).
+
+**Gotchas:**
+
+- **Adding a check** means a new private function with the same
+  `(..., issues: &mut Vec<Issue>)` shape, a call to it from `run` in the
+  right `targets` branch, and a test. The tests at the bottom
+  (`long_line_is_flagged_for_cdg_with_a_split_fix`,
+  `double_tapped_line_is_flagged`, ...) show the fixture shape.
+- **One issue per kind, not per line**, for checks that could fire on
+  many lines (`past_song_end`, `short_words`, `estimated_word_timing`):
+  `line_list` turns the line numbers into "lines 3, 5, 9 and 4 more",
+  so a badly timed song gives a short checklist instead of a hundred
+  entries.
+
+### `zipfile.rs` - writing the MP3+G `.zip`
+
+**Purpose.** Karaoke hosting software often imports songs as a `.zip`
+holding a `.cdg` and its `.mp3` with the same name (the "MP3+G zip").
+This file writes that `.zip` itself, byte by byte, rather than adding a
+whole zip library for one small job - it only needs two crates the app
+already uses: `flate2` (compression) and `crc32fast` (checksums).
+
+**Key items:**
+
+- `write_zip(path, entries)` - the public function. `entries` is a list
+  of `(name inside the zip, file contents)` pairs.
+- `build_zip(entries, (dos_time, dos_date)) -> Result<Vec<u8>>` - does
+  all the real work, building the whole archive in memory. Each entry
+  is compressed (*deflated*), or *stored* as it is if compressing
+  doesn't make it smaller, as with an MP3, which is already compressed.
+- The layout of a zip file, in the order `build_zip` writes it: for
+  each file, a *local header* (name, sizes, checksum) followed by its
+  data; then a *central directory* listing every file again with where
+  it starts; then an *end record* saying where the central directory
+  is. Unzip tools read a zip from the end.
+- `put16`/`put32` - append a number as 2 or 4 bytes, little-endian
+  (lowest byte first), which is what the zip format uses.
+- `dos_now`/`dos_from_unix` - zip files store dates in the old MS-DOS
+  format: the year, month, day, hour, minute and second packed into two
+  16-bit numbers, counting years from 1980.
+
+**Callers/callees.** Called only by `main.rs`'s `run_export`, for the
+"MP3+G zip" output. Before calling it, `run_export` converts the song to
+MP3 with `vocals::encode_via_ffmpeg` if it isn't one already.
+
+**Rust worth noticing:**
+
+- **A block as a value.** `let deflated = { let mut enc = ...;
+  enc.write_all(data)?; enc.finish()? };` - a `{ ... }` block's last
+  expression is its value, so a few setup lines can produce one result
+  without a separate function.
+- **Hexadecimal and bit operations.** Constants like
+  `LOCAL_HEADER_SIG: u32 = 0x0403_4b50` are the format's fixed "magic
+  numbers" (the `_` is just for readability). `dos_from_unix` packs a
+  date with `<<` (shift left) and `|` (bitwise or), and the
+  `dos_timestamps` test unpacks it again with `>>` and `&`.
+- **`as` conversions.** `data.len() as u32` turns a `usize` into the
+  4-byte number the format needs. `as` doesn't check that the number
+  fits, which is why `build_zip` first checks every size is at most
+  `u32::MAX` and stops with `bail!` if not.
+
+**Gotchas:**
+
+- **The timestamp is a parameter of `build_zip`**, not read from the
+  clock inside it. That's what makes the tests repeatable: they pass a
+  fixed time and get identical bytes every run. Only `write_zip` reads
+  the real clock (`dos_now`).
+- **The tests read the zip back the way a real unzip tool does** -
+  `read_back` walks the central directory, decompresses each entry and
+  checks its name, size and checksum - so they test what other programs
+  will see, not just that some bytes were written.
+- **No ZIP64, no encryption.** Plain zip files are limited to 4GB per
+  file, far beyond any `.cdg` or MP3, and karaoke software doesn't
+  expect encryption.
+
+### `cdg_decode.rs` - playing a `.cdg` back for the preview
+
+**Purpose.** The live preview has a **.cdg (exact)** mode that shows
+exactly what a karaoke machine will show: the real 300×216 screen, the
+16-color palette, the blocky font. To do that, this file *plays back*
+the actual bytes the `.cdg` export would write. It's the opposite of
+`cdg.rs`: that file turns drawing instructions into packets; this one
+turns packets back into pixels.
+
+**Key items:**
+
+- `CdgDecoder` - the screen: one palette number (0-15) per pixel, plus
+  the 16 colors. `apply(packet)` applies one 24-byte packet. It
+  understands every instruction this app's encoder writes: clear the
+  screen (memory preset), fill the border, draw a 6×12 tile (plain or
+  XOR), and load half the palette. Anything else is ignored.
+  `rgba()` turns the screen into color bytes ready to draw.
+- `CdgPlayback` - a whole song's `.cdg` bytes plus a decoder, for
+  showing the screen at any moment. `new(bytes)` decodes the song once
+  from start to finish, saving a copy of the decoder (a *checkpoint*)
+  every 1,500 packets - 5 seconds at 300 packets a second.
+  `seek(t)` moves to time `t`. Moving forward a little just applies the
+  next few packets. Moving backwards, or far ahead, starts from the
+  nearest checkpoint, so seeking never decodes more than about 5
+  seconds of packets.
+
+**Callers/callees.** `main.rs` keeps the preview's state in
+`CdgPreviewState`. `update_cdg_preview` notices when anything the
+`.cdg` depends on has changed (it hashes those inputs into a key, at
+most every 250ms, since dragging on the timeline changes them every
+frame), renders new bytes with `export::render_cdg_with_settings` on a
+background thread, and builds a `CdgPlayback` there too.
+`draw_cdg_preview` then calls `seek` each frame and draws the result.
+`export.rs`'s tests also use `CdgPlayback`, to check what the rendered
+`.cdg` actually looks like on screen. Depends only on `cdg.rs`'s
+constants.
+
+**Rust worth noticing:**
+
+- **Binding a pattern that matches several values.** In `apply`,
+  `inst @ (INST_TILE_BLOCK | INST_TILE_BLOCK_XOR) => { ... }` matches
+  either instruction, and `inst @` keeps which one it was, so the arm
+  can check `if inst == INST_TILE_BLOCK_XOR`.
+- **`as_chunks::<PACKET_SIZE>()`** splits a byte slice into
+  fixed-size 24-byte arrays - one per packet - with no copying.
+- **Editing through a reference.** `let px = &mut
+  self.pixels[...];` then `*px ^= color;` - `*` means "the value this
+  reference points to", and `^=` is XOR, which is what XOR tiles do.
+- **A test-only method.** `pixel(x, y)` is marked `#[cfg(test)]`, so it
+  exists only when the tests are compiled.
+- **A different background-job shape.** Unlike the
+  `Arc<Mutex<Option<T>>>` pattern in "How the Modules Talk",
+  `update_cdg_preview` uses a *channel* (`std::sync::mpsc`): the thread
+  `send`s the finished `CdgPlayback`, and the main thread checks with
+  `try_recv`, which never waits.
+
+**Gotchas:**
+
+- **"Exact" really means the real bytes.** The preview doesn't imitate
+  the `.cdg`; it decodes the same output the export writes. A bug in
+  `export.rs` shows up in the preview the same way it would on a
+  karaoke machine - that's the point.
+- **Scroll instructions are ignored**, because this app never writes
+  them. A `.cdg` from another program that scrolls would look wrong
+  here, but this decoder only ever plays this app's own output.
+- **`seek` returns the packet position.** If it's the same as last
+  frame, nothing changed on screen, so `main.rs` skips uploading the
+  image to the GPU again (`shown_pos`).
+
+### `cdg_import.rs` - reading timing back out of a `.cdg`
+
+**Purpose.** **Import timing from .cdg…** takes an existing karaoke
+`.cdg` - say, a censored release of a song you want to redo uncensored
+- and copies its line and word timing onto your lyrics, so you don't
+have to tap and fine-tune the song from scratch.
+
+The hard part: a `.cdg` contains **no text and no timestamps**. It's
+only "paint this tile" and "change this color" instructions, 300 a
+second. What it does contain is the highlight *wipe*: as each word is
+sung, its pixels are repainted from the "unsung" color to the "sung"
+color, left to right. This file watches for that.
+
+**How it works, in three steps** (the module's own `//!` comment
+explains each in more detail):
+
+1. **Find wiped pixels** (`wiped_pixels`). Decode the whole file,
+   recording when each text pixel changed from one non-background color
+   to another. Changes to or from the background color are text being
+   drawn or erased, not wipes.
+2. **Group them into lines** (`group_lines`). Follow the wipe as it
+   sweeps left to right along one band of the screen. A jump back to
+   the left, a different height on screen, or a pause over 6 seconds
+   starts a new line. Groups that are too tall (a picture), too small,
+   recolored all at once, or not moving left to right (an animation)
+   are thrown away.
+3. **Split lines into words** (`CdgLine::words`). Blank gaps between
+   columns of pixels separate words. Each word's start time is when the
+   wipe first reached it.
+
+The *words themselves* come from your lyrics - there's no text
+recognition (OCR). `apply_timing` matches your lines to the `.cdg`'s
+lines by **word count**:
+
+- A line whose word count matches gets full word timing
+  (`set_line_timing`), including any held pause before the next word.
+- A line whose count differs (a changed lyric) gets only its start and
+  end; its word timing is estimated.
+- Lines with no match are left untimed, for you to tap.
+
+`ImportReport::summarize` turns those counts into the status-bar
+message.
+
+**Key items:** `extract_timing(bytes) -> Vec<CdgLine>` (steps 1-3),
+`apply_timing(&mut lines, &cdg) -> ImportReport`, `CdgLine`
+(`start()`, `end`, `words(gap)`), and the private `align`, which
+matches the two lists of word counts.
+
+**Callers/callees.** Called only by `main.rs`'s `import_cdg_timing`,
+which first makes sure the lyrics are already parsed (a `.cdg` has no
+words to supply) and makes the whole import one undo step. Uses
+`lyrics::timing_units` to give syllables the right times.
+
+**Rust and algorithms worth noticing:**
+
+- **Dynamic programming in `align`.** Matching two lists in order,
+  where either side may have extra or missing items, is a classic
+  problem - the same family as a spell-checker's "edit distance" and
+  `ctc.rs`'s trellis. `align` fills a table where `cost[i][j]` is the
+  cheapest way to match the first `i` lyric lines with the first `j`
+  `.cdg` lines, then walks back through it (`back`) to recover the
+  steps. One lyric line may match two `.cdg` lines, or the other way
+  round, so your line breaks needn't match the original's.
+- **Trying every setting and keeping the best.** How wide a gap
+  between words is depends on the font the original program used.
+  `apply_timing` tries every gap from 2 to 16 pixels and keeps the one
+  that matches the most lines word for word - a simple, reliable
+  alternative to guessing.
+- **Sorting decimal numbers.** `f64` values can't be sorted with plain
+  `.sort()`, because `NaN` ("not a number") isn't less or greater than
+  anything. The code uses `total_cmp`, which defines an order for every
+  value, including `NaN`.
+- **`BTreeMap`** - a map that keeps its keys sorted. `LineBuild::cols`
+  maps each pixel column to its wipe times, so reading it back gives
+  columns left to right for free.
+
+**Gotchas:**
+
+- **It decodes packets itself instead of using `cdg_decode.rs`.** It
+  needs each pixel's old and new color at the moment it changes, which
+  `CdgDecoder` doesn't expose - that only gives the finished screen.
+  The two share the packet constants' values but not code.
+- **Real files are messy.** It was tested against `.cdg`s from three
+  different karaoke programs, which wipe in different ways (XOR tiles,
+  plain tiles, smooth sweeps), draw text letter by letter, or animate
+  intro graphics. Most of the constants at the top
+  (`LINE_RESET_PX`, `LINE_PAUSE_SECS`, `MAX_LINE_HEIGHT`, ...) exist
+  because of one of those. Change them carefully, and run the tests -
+  `round_trips_this_apps_own_cdg` exports a `.cdg` with this app and
+  checks the import gets the same word times back, within a small
+  tolerance (the wipe moves in steps, not continuously).
+- **Labelled beta** (in the app's help text and the README), because a file from an unfamiliar program
+  can still trip it up. The report always tells the user how many lines
+  matched exactly, and Ctrl+Z undoes the whole import.
 
 ### `fonts.rs` - system font loading for video/preview
 
@@ -2155,7 +3185,7 @@ it's worth being able to tell them apart:
    section - this is the canonical, cross-cutting version of it):
 
    ```
-   start_*()                          update(), every frame
+   start_*()                          ui(), every frame    
    ┌─────────────────────┐            ┌──────────────────────────┐
    │ std::thread::spawn(  │            │ poll_*():                 │
    │   move || {           │            │   lock the Mutex           │
@@ -2183,14 +3213,14 @@ it's worth being able to tell them apart:
 ### Keeping the UI in sync with background work
 
 egui is an *immediate-mode* GUI: there's no persistent widget tree to
-push updates into - every frame, `update()` runs top to bottom and
+push updates into - every frame, `ui()` runs top to bottom and
 redraws everything from the current state. That has a direct consequence
 for background jobs: **if nothing tells egui to redraw, a finished job's
 result won't show up until the user moves the mouse or types something**
 (egui's default repaint trigger is user input, not a timer). This is
 exactly what `ctx.request_repaint()` is for, and why every `poll_*`
 method's `true` ("still running") return value matters just as much as
-its `false`/result-handling path - `update()`'s own housekeeping section
+its `false`/result-handling path - `ui()`'s own housekeeping section
 calls `request_repaint()` for precisely as long as a job (or audio
 playback itself, which has the same issue) is still active, so a
 progress bar actually animates instead of appearing frozen between
@@ -2368,7 +3398,7 @@ from_str`) into `apply_project_file`, which writes every field back onto
 zoom, in-progress text edits, the export dialog's checkboxes, undo
 history - see the `main.rs` chapter's own gotcha for why that reset
 matters). The crash-recovery autosave is the *same* `ProjectFile`
-format, written periodically by `update()`'s housekeeping step
+format, written periodically by `ui()`'s housekeeping step
 (`project::write_autosave`, to a fixed OS-level path, never the user's
 own chosen file) and read back once, at `KaraokeApp::new()`, into
 `pending_recovery` - which is what makes the "Recover previous session?"
@@ -2414,9 +3444,11 @@ rather than an abstract explanation.
   in this crate. `lyrics::parse_timecode` returns `Option<f64>` (`None`
   means "not a valid time," not "zero"); almost everything in the
   Audio/DSP/ML chapter returns `anyhow::Result<T>`, propagated with `?`.
-- **`let`-`else`** - used 40+ times across the crate for "bail out early
-  if this isn't `Some`/doesn't match," e.g. `vocals.rs::encode_via_ffmpeg`'s
-  `let Some(audio) = &self.audio else { return };`-shaped guards. Prefer
+- **`let`-`else`** - used 100+ times across the crate for "bail out early
+  if this isn't `Some`/doesn't match," e.g. `main.rs`'s
+  `toggle_backing_line` starts with
+  `let Some(line) = self.lines.get_mut(idx) else { return; };` - if `idx`
+  doesn't point at a real line, there's nothing to toggle. Prefer
   this over a nested `if let Some(x) = y { ... } else { return; }` for
   exactly this "exit immediately otherwise" shape.
 - **Enums with associated data and methods, matched exhaustively** -
@@ -2434,13 +3466,14 @@ rather than an abstract explanation.
   this message" and "fail unless this condition holds," e.g.
   `ctc.rs`/`align.rs`'s `anyhow::ensure!(...)` guards.
 - **Traits implemented, not just consumed.** This crate defines no
-  custom traits of its own - it implements two from other crates:
-  `eframe::App` (`main.rs`'s `ui`/`on_exit` - the entire GUI's single
-  entry point) and, in tests, nothing further needed. Manual `impl
-  Default for X` (as opposed to `#[derive(Default)]`) shows up wherever
-  the right default isn't "all fields zeroed" - `CdgWriter::default()`,
-  `export::Palette::default()`, `lyrics::TimingSettings::default()`,
-  `timeline::View::default()`.
+  custom traits of its own; it implements traits defined elsewhere. The
+  important one is `eframe::App`, implemented by `KaraokeApp` in
+  `main.rs` - its `ui` method (called every frame) and `on_exit` are the
+  entire GUI's entry point. The other is the standard library's
+  `Default`, written by hand (`impl Default for X`, as opposed to
+  `#[derive(Default)]`) wherever the right default isn't "every field
+  zero/empty" - `CdgWriter`, `export::Palette`, `lyrics::TimingSettings`,
+  `timeline::View`, `prefs::Prefs`, among others.
 - **`#[derive(...)]`** - `Clone`/`Copy`/`Debug`/`PartialEq`/`Eq`/`Default`
   stacked on small enums and structs throughout (e.g. `codex::Article`'s
   `#[derive(Clone, Copy)]`, added specifically so `all_articles()` could
@@ -2493,7 +3526,7 @@ rather than an abstract explanation.
   identically for every real call site today) - it's a cheap, free-to-add
   guarantee for simple, pure constructors/lookups.
 - **egui's immediate-mode model** - there's no persistent widget tree or
-  event-callback system; `update()` runs top-to-bottom every frame and
+  event-callback system; `ui()` runs top-to-bottom every frame and
   *is* the UI, which is why `ctx.request_repaint()` matters (see "How the
   Modules Talk") and why so much of `main.rs` reads as straight-line
   imperative code rather than a tree of components.
@@ -2545,7 +3578,7 @@ you've read the relevant chapters above.
 ### Add a new UI panel or setting
 
 1. Add the field to `KaraokeApp` in `main.rs`.
-2. Add the widget - inline in `update()`'s relevant panel closure if it
+2. Add the widget - inline in `ui()`'s relevant panel closure if it
    belongs with existing content there (most of this app's UI works this
    way - see the `main.rs` chapter's "Why `ui` is so long"), or a new
    `draw_*` method only if it's a genuinely self-contained window/dialog.
@@ -2645,8 +3678,8 @@ you've read the relevant chapters above.
   whole GUI.
 - **Something that only reproduces on a real end-user machine, never in
   CI or on a dev box**: check whether it's actually a packaging/signing
-  issue rather than a logic bug first - this exact class of bug hit this
-  project twice this session (macOS hardened-runtime library validation,
+  issue rather than a logic bug first - this exact class of bug has hit
+  this project twice (macOS hardened-runtime library validation,
   Windows MinGW runtime DLLs - see the Audio/DSP/ML chapter's
   `ffmpeg_path.rs` gotchas) and in both cases the application code itself
   was entirely correct.
@@ -2691,8 +3724,8 @@ then `cargo packager` to produce the actual installer. A separate
 `release` job downloads every platform's artifacts, generates a
 `SHA256SUMS.txt` alongside them, and creates the GitHub release. Every
 action in both workflows is pinned to a commit SHA rather than a mutable
-version tag (a real security-hardening change made this session -
-protects against a compromised/retargeted upstream Action tag silently
+version tag (a deliberate security-hardening change - it protects
+against a compromised/retargeted upstream Action tag silently
 changing what CI executes).
 
 **Where this is genuinely fragile, and why**: the release workflow is
@@ -2703,13 +3736,114 @@ each tool's own documented flags rather than run locally first). Several
 real, previously-shipped bugs only ever surfaced on a genuine release
 build or a real end-user's machine: the macOS arm64 openh264 NEON
 assembly failure, the AppImage `linuxdeploy` dependency-discovery issue,
-the macOS hardened-runtime library-validation rejection, and the Windows
-MinGW-runtime-DLL startup failure (the last two both from this session -
-see the Audio/DSP/ML chapter's `ffmpeg_path.rs` gotchas for both). If
+the macOS hardened-runtime library-validation rejection, the Windows
+MinGW-runtime-DLL startup failure (see the Audio/DSP/ML chapter's
+`ffmpeg_path.rs` gotchas for those two), and the AppImage's `AppRun`
+permissions (cargo-packager sets it to mode 764, which newer
+`appimagetool` builds refuse to package - `release.yml`'s Package step
+now makes it executable first). If
 something only breaks on a tagged release, start by assuming it's one of
 these classes of issue, not a logic bug in the Rust code itself.
 
 ## Suggested Reading Order
+
+There are two paths: one for people new to Rust or to programming, which
+starts with the smallest, simplest files, and one for people who
+already know Rust and want to understand the whole app quickly.
+
+### If you're new to Rust
+
+The big files (`lyrics.rs` at about 4,400 lines, `main.rs` at over
+12,000) are where the app's most important code lives, but they're a
+hard place to start. This path begins with small files you can read
+completely, and each stage adds one new kind of code. Every file has a
+chapter in this guide, and your editor's "go to definition" (usually
+F12 or Ctrl+click) jumps to anything a file uses from somewhere else.
+
+**Habits that help on every stage:**
+
+- **Read the tests first.** They're at the bottom of each file, and each
+  one is a small, concrete example: "given this, the function returns
+  that". Then read the function itself.
+- **Run a file's tests by itself**, for example `cargo test timeline::`,
+  and try changing something to see what fails - the same as step 11
+  of [Start Here](#start-here-your-first-rust-file).
+- **Don't aim to understand every line.** Get the overall idea of a
+  function, then move on. Things click on the second or third file that
+  uses the same pattern.
+
+**Stage 1 - small files that save settings.** You've already read
+`recent.rs` in [Start Here](#start-here-your-first-rust-file). Next:
+
+1. **`onboarding.rs`** (under 100 lines) - remembers whether you've
+   accepted the disclaimer. Almost the same shape as `recent.rs`, so
+   it's a chance to check your understanding without help.
+2. **`prefs.rs`** (under 200 lines) - your per-computer settings, such
+   as tap latency and UI size. New here: a hand-written `impl Default`,
+   `#[serde(default = "...")]` for settings added in later versions, and
+   checking that loaded values are within sensible limits.
+
+**Stage 2 - pure logic with lots of tests.** No files, no GUI: data
+in, answer out.
+
+3. **`timeline.rs`** (about 540 lines, 17 tests) - the math behind the
+   fine-tuning timeline: converting between seconds and pixels, and
+   working out what a drag does. It uses nothing from any other file in
+   the app. Good for enums (`DragMode`), small structs (`View`,
+   `DragBounds`), methods in `impl` blocks, and `match`. Try
+   `classify_drag` first: about ten lines that decide whether you
+   grabbed a bubble's left edge, right edge, or middle.
+4. **`checks.rs`** (about 450 lines) - the pre-export checklist in the
+   export dialog. Your first file that uses types from another module
+   (`use crate::lyrics::{...}`), so it's a gentle introduction to
+   `LyricLine` before you meet `lyrics.rs` itself. Each check walks over
+   the song's lines, some with plain `for` loops and some with iterator
+   chains (`.iter()`, `.zip()`, `.chain()`), so you can compare the two
+   styles side by side.
+
+**Stage 3 - working with bytes.** How a program writes a real file
+format, one byte at a time.
+
+5. **`zipfile.rs`** (about 220 lines) - writes the `.zip` for MP3+G
+   exports. Numbers written as bytes (`to_le_bytes`), hexadecimal
+   constants (`0x0403_4b50`), and `bail!` for errors.
+6. **`cdg.rs`** (about 300 lines) - the lowest level of the `.cdg`
+   format: 24-byte packets, colors and tiles. Pair it with the CD+G
+   entries in the [Glossary](#glossary).
+
+**Stage 4 - the data model.** Now the core of the app. Don't read
+`lyrics.rs` top to bottom; read these parts, in this order:
+
+7. **`lyrics.rs`'s main types** - `LyricLine` (one line of the song:
+   its text, singer, and timing), the `Singer` enum, and `KeepSection`.
+   Every other part of the app works with these.
+8. **Small `lyrics.rs` functions with tests** - `format_timecode` and
+   `parse_timecode` (with the `timecode_format_and_parse_round_trip`
+   test), then the keep-vocals functions `add_keep_section`,
+   `normalize_keep_sections` and `shift_keep_sections`, each followed by
+   its tests.
+9. **`lyrics.rs`'s `parse_pasted_lyrics` and `resolve_timing`** - how
+   pasted text becomes lines, and how raw timings become the clean,
+   ordered `TimedLine`s every export reads. These are longer; read the
+   [`lyrics.rs` chapter](#lyricsrs---the-data-model) alongside them.
+10. **`project.rs`** - how all of the above is saved as a `.abyzl` file
+    and loaded back, including from older versions of the app.
+
+**Stage 5 - how the window ties it together.** Don't read `main.rs`
+from the top. Follow one feature through it instead:
+
+11. **The Recent menu** - search `main.rs` for `menu_button("🕘 Recent"`.
+    You already know `recent.rs`; this is the GUI side.
+12. **The K key** (keep original vocals) - search for `fn
+    mark_keep_point`, then follow what it calls into `lyrics.rs`. It
+    shows how a key press becomes a change to the song's data, and how
+    undo notices it without extra code. The
+    [`main.rs` chapter](#app-core-mainrs) explains the pieces.
+
+After this you have the foundations. Switch to the path below for the
+rest of the app - you'll find most of its early steps already familiar.
+
+### If you already know Rust
 
 The order this guide was written in is a reasonable default (it's the
 order that let each chapter build on real understanding from the one
@@ -2726,9 +3860,15 @@ before it, not an arbitrary choice):
 4. **`formats.rs` then `timeline.rs`** - the two direct consumers of
    `lyrics.rs`, each small enough to read in one sitting.
 5. **`cdg.rs` → `font.rs` → `export.rs`** - the complete, simpler of the
-   two renderers, in the order each builds on the last.
-6. **`project.rs`, `recent.rs`, `onboarding.rs`** - the persistence
-   layer, now that you know what's actually being persisted.
+   two renderers, in the order each builds on the last. Then
+   `checks.rs` (the pre-export checklist), `zipfile.rs` (the MP3+G
+   `.zip`), and the two readers of real `.cdg` bytes: `cdg_decode.rs`
+   (the preview's exact-output mode) and `cdg_import.rs` (Import timing
+   from .cdg).
+6. **`project.rs`, `recent.rs`, `prefs.rs`, `onboarding.rs`** - the
+   persistence layer, now that you know what's actually being persisted.
+   Then `audio.rs` and `waveform.rs`, playback and the timeline's
+   waveform.
 7. **`stft.rs` → `mdx.rs` → `vocals.rs`** - vocal separation end to end,
    reading the DSP foundation before the algorithm that depends on it.
 8. **`ctc.rs` → `align.rs`** - forced alignment, same reasoning.
@@ -2748,40 +3888,240 @@ and follow its own file references outward instead of this list.
 
 ## Practice Exercises
 
-Roughly increasing difficulty. Each names the real files/functions
-involved - working the fan-out yourself is the point, not just reading
-the answer here.
+Reading code teaches you a lot; changing it teaches you more. There are
+two sets here:
 
-1. **(Warm-up)** Add a unit test to `lyrics.rs` for a case not already
-   covered: a line where *every* word has a manual `word_overrides`
-   entry (so the character-weighted estimate in `resolve_word_timings`
-   never actually gets used for a start time). Hint: look at the existing
-   `word_timings`-adjacent tests for the fixture shape to copy.
-2. **(Warm-up)** Add a new `export::Palette` preset (pick any color
-   scheme you like) and wire it into `main.rs::ColorPreset`. Hint: follow
-   `Palette::sunset`/`Palette::ocean` exactly - you don't need to touch
-   `video.rs` at all (see "Change CD+G colors, layout, or palette
-   behavior" above for why).
-3. **(Easy)** Add a test to `formats.rs` for an LRC file with a
+- **Exercises 1-5 are step by step**, for anyone new to Rust. Each
+  says exactly which file to open, what to type or change, which
+  command to run, and what you should see. Worked answers are at the
+  end of this chapter, under [Check your answers](#check-your-answers) -
+  try first, then compare.
+- **Exercises 6-10 give hints only**, and are larger. Working out which
+  files to change is part of the exercise.
+
+**Before you start each exercise:**
+
+1. Run `cargo test` and check that everything passes, so you know any
+   failure afterwards came from your change.
+2. If you get stuck and want to start over, `git checkout -- src/`
+   throws away all your changes to the source code. (It only touches
+   files under `src/`, and it can't be undone, so make sure that's what
+   you want.)
+
+**When you've finished each one**, run the same checks CI runs on every
+change:
+
+```bash
+cargo fmt                                   # formats your code the standard way
+cargo clippy --all-targets -- -D warnings   # fails on any warning
+cargo test                                  # every test must pass
+```
+
+None of these exercises needs a real song or ML model - the tests and
+the compiler do the checking.
+
+### Step-by-step exercises
+
+**1. Your first test** - `src/recent.rs`
+
+You've already read this file in
+[Start Here](#start-here-your-first-rust-file). Its tests check
+`push_front` on lists that already have items in them, but not on an
+empty list.
+
+1. Scroll to the `mod tests` block at the bottom of `src/recent.rs`.
+2. Below the `push_front_dedupes_and_moves_to_front` test, add a new
+   test named `push_front_into_an_empty_list`. It should:
+   - make an empty list: `let mut list: Vec<PathBuf> = Vec::new();`
+     (the `: Vec<PathBuf>` tells Rust what kind of list it is, because
+     an empty list gives it no clue);
+   - call `push_front` with `PathBuf::from("first")`;
+   - use `assert_eq!` to check the list is now exactly
+     `vec![PathBuf::from("first")]`.
+3. Run `cargo test recent::`.
+
+**What you should see:** `test recent::tests::push_front_into_an_empty_list ... ok`
+and `test result: ok. 5 passed` - one more than before.
+
+**Make sure it can fail.** A test that can never fail checks nothing.
+Change `"first"` in your `assert_eq!` to `"second"` and run the tests
+again: your test should now fail, showing `left` (what the code made)
+and `right` (what you expected). Change it back.
+
+**2. Test an edge case** - `src/checks.rs`
+
+The pre-export checklist warns about lines sung for under 0.3 seconds
+(`MIN_LINE_SECS`), because those are almost always an accidental
+double-tap. There's a test that a 0.1-second line *is* flagged
+(`double_tapped_line_is_flagged`). Good testing also checks the
+opposite: that a normal line is *not* flagged.
+
+1. Open `src/checks.rs` and find the `mod tests` block. Read the
+   helpers at its top: `timed(text, start, end)` makes a timed line,
+   and `check(lines, duration)` runs the whole checklist on them.
+2. Read `double_tapped_line_is_flagged`, then add a new test below it
+   named `half_second_line_is_not_flagged`. Make one line with
+   `timed("fine", 1.0, 1.5)`, pass it to `check` with `None` for the
+   duration, and check that there are no issues at all.
+3. Run `cargo test checks::`.
+
+**Hint:** a `Vec` has an `is_empty()` method. To see *what* went wrong
+when a check like this fails, `assert!` can take a message after the
+condition: `assert!(issues.is_empty(), "{issues:#?}");` prints every
+issue it found.
+
+**Why half a second, not exactly 0.3?** Decimal numbers in computers
+are often stored *very slightly* off: in Rust, `1.3 - 1.0` is
+`0.30000000000000004`, but `2.3 - 2.0` is `0.2999999999999998`, which is
+under 0.3. Tests that sit exactly on a limit can pass or fail depending
+on which numbers you picked. Keep test values clearly on one side of
+the limit.
+
+**3. Add a method, then use it** - `src/lyrics.rs`
+
+`KeepSection` (a part of the song where vocal removal keeps the
+original voice) has a `start` and an `end`, in seconds. Code that needs
+its length works out `end - start` each time. Give the struct a method
+for it.
+
+1. In `src/lyrics.rs`, search for `pub struct KeepSection`.
+2. Right after the struct's closing `}`, add an `impl KeepSection`
+   block with one method, `pub fn duration(&self) -> f64`, that returns
+   `self.end - self.start`. Give it a `///` doc comment saying what it
+   returns.
+3. Run `cargo build`. You'll get a warning:
+
+   ```
+   warning: method `duration` is never used
+       --> src/lyrics.rs:1981:12
+   ```
+
+   The compiler noticed that nothing calls your method yet. This
+   project's CI treats every warning as an error, so this would fail
+   there - unused code has to be used or removed.
+4. Use it. A little further down, `normalize_keep_sections` throws away
+   sections that don't run forwards, in two places, with
+   `k.end > k.start`. Change both to `k.duration() > 0.0`. (That's a
+   *refactor*: the code is written differently, but does exactly the
+   same thing.)
+5. Add a test named `keep_section_duration_is_end_minus_start` near the
+   other keep-section tests (search for
+   `fn add_keep_section_accepts_either_order_and_merges`). Make a
+   `KeepSection` from 10.0 to 12.5 and check its `duration()` is `2.5`.
+6. Run `cargo build` (no warning now), then `cargo test keep_section`.
+
+**What you should see:** your new test passing, and every existing
+keep-section test still passing. That's the point of tests when you
+refactor: they prove you didn't change the behaviour.
+
+**4. Every word timed by hand** - `src/lyrics.rs`
+
+Each line's words get their highlight times from an *estimate*,
+weighted by how long each word is, unless a word has been timed by hand
+(`word_overrides`). No test yet checks a line where *every* word was
+timed by hand, so the estimate is never used at all.
+
+1. In `src/lyrics.rs`, search for
+   `fn manual_word_override_takes_precedence_over_estimate`. Read it:
+   it builds a line, times one word by hand, resolves the timing, and
+   checks the result. You'll copy its shape.
+2. Below it, add a test named
+   `every_word_overridden_uses_only_the_manual_times`:
+   - make a line `"one two three"` with `LyricLine::new`, and set its
+     `start` to `Some(10.0)`;
+   - set its `word_overrides` to
+     `vec![Some(10.0), Some(11.2), Some(12.5)]` - one time per word;
+   - resolve it with `resolve_timing(&lines, Some(20.0))`, and get the
+     words with `word_timings(&timed[0])`;
+   - check every word's `highlight_at` is exactly the time you gave it,
+     and every word's `is_manual` is `true`.
+3. Run `cargo test every_word`.
+
+**Hint:** to compare all three times at once, collect them into a
+`Vec`: `words.iter().map(|w| w.highlight_at).collect()`. To check
+something is true of every item, iterators have `.all(...)`.
+
+**5. Add a color preset** - `src/export.rs` and `src/main.rs`
+
+The Colors panel's **Preset** dropdown offers ready-made color schemes.
+Add your own. This one touches two files, and the compiler will guide
+you through most of it.
+
+1. **Make the colors.** In `src/export.rs`, find `pub fn sunset()`.
+   Copy the whole function, paste it just after, rename it (say,
+   `forest`), and change its colors. Each `CdgColor::new(r, g, b)`
+   takes red, green and blue from **0 to 15** - the `.cdg` format only
+   has 16 levels of each.
+2. **Add it to the list of presets.** In `src/main.rs`, search for
+   `enum ColorPreset` and add a `Forest` variant after `Ocean`.
+3. **Run `cargo build` and let the compiler find the rest.** You'll get
+   three errors like this one:
+
+   ```
+   error[E0004]: non-exhaustive patterns: `ColorPreset::Forest` not covered
+       --> src/main.rs:1499:15
+   ```
+
+   Each is a `match` on `ColorPreset` that now has a case it doesn't
+   handle: `label()` (the name shown in the dropdown), `palette()`
+   (which colors it uses) and `default_font()` (most presets have none).
+   Add `Forest` to each, copying how `Ocean` is handled. This is one of
+   Rust's best features: when you add a new kind of thing, the compiler
+   lists every place that has to know about it.
+4. **Run `cargo build` again.** It now builds, with one warning:
+   ``variant `Forest` is never constructed``. The dropdown shows the
+   presets listed in `ALL_COLOR_PRESETS`, just below the `impl
+   ColorPreset` block - and yours isn't in it. Add
+   `ColorPreset::Forest,` to it. The compiler will then tell you the
+   list's declared size is wrong (`expected an array with a size of 5,
+   found one with a size of 6`): change `[ColorPreset; 5]` to
+   `[ColorPreset; 6]`.
+5. **Check your colors are readable.** Run
+   `cargo test built_in_presets`. The test
+   `built_in_presets_pass_every_readability_check` checks every preset
+   in that list for text that's hard to read on its background. If one
+   of your colors is too dark or too close to another, it fails and
+   says which, for example:
+
+   ```
+   Forest: [
+       "Female upcoming text is hard to read on the background (contrast 1.0:1 - aim for 3:1 or more). Try a lighter color, or a darker background.",
+   ]
+   ```
+
+   Adjust that color and run it again.
+6. **See it.** Run `cargo run`, open the **Colors** section, and pick
+   your preset from the dropdown. The preview uses it straight away.
+
+You didn't need to touch `video.rs`: the video export gets its colors
+from the same palette (see "Change CD+G colors, layout, or palette
+behavior" in How-To Recipes).
+
+### Further exercises
+
+Roughly increasing difficulty. Each names the real files and functions
+involved, but working out the full set of changes is up to you.
+
+6. **(Easy)** Add a test to `formats.rs` for an LRC file with a
    multi-tag chorus line (`[00:10.00][01:20.00]Chorus line`) that *also*
    has LRC2 word-level tags inside it - confirm both resulting lines get
    the same word timing. Hint: `import_lrc_handles_multiple_time_tags_
    per_line` and `import_lrc2_populates_word_overrides` are the two
    existing tests to combine.
-4. **(Easy-medium)** Add a "Stretch" `video::BackgroundFit` variant that
+7. **(Easy-medium)** Add a "Stretch" `video::BackgroundFit` variant that
    distorts the aspect ratio to exactly fill the frame (no cropping, no
    letterboxing). Hint: touches `BackgroundFit`'s enum/`label()`,
    `fit_filter` (a new `ffmpeg` `-vf` scale string with no
    `force_original_aspect_ratio`), and `load_image_background`'s
    `image`-crate equivalent for the still-image case.
-5. **(Medium)** Pick any constant in `lyrics.rs` that *isn't* already
+8. **(Medium)** Pick any constant in `lyrics.rs` that *isn't* already
    exposed via `TimingSettings` (e.g. `SUNG_LINGER_SECS`,
    `COUNTDOWN_LEAD_SECS`) and make it configurable the same way
    `seconds_per_word`/`min_sing_duration`/`countdown_gap_threshold` are.
    Hint: `TimingSettings`'s struct/`Default` impl, `project::ProjectFile`'s
    `#[serde(default)]` field, and the Timing panel's sliders in `main.rs`
    are the three places to touch, in that order.
-6. **(Medium-hard)** Add a brand new `Singer` variant (e.g. a 6th voice
+9. **(Medium-hard)** Add a brand new `Singer` variant (e.g. a 7th voice
    category). Hint: this one genuinely fans out everywhere - `lyrics.rs`
    (`Singer` itself, `ALL`, `label`), `export.rs` (`Palette`'s new color
    pair, `singer_colors`), `video.rs` (`VideoPalette`'s matching pair,
@@ -2791,7 +4131,7 @@ the answer here.
    if you want one). Doing this exercise is the fastest way to really
    feel how many places a new "always visible" concept touches in this
    codebase.
-7. **(Hard)** Add SHA-256 hash-pinning to a brand new hypothetical
+10. **(Hard)** Add SHA-256 hash-pinning to a brand new hypothetical
    download site, from scratch, mirroring `model_assets::resolve_model`'s
    real pattern exactly (bundled → cached → download-then-verify →
    delete-on-mismatch). Hint: re-read that function's own doc comment
@@ -2800,6 +4140,122 @@ the answer here.
    it into the real UI, just get the resolve/verify logic itself right
    and unit-tested the way `model_assets.rs`'s own tests do (a tiny local
    HTTP server, not a mocking library).
+
+### Check your answers
+
+These are one way to solve exercises 1-5. Yours may look different and
+still be right - if `cargo test`, `cargo fmt` and `cargo clippy` are all
+happy, it works.
+
+**1.** In `src/recent.rs`'s `mod tests`:
+
+```rust
+#[test]
+fn push_front_into_an_empty_list() {
+    let mut list: Vec<PathBuf> = Vec::new();
+    push_front(&mut list, PathBuf::from("first"));
+    assert_eq!(list, vec![PathBuf::from("first")]);
+}
+```
+
+**2.** In `src/checks.rs`'s `mod tests`:
+
+```rust
+#[test]
+fn half_second_line_is_not_flagged() {
+    let issues = check(&[timed("fine", 1.0, 1.5)], None);
+    assert!(issues.is_empty(), "{issues:#?}");
+}
+```
+
+`&[...]` makes a slice holding one line, which is what `check` takes.
+
+**3.** In `src/lyrics.rs`, after `pub struct KeepSection { ... }`:
+
+```rust
+impl KeepSection {
+    /// How long this section lasts, in seconds.
+    pub fn duration(&self) -> f64 {
+        self.end - self.start
+    }
+}
+```
+
+In `normalize_keep_sections`, the two `retain` lines become:
+
+```rust
+sections.retain(|k| k.start.is_finite() && k.end.is_finite() && k.duration() > 0.0);
+// ...
+sections.retain(|k| k.duration() > 0.0);
+```
+
+And the test:
+
+```rust
+#[test]
+fn keep_section_duration_is_end_minus_start() {
+    let section = KeepSection {
+        start: 10.0,
+        end: 12.5,
+    };
+    assert_eq!(section.duration(), 2.5);
+}
+```
+
+`&self` means the method borrows the section to read it - it doesn't
+change or take it. Comparing `f64`s with `assert_eq!` is safe here
+because 12.5 - 10.0 comes out exactly 2.5; for results that might be
+very slightly off, tests compare with a small tolerance instead.
+
+**4.** In `src/lyrics.rs`'s `mod tests`:
+
+```rust
+#[test]
+fn every_word_overridden_uses_only_the_manual_times() {
+    let mut lines = vec![LyricLine::new("one two three")];
+    lines[0].start = Some(10.0);
+    lines[0].word_overrides = vec![Some(10.0), Some(11.2), Some(12.5)];
+    let timed = resolve_timing(&lines, Some(20.0));
+    let words = word_timings(&timed[0]);
+    let times: Vec<f64> = words.iter().map(|w| w.highlight_at).collect();
+    assert_eq!(times, vec![10.0, 11.2, 12.5]);
+    assert!(words.iter().all(|w| w.is_manual));
+}
+```
+
+**5.** In `src/export.rs`, next to `sunset()` (your colors will
+differ - these pass the readability test):
+
+```rust
+/// A green preset - dark forest background, leaf and gold text.
+pub fn forest() -> Self {
+    Self {
+        background: CdgColor::new(0, 2, 1),
+        default_unsung: CdgColor::new(8, 11, 8),
+        default_highlight: CdgColor::new(15, 13, 3),
+        male_unsung: CdgColor::new(8, 11, 8),
+        male_highlight: CdgColor::new(15, 13, 3),
+        female_unsung: CdgColor::new(10, 12, 7),
+        female_highlight: CdgColor::new(6, 15, 6),
+        duet_unsung: CdgColor::new(9, 11, 6),
+        duet_highlight: CdgColor::new(15, 11, 0),
+        preview: CdgColor::new(5, 7, 5),
+        title: CdgColor::new(12, 15, 8),
+        artist: CdgColor::new(9, 12, 9),
+        screaming_unsung: CdgColor::new(13, 10, 8),
+        screaming_highlight: CdgColor::new(15, 4, 2),
+        backing_unsung: CdgColor::new(7, 10, 10),
+        backing_highlight: CdgColor::new(6, 15, 13),
+    }
+}
+```
+
+In `src/main.rs`: `Forest,` added to `enum ColorPreset`; then
+`Self::Forest => "Forest",` in `label()`,
+`Self::Forest => Palette::forest(),` in `palette()`, and
+`| Self::Forest` added to the `None` arm of `default_font()`; then
+`ALL_COLOR_PRESETS` becomes `[ColorPreset; 6]` with
+`ColorPreset::Forest,` at the end.
 
 ## Ideas for Future Improvements
 
@@ -2834,6 +4290,6 @@ own comments - not invented wishlist items.
 - **No paid code signing or notarization** (Windows Authenticode, Apple
   Developer ID) - `SECURITY.md`'s own "Release artifact integrity" notes
   this is a cost decision, not an oversight; the `SHA256SUMS.txt`
-  published with every release (added this session) proves a download
+  published with every release proves a download
   matches what was actually built, but can't prove *who* built it the
   way real signing would.

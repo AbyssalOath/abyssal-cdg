@@ -124,7 +124,7 @@ Needs Rust 1.95+ and, on Linux, a few system packages - see
 | [docs/BUILDING.md](docs/BUILDING.md) | Building from source and running the tests |
 | [BUILD_TROUBLESHOOTING.md](BUILD_TROUBLESHOOTING.md) | When `cargo build` fails |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the code is organized and why |
-| [docs/LEARN_THE_CODE.md](docs/LEARN_THE_CODE.md) | A code-level walkthrough of every file (also in the app's Codex) |
+| [docs/LEARN_THE_CODE.md](docs/LEARN_THE_CODE.md) | A code-level walkthrough of every file, and a way to learn Rust from a real app (also in the app's Codex) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Conventions and how to propose changes |
 | [SECURITY.md](SECURITY.md) | Attack surface and reporting a vulnerability |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
