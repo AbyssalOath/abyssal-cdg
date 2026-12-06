@@ -2,7 +2,9 @@
 
 **Make real karaoke files from a song and its lyrics.** Load the audio,
 paste the lyrics, tap along - and export a `.cdg` for karaoke machines and
-MP3+G players, an MP4 karaoke video, subtitles, or lyric files.
+MP3+G players, an MP4 karaoke video, subtitles, or lyric files. No
+instrumental? Built-in AI vocal removal makes one, and auto-align can sync
+the lyrics word by word for you.
 
 [![CI](https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml/badge.svg)](https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/AbyssalOath/abyssal-cdg)](https://github.com/AbyssalOath/abyssal-cdg/releases/latest)
