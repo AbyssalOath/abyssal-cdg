@@ -416,9 +416,30 @@ jobs:
         # with "ERROR: Could not find dependency: libopenh264.so", which is
         # what happened on the first real CI run of this workflow. Harmless
         # on the non-Linux platforms, which ignore LD_LIBRARY_PATH.
+        #
+        # AppRun permissions: cargo-packager (0.11.8) downloads the
+        # AppImage's AppRun launcher into its cache and sets it to mode
+        # 764, and copies it into the AppDir as-is. appimagetool's
+        # continuous builds since 2026-11 refuse to package an AppRun
+        # that other users can't execute ("needs at least mode 0755").
+        # So: pre-seed the cache with an executable AppRun (cargo-packager
+        # only downloads it when it's missing), and before each attempt
+        # fix the cached copy's mode and clear any AppDir a failed attempt
+        # left behind (a `cp` onto an existing AppRun keeps its old mode).
         run: |
           export LD_LIBRARY_PATH="$PWD/assets/ffmpeg${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          apprun_cache="$HOME/.cache/.cargo-packager/AppImage/AppRun-x86_64"
+          if [ "$RUNNER_OS" = "Linux" ] && [ ! -f "$apprun_cache" ]; then
+            mkdir -p "$(dirname "$apprun_cache")"
+            curl -fsSL --retry 3 -o "$apprun_cache" \
+              https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64 \
+              || rm -f "$apprun_cache"
+          fi
           for attempt in 1 2 3; do
+            if [ "$RUNNER_OS" = "Linux" ]; then
+              [ -f "$apprun_cache" ] && chmod 755 "$apprun_cache"
+              rm -rf "target/${{ matrix.target }}/release/.cargo-packager/appimage"
+            fi
             if cargo packager --release --target ${{ matrix.target }} --formats ${{ matrix.formats }} --verbose; then
               exit 0
             fi
