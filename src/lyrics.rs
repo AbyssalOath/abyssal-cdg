@@ -565,6 +565,17 @@ pub struct LyricLine {
     /// existed, and for any line that hasn't been given a custom name.
     #[serde(default)]
     pub custom_singer_name: Option<String>,
+    /// True if vocal removal should leave the original voice in while
+    /// this line plays - for spoken parts, samples, or backing vocals the
+    /// singer won't perform. Covers `[start, sing_end)` (see
+    /// [`keep_vocal_sections`]); the export pads and fades each edge (see
+    /// `vocals::KeepRanges`). Affects only the vocals-removed audio
+    /// (instrumental export, video "Remove vocals", MP3+G zip), never the
+    /// "Vocals audio" export or the lyrics display. `false` (the default,
+    /// via `#[serde(default)]`) for every project saved before this
+    /// existed.
+    #[serde(default)]
+    pub keep_vocals: bool,
 }
 
 impl LyricLine {
@@ -584,6 +595,7 @@ impl LyricLine {
             backing_vocal: None,
             countdown_mode: CountdownMode::default(),
             custom_singer_name: None,
+            keep_vocals: false,
         }
     }
 
@@ -852,6 +864,7 @@ fn merge_edited_line(old: &LyricLine, new: &LyricLine) -> (LyricLine, bool) {
     // per-line settings the user made, not something derived from the text.
     merged.custom_singer_name = old.custom_singer_name.clone();
     merged.countdown_mode = old.countdown_mode;
+    merged.keep_vocals = old.keep_vocals;
 
     let old_words: Vec<&str> = old.text.split_whitespace().collect();
     let new_words: Vec<&str> = new.text.split_whitespace().collect();
@@ -983,6 +996,7 @@ pub fn merge_reparsed_lyrics(
             kept.is_backing = old[oi].is_backing;
             kept.custom_singer_name = old[oi].custom_singer_name.clone();
             kept.countdown_mode = old[oi].countdown_mode;
+            kept.keep_vocals = old[oi].keep_vocals;
             result.push(kept);
             report.unchanged += 1;
             old_pos = oi + 1;
@@ -1816,6 +1830,8 @@ pub struct TimedLine {
     pub countdown_mode: CountdownMode,
     /// See [`LyricLine::custom_singer_name`].
     pub custom_singer_name: Option<String>,
+    /// See [`LyricLine::keep_vocals`].
+    pub keep_vocals: bool,
 }
 
 impl TimedLine {
@@ -1865,6 +1881,7 @@ impl TimedLine {
             starts_new_block: line.starts_new_block,
             countdown_mode: line.countdown_mode,
             custom_singer_name: line.custom_singer_name.clone(),
+            keep_vocals: line.keep_vocals,
         }
     }
 }
@@ -1946,6 +1963,94 @@ pub fn resolve_timing_indexed(
         indices.push(orig_idx);
     }
     (out, indices)
+}
+
+/// A stretch of the song, not tied to any lyric line, where vocal removal
+/// should keep the original voice - a spoken outro, a DJ drop, a sample
+/// with no lyrics written for it. Saved with the project (see
+/// `project::ProjectFile::keep_sections`); the per-line equivalent is
+/// [`LyricLine::keep_vocals`]. Seconds into the song, `start < end`.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct KeepSection {
+    pub start: f64,
+    pub end: f64,
+}
+
+/// Moves every free-form keep section by `delta` seconds - what a
+/// whole-song shift does alongside [`shift_lines`], so sections stay on
+/// the audio they were marked against. Refuses (changing nothing) if any
+/// section would start before 0, the same rule `shift_lines` applies to
+/// lines.
+pub fn shift_keep_sections(sections: &mut [KeepSection], delta: f64) -> Result<(), String> {
+    if sections.iter().any(|k| k.start + delta < 0.0) {
+        return Err(format!(
+            "Can't shift {:.2}s earlier - a kept-vocals section would start before the \
+             beginning of the song.",
+            delta.abs()
+        ));
+    }
+    for k in sections {
+        k.start += delta;
+        k.end += delta;
+    }
+    Ok(())
+}
+
+/// Puts `sections` in the shape the timeline and the editing UI rely on:
+/// sorted by start, with any that overlap or touch merged into one, and
+/// any that aren't finite or don't run forwards dropped. Called after
+/// every edit (mark, drag, typed time) so section `i`'s neighbours are
+/// always `i - 1` and `i + 1`.
+pub fn normalize_keep_sections(sections: &mut Vec<KeepSection>) {
+    sections.retain(|k| k.start.is_finite() && k.end.is_finite() && k.end > k.start);
+    for k in sections.iter_mut() {
+        k.start = k.start.max(0.0);
+    }
+    sections.retain(|k| k.end > k.start);
+    sections.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let mut merged: Vec<KeepSection> = Vec::with_capacity(sections.len());
+    for k in sections.drain(..) {
+        match merged.last_mut() {
+            Some(last) if k.start <= last.end => last.end = last.end.max(k.end),
+            _ => merged.push(k),
+        }
+    }
+    *sections = merged;
+}
+
+/// Adds a section marked from `a` to `b` (in either order), merging it
+/// into any it overlaps - see [`normalize_keep_sections`]. Returns the
+/// index of the section that now covers it, or `None` if `a` and `b` are
+/// too close together (under 0.1s) to make a section.
+pub fn add_keep_section(sections: &mut Vec<KeepSection>, a: f64, b: f64) -> Option<usize> {
+    let (start, end) = (a.min(b).max(0.0), a.max(b));
+    if end - start < 0.1 {
+        return None;
+    }
+    sections.push(KeepSection { start, end });
+    normalize_keep_sections(sections);
+    sections
+        .iter()
+        .position(|k| k.start <= start && k.end >= end)
+}
+
+/// The sections where vocal removal should keep the original voice: each
+/// [`LyricLine::keep_vocals`] line's `[start, sing_end)`, from both the
+/// main track and the backing track, plus every free-form [`KeepSection`],
+/// in seconds. Unsorted and unpadded - `vocals::KeepRanges::new` does
+/// that (and merges any that overlap). Only resolved (timed) lines are
+/// here, so an untimed flagged line keeps nothing.
+pub fn keep_vocal_sections(
+    main: &[TimedLine],
+    backing: &[TimedLine],
+    free: &[KeepSection],
+) -> Vec<(f64, f64)> {
+    main.iter()
+        .chain(backing)
+        .filter(|l| l.keep_vocals)
+        .map(|l| (l.start, l.sing_end))
+        .chain(free.iter().map(|k| (k.start, k.end)))
+        .collect()
 }
 
 /// Resolves the *backing track* - every timed [`LyricLine::is_backing`]
@@ -3867,7 +3972,142 @@ mod tests {
             "word_overrides":[null],"word_end_overrides":[null]}}"#;
         let line: LyricLine = serde_json::from_str(json).unwrap();
         assert!(!line.is_backing);
+        assert!(!line.keep_vocals);
         assert_eq!(line.backing_vocal.unwrap().text, "echo");
+    }
+
+    #[test]
+    fn keep_vocals_survives_a_save_and_load() {
+        let mut line = LyricLine::new("spoken bit");
+        line.keep_vocals = true;
+        let json = serde_json::to_string(&line).unwrap();
+        let back: LyricLine = serde_json::from_str(&json).unwrap();
+        assert!(back.keep_vocals);
+    }
+
+    #[test]
+    fn a_reparse_keeps_keep_vocals() {
+        let raw = "sung line\nspoken line";
+        let mut lines = parse_pasted_lyrics(raw);
+        lines[1].keep_vocals = true;
+
+        let (merged, _) = merge_reparsed_lyrics(&lines, raw, None);
+        assert!(!merged[0].keep_vocals);
+        assert!(merged[1].keep_vocals);
+
+        let (merged, report) =
+            merge_reparsed_lyrics(&lines, "sung line\nspoken line, reworded", None);
+        assert_eq!(report.reworded_word_count_changed, 1);
+        assert!(merged[1].keep_vocals);
+    }
+
+    #[test]
+    fn keep_vocal_sections_cover_flagged_main_and_backing_lines() {
+        let mut lines = vec![
+            LyricLine::new("sung"),
+            LyricLine::new("spoken"),
+            LyricLine::new("sample"),
+            LyricLine::new("untimed spoken"),
+        ];
+        lines[0].start = Some(1.0);
+        lines[1].start = Some(5.0);
+        lines[1].sing_end_override = Some(8.0);
+        lines[1].keep_vocals = true;
+        lines[2].is_backing = true;
+        lines[2].start = Some(2.0);
+        lines[2].sing_end_override = Some(3.5);
+        lines[2].keep_vocals = true;
+        lines[3].keep_vocals = true;
+
+        let settings = TimingSettings::default();
+        let main = resolve_timing_with_settings(&lines, Some(60.0), &settings);
+        let backing = resolve_backing_track(&lines, &settings);
+        let free = [KeepSection {
+            start: 50.0,
+            end: 58.0,
+        }];
+        let mut sections = keep_vocal_sections(&main, &backing, &free);
+        sections.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(sections, vec![(2.0, 3.5), (5.0, 8.0), (50.0, 58.0)]);
+    }
+
+    fn ks(start: f64, end: f64) -> KeepSection {
+        KeepSection { start, end }
+    }
+
+    #[test]
+    fn normalize_keep_sections_sorts_merges_and_drops_bad_ones() {
+        let mut sections = vec![
+            ks(50.0, 60.0),
+            ks(1.0, 3.0),
+            ks(2.0, 4.0),
+            ks(4.0, 5.0),
+            ks(9.0, 9.0),
+            ks(-2.0, -1.0),
+            ks(-1.0, 0.5),
+            ks(f64::NAN, 1.0),
+        ];
+        normalize_keep_sections(&mut sections);
+        assert_eq!(sections, vec![ks(0.0, 0.5), ks(1.0, 5.0), ks(50.0, 60.0)]);
+    }
+
+    #[test]
+    fn add_keep_section_accepts_either_order_and_merges() {
+        let mut sections = vec![ks(10.0, 20.0)];
+        assert_eq!(add_keep_section(&mut sections, 40.0, 30.0), Some(1));
+        assert_eq!(sections, vec![ks(10.0, 20.0), ks(30.0, 40.0)]);
+        // Overlapping both: one section covering all three.
+        assert_eq!(add_keep_section(&mut sections, 15.0, 35.0), Some(0));
+        assert_eq!(sections, vec![ks(10.0, 40.0)]);
+        // Too short to be a section: nothing changes.
+        assert_eq!(add_keep_section(&mut sections, 50.0, 50.05), None);
+        assert_eq!(sections, vec![ks(10.0, 40.0)]);
+    }
+
+    #[test]
+    fn shift_keep_sections_moves_every_section() {
+        let mut sections = vec![
+            KeepSection {
+                start: 1.0,
+                end: 2.0,
+            },
+            KeepSection {
+                start: 60.0,
+                end: 120.0,
+            },
+        ];
+        assert_eq!(shift_keep_sections(&mut sections, 0.5), Ok(()));
+        assert_eq!(
+            sections[0],
+            KeepSection {
+                start: 1.5,
+                end: 2.5
+            }
+        );
+        assert_eq!(
+            sections[1],
+            KeepSection {
+                start: 60.5,
+                end: 120.5
+            }
+        );
+    }
+
+    #[test]
+    fn shift_keep_sections_refuses_to_go_before_zero_and_changes_nothing() {
+        let mut sections = vec![
+            KeepSection {
+                start: 0.2,
+                end: 2.0,
+            },
+            KeepSection {
+                start: 60.0,
+                end: 120.0,
+            },
+        ];
+        let before = sections.clone();
+        assert!(shift_keep_sections(&mut sections, -0.5).is_err());
+        assert_eq!(sections, before);
     }
 
     // --- merge_reparsed_lyrics -------------------------------------------

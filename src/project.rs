@@ -157,6 +157,11 @@ pub struct ProjectFile {
     /// they behave exactly as before.
     #[serde(default)]
     pub timing_settings: TimingSettings,
+    /// Free-form "keep original vocals" sections not tied to a lyric line
+    /// (see [`crate::lyrics::KeepSection`]) - empty (via
+    /// `#[serde(default)]`) for every project saved before this existed.
+    #[serde(default)]
+    pub keep_sections: Vec<crate::lyrics::KeepSection>,
 }
 
 impl ProjectFile {
@@ -336,6 +341,10 @@ mod tests {
                 min_sing_duration: 1.5,
                 countdown_gap_threshold: 4.0,
             },
+            keep_sections: vec![crate::lyrics::KeepSection {
+                start: 180.0,
+                end: 241.5,
+            }],
         };
 
         let dir = std::env::temp_dir().join(format!(
@@ -388,6 +397,7 @@ mod tests {
         assert_eq!(loaded.lead_in, crate::lyrics::LeadInSettings::off());
         assert_eq!(loaded.cdg_layout, crate::export::CdgLayout::Classic);
         assert!(loaded.show_credit_line);
+        assert!(loaded.keep_sections.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -495,6 +505,7 @@ mod tests {
             background_dim: 0.0,
             lyric_font_family: None,
             timing_settings: TimingSettings::default(),
+            keep_sections: Vec::new(),
         };
 
         write_autosave(&app_id, &project).unwrap();

@@ -136,7 +136,9 @@ vocals.rs    Runs an MDX-Net separation model natively (via `ort`/ONNX Runtime -
              not a strict upgrade, and why it's scoped to auto-align only.
              Nothing to install separately - `MdxModel::InstHq3`'s model ships
              bundled with the app; other models download on first use (see
-             model_assets.rs).
+             model_assets.rs). Also owns "keep original vocals": `KeepRanges`
+             (pads, sorts and merges the kept sections) and `mix_keep_ranges`
+             (the instrumental with the vocals faded back in over them).
 mdx.rs       The MDX-Net separation algorithm itself: chunked overlap-add,
              STFT->model->ISTFT per chunk, the derived-stem-by-subtraction
              formula - a bit-faithful port of `audio-separator`'s reference
@@ -296,6 +298,14 @@ project's content would be nonsensical.
 Subtitles (`.ass`/`.srt`) and LRC/UltraStar (`formats.rs`) are text exporters over the
 same `TimedLine`s. All of them run from one function, `main.rs`'s `run_export`, on a
 background thread - for the open project, or for each file in a batch export.
+
+Every vocals-removed output (instrumental, MP3+G zip, video "Remove vocals") shares one
+separation pass and then one "keep original vocals" mix: `lyrics::keep_vocal_sections`
+gathers the flagged lines' `[start, sing_end)` (`LyricLine::keep_vocals`) and the
+project's free-form `KeepSection`s, from the *already lead-in-shifted* inputs, and
+`vocals::mix_keep_ranges` adds the vocals stem back over them. With `MdxModel::InstHq3`
+the vocals stem is mix minus instrumental, so a kept section is the original mix
+exactly. The "Vocals audio" export stays the raw stem.
 
 These are fundamentally different rendering strategies (packet-position-based vs.
 frame-based), which is why they're separate modules rather than one renderer with two

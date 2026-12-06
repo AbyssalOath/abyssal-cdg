@@ -21,7 +21,7 @@ create afterward.
 - [The "get ready" countdown](#the-get-ready-countdown)
 - [Word tap mode](#word-tap-mode) - time every word in one pass
 - [The fine-tuning timeline](#the-fine-tuning-timeline)
-- [Removing vocals](#removing-vocals)
+- [Removing vocals](#removing-vocals) - and keeping spoken parts in
 - [Auto-aligning word timing](#auto-aligning-word-timing)
 - [Live preview vs. the exported file](#live-preview-vs-the-exported-file)
 - [Importing existing lyric files](#importing-existing-lyric-files)
@@ -63,7 +63,10 @@ timed yet, grey = timed with estimated word timing, green = fine-tuned
 ("23/41 timed · 6 estimated · 17 fine-tuned"). A row's Tap / Words /
 Backing / ±0.1s / ✖ buttons appear when you hover it (and stay on the
 line you're tapping, the one open in the fine-tune panel, and any
-checked rows), so a long song isn't a wall of buttons.
+checked rows), so a long song isn't a wall of buttons. The **Keep vocals**
+checkbox is always shown, so you can see at a glance which lines keep
+their real voice when vocals are removed (see
+[Keeping spoken parts](#keeping-spoken-parts)).
 
 ### Keyboard shortcuts
 Press **F1** or **?** (or click **⌨ Shortcuts**
@@ -72,7 +75,9 @@ M/F/D/S/B): **, / .** nudge the current line's start by 0.1s
 (**Shift+, / Shift+.** shift the selected lines instead), **Enter**
 re-taps the current line (in Words tap mode: redoes the line from just
 before it), **Delete** clears its timing, **Home** jumps to
-the start, **L** loops the line, **Ctrl+E** opens Export. "Current line"
+the start, **L** loops the line, **K** marks where a kept-vocals section
+starts and then where it ends (see [Keeping spoken parts](#keeping-spoken-parts)),
+**Ctrl+E** opens Export. "Current line"
 is the one open in the fine-tune panel, otherwise the one you tapped
 last. Single-key shortcuts never fire while you're typing in a text box,
 and holding a key down acts once - except where repeating is useful
@@ -156,7 +161,9 @@ app - as long as it still exists, and **Choose folder…** opens there.
    selection ◀ Earlier / Later ▶** above the timing table - it moves each
    selected line's start, end and word timing together by the amount you
    set, and refuses (changing nothing) if that would overlap an
-   unselected line or go before the start of the song.
+   unselected line or go before the start of the song. With every line
+   selected it shifts the whole song, so any
+   [kept-vocals sections](#keeping-spoken-parts) move too.
    Press **M/F/D/S/B** at any point to set the current line's voice
    (Male/Female/Duet/Screaming/Backing) without reaching for the mouse.
    Tap-along skips backing-vocal lines (see step 7) - they're timed
@@ -481,7 +488,8 @@ a single listen instead of tapping lines and then fine-tuning their words.
 Below the lyrics table is a kdenlive/karaodeo-style timeline: one draggable
 "bubble" per lyric line, positioned and sized by its start/end time, with a
 row of individual word bubbles underneath (shown for every line at once,
-not just a selected one). This is a second way to time things - everything
+not just a selected one), and a thin **Kept vocals** row along the bottom
+(see [Keeping spoken parts](#keeping-spoken-parts)). This is a second way to time things - everything
 it does, it does by writing the exact same `start`/`sing_end_override`/
 per-word fields that tapping and the timing table set, so all three stay in
 sync automatically, however you choose to work:
@@ -539,6 +547,47 @@ for, instead of re-running the model per output. Separation is much slower
 than the app's other exports - anywhere from several seconds to a couple
 of minutes depending on song length and CPU - since it's running an actual
 neural network over the audio, not a quick filter pass.
+
+### Keeping spoken parts
+
+Some parts of a song shouldn't lose their voice: a minute of spoken
+back-and-forth at the end that no singer would perform, a sample or a
+spoken drop in a rap track, a backing vocal nobody on stage will sing. Mark
+those, and vocal removal leaves the real voice in there while removing the
+singing everywhere else. It applies to every vocals-removed output - the
+**Instrumental audio** export, the video's **Remove vocals**, and the MP3+G
+`.zip`'s instrumental. The **Vocals audio** export always keeps all the
+vocals, and the lyrics on screen don't change.
+
+There are two ways to mark a part:
+
+- **A lyric line** - tick its **Keep vocals** box in the timing table, or
+  select several lines and use **Keep original vocals: On / Off** in the
+  selection toolbar. The voice is kept from the line's start to its end.
+  A ⚠ next to the box means the line's end is only estimated, so the kept
+  part may stop early or run into the singing - tap or type its end to
+  fix that. On the timeline, a teal strip along the bottom of the line's
+  bubble shows exactly what's kept.
+- **Any stretch of the song** (for speech that has no lyric line) - while
+  the song plays, press **K** (or **Mark start**, above the timeline)
+  where it starts and **K** again where it ends. Or drag across the
+  timeline's **Kept vocals** row at the bottom. Drag a section to move it
+  or its edges to trim it (the start snaps to vocal onsets like line
+  bubbles do), and right-click it to delete it. The **Kept-vocals
+  sections** list under the timeline buttons shows each one's exact
+  start and end, which you can drag or type, with ▶ to play from it and
+  ✖ to delete it. Overlapping sections merge into one. Sections are saved
+  with the project, move along when you shift the whole song (every line
+  selected, then ◀ Earlier / Later ▶), and move with the intro lead-in.
+
+Each kept part is widened slightly - 0.15s before and 0.25s after - so a
+first consonant or a trailing breath isn't cut off, and the voice fades in
+and out over 40ms at each edge so there's no click. Inside a kept part the
+result is the original recording exactly, not a reconstruction. The export
+results say how many sections kept their vocals.
+
+A kept part keeps *everything* in the vocal stem for that stretch of
+time - if someone is singing underneath the speech, that stays in too.
 
 ## Auto-aligning word timing
 
@@ -998,6 +1047,11 @@ it and moves playback to just before it.
   (`UVR-MDX-NET-Inst_HQ_3.onnx`) - only auto-align's own vocal isolation
   has a model choice, and there's no way to tune the model's parameters
   (segment size, overlap, etc.) yet.
+- [Keeping spoken parts](#keeping-spoken-parts) works by time, not by
+  voice: a kept section keeps everything in the vocal stem for that
+  stretch, so singing underneath the speech stays in too. The padding
+  (0.15s before, 0.25s after) and the 40ms fades are fixed, not
+  adjustable in the app.
 - Exported `.mp4` video defaults to **AV1** (via the bundled SVT-AV1
   encoder, BSD-2-Clause-Patent - see `src/video.rs`), a real
   quality-targeted (CRF) encoder: one `crf` value (32, picked for this

@@ -259,6 +259,11 @@ re-explained every time. More are added as later chapters need them.
   app's "get ready" countdown dots should be visible, computed by
   `lyrics::countdown_window` whenever a gap between lines is long enough
   to warrant one.
+- **Kept vocals / keep section** - A stretch of the song where vocal
+  removal leaves the original voice in (a spoken outro, a sample). Either
+  a whole lyric line (`LyricLine::keep_vocals`) or a free-form
+  `lyrics::KeepSection` saved with the project. Export pads, merges and
+  fades them (`vocals::KeepRanges`, `vocals::mix_keep_ranges`).
 
 ## App Core: `main.rs`
 
@@ -294,14 +299,14 @@ this way, but it clusters similarly):
 
 | Group | Fields (representative, not exhaustive) | Notes |
 |---|---|---|
-| Audio & project identity | `audio`, `lyrics_raw`, `lines`, `current_project_path`, `title`, `artist` | `lines: Vec<lyrics::LyricLine>` is the actual song data - everything else is either derived from it or metadata about it |
+| Audio & project identity | `audio`, `lyrics_raw`, `lines`, `keep_sections`, `current_project_path`, `title`, `artist` | `lines: Vec<lyrics::LyricLine>` is the actual song data - everything else is either derived from it or metadata about it. `keep_sections` (free-form kept-vocals sections) is always kept sorted and non-overlapping by `lyrics::normalize_keep_sections` |
 | Crash recovery / save state | `pending_recovery`, `last_autosave`, `last_saved_snapshot` | `last_saved_snapshot` is compared against a freshly-built `to_project_file()` every time `has_unsaved_changes()` is asked |
 | Tapping | `next_untimed`, `tap_phase`, `word_tap_line`, `word_tap_mode` | drives the "Tap next line" button/Space key and the per-word fine-tune panel |
 | Timing table UI | `start_edit`, `end_edit`, `selected_lines`, `selection_anchor`, `compact_timing_table` | `start_edit`/`end_edit` hold in-progress typed text separately from the committed value - see "Gotchas" below |
 | Colors | `color_bg`, `color_male_unsung`, `color_male_highlight`, ... (one `egui::Color32` pair per `Singer` variant, plus background/preview/title/artist), `color_preset` | `color_preset` is cosmetic only - it remembers which preset button was last clicked, for the dropdown's own display, and doesn't stay "locked in" against manual edits |
 | Video/background/font | `video_resolution`, `video_codec`, `show_credit_line`, `background`, `background_fit`, `background_dim`, `background_preview`, `selected_font_family`, `font_list`, `font_bytes`, `font_load_error`, `installed_egui_font` | `background_preview`'s inner `Option<TextureHandle>` being `None` specifically means "tried and failed," distinct from the outer `Option` being `None` ("nothing selected") |
 | Export dialog | `export_cdg`, `export_lrc`, `export_ultrastar`, `export_video`, `export_instrumental`, `export_vocals`, `lrc_enhanced_words`, `export_folder`, `export_base_name`, `instrumental_format`, `combined_export` | session-only - reset to defaults by `apply_project_file`, *not* part of `project::ProjectFile` |
-| Timeline widget | `timeline_view`, `timeline_drag`, `waveform`, `waveform_job` | `timeline_view: timeline::View` is the only timeline state that's pure/testable; drag interaction lives here |
+| Timeline widget | `timeline_view`, `timeline_drag`, `timeline_snap`, `waveform`, `waveform_job`, `keep_mark_start` | `timeline_view: timeline::View` is the only timeline state that's pure/testable; drag interaction lives here. `keep_mark_start` is where a kept-vocals section being marked with K began (session-only) |
 | Auto-align | `align_language`, `align_vocal_model`, `align_job` | |
 | Undo/redo | `undo_stack`, `redo_stack`, `undo_last_observed`, `undo_pending_baseline` | see "Undo/redo" below - this is a frame-diffing scheme, not a command pattern |
 | Codex/onboarding | `codex_open`, `codex_selected`, `codex_cache`, `show_disclaimer_modal` | |
@@ -310,7 +315,7 @@ this way, but it clusters similarly):
 
 - `WordTapMode` / `TapPhase` - which timestamp a click/Space press sets next.
 - `PendingUnsavedAction` - `NewProject` or `LoadProject(PathBuf)`, held while `draw_unsaved_action_confirm_prompt` waits for the user to decide.
-- `TimelineDragTarget` (`Line` or `Word(usize)`) and `TimelineDrag` (which line/word, plus a `timeline::DragSession`) - captured once at drag start and resolved fresh from the *original* pointer position every frame (not accumulated deltas - see Gotchas).
+- `TimelineDragTarget` (`Line`, `Word(usize)`, or `KeepSection` - then `TimelineDrag::line_idx` indexes `keep_sections`, not `lines`) and `TimelineDrag` (which line/word/section, plus a `timeline::DragSession`) - captured once at drag start and resolved fresh from the *original* pointer position every frame (not accumulated deltas - see Gotchas).
 - `InstrumentalFormat`, `ColorPreset` - small UI-facing enums with a `label()`/lookup method each, the same shape `lyrics::Singer`/`video::Resolution` use.
 - `ExportOutcome`, `CombinedExportHandle`, `UndoSnapshot`, `WaveformJob`, `FontListJob`, `AlignOutcome`/`AlignJobResult`/`AlignJob` - background-job plumbing, see "The background-job pattern" below.
 
@@ -379,10 +384,12 @@ this way, but it clusters similarly):
   capped at `UNDO_HISTORY_LIMIT` = 100) is a **frame-diffing** scheme, not
   a command pattern: `track_undo_history(gesture_active)` runs once per
   frame and compares a fresh `undo_snapshot()` (just `lyrics_raw`,
-  `lines`, `title`, `artist` - deliberately narrower than a full
-  `ProjectFile`) against what was observed last frame. The moment they
-  differ, it remembers the *previous* value as a pending baseline; once
-  `gesture_active` goes false (no timeline drag, no focused text field),
+  `lines`, `title`, `artist`, `keep_sections` - deliberately narrower
+  than a full `ProjectFile`) against what was observed last frame. The
+  moment they differ, it remembers the *previous* value as a pending
+  baseline; once `gesture_active` goes false (no timeline drag, no
+  widget being dragged - e.g. a `DragValue` - no focused text field, no
+  half-tapped line in Words mode),
   that baseline is pushed onto `undo_stack` as one step - so a multi-frame
   drag or a whole typing session collapses into a single undo, and no
   individual tap/drag/nudge call site needs to know undo exists at all.
@@ -432,7 +439,7 @@ this way, but it clusters similarly):
   keeps a half-tapped line as one undo gesture; `redo_word_pass_line`
   (Enter) restarts the line and seeks 2s before it.
 - **`fresh_press(events, key)`** - every one-shot shortcut (Space, Enter,
-  L, M/F/D/S/B, ?, F1, Ctrl+S/E) checks this instead of egui's
+  L, K, M/F/D/S/B, ?, F1, Ctrl+S/E) checks this instead of egui's
   `key_pressed`, which also counts the OS's auto-repeat presses of a
   held key - holding Space used to fire extra taps.
 - **`recompute_next_untimed()`** - finds the first line still missing a
@@ -444,6 +451,14 @@ this way, but it clusters similarly):
   hear whether it landed right.
 - **`assign_singer_to_current_line(singer)`** - the M/F/D/S shortcut
   handler.
+- **`mark_keep_point()`** - the K shortcut and the "Mark start / Mark
+  end" button: the first press stores the playback position in
+  `keep_mark_start`, the second calls `lyrics::add_keep_section` with
+  both (either order; merged into any section it overlaps).
+- **`shift_selection(delta)`** - Shift+, / Shift+. and the toolbar's
+  ◀ Earlier / Later ▶. With *every* line selected it's a whole-song
+  shift, so `keep_sections` move too (`lyrics::shift_keep_sections`,
+  checked before anything moves so a refusal changes nothing).
 - The per-word fine-tune strip (inline in `ui`'s central panel, not
   its own function) shows one clickable button per word of
   `self.lines[word_tap_line]`, colored green/blue/teal for manual
@@ -456,7 +471,9 @@ function - see "Why `ui` is so long"), built from **two
 side-by-side `egui::Grid`s sharing one vertical `ScrollArea`**:
 `lines_grid_sticky` (just the row-selection checkboxes, in their own
 fixed-width column) and `lines_grid_rest` (Start/Lyric/End/Singer/
-Countdown/action columns, inside its *own* horizontal `ScrollArea`) - so
+Countdown/Keep vocals/action columns - `.num_columns(10)`, so a new cell
+must be nested inside an existing one or the column count bumped -
+inside its *own* horizontal `ScrollArea`) - so
 the checkbox column stays visible no matter how far right you've scrolled
 to reach the later columns, while both grids' rows still scroll
 vertically in lockstep. Clicking a checkbox records a
@@ -479,6 +496,19 @@ to where the drag *started*, never accumulating per-frame deltas (see
 Gotchas for why). Releasing the drag writes the resolved value(s) back
 into the exact same `LyricLine` fields tapping and the timing table use,
 then calls `audition_seek`.
+
+Along the bottom, `draw_keep_section_row` draws the **Kept vocals** row:
+one bar per free-form `KeepSection`, using the same `DragSession` math
+(body/edge drags, start snapping to onsets) with neighbouring sections as
+the bounds. Empty row space is its own `ui.interact` *under* the bars:
+a click seeks, a drag inserts a new section and starts a right-edge drag
+on it. Because that drag began on the row rather than a bar, section
+drags are resolved from the pointer position and ended on
+`!primary_down()` in one place, whichever widget they started on, then
+`normalize_keep_sections` runs. Flagged lines (`keep_vocals`) get a teal
+strip along their own bubble instead, showing the padded kept span.
+`draw_keep_section_controls` (above the timeline) holds the Mark button
+and the editable section list.
 
 ### Colors, background, and fonts
 
@@ -645,13 +675,14 @@ is built on.
 
 | Type | What it holds |
 |---|---|
-| `Singer` | `Default`/`Male`/`Female`/`Duet`/`Screaming` - which voice sings a line. `Default` has its own customizable color pair (not forced to look like `Male`), but starts out rendering identically to it. |
+| `Singer` | `Default`/`Male`/`Female`/`Duet`/`Screaming`/`Backing` - which voice sings a line. `Default` has its own customizable color pair (not forced to look like `Male`), but starts out rendering identically to it. |
 | `CountdownMode` | `Auto`/`Force`/`Suppress` - per-line override for whether the "get ready" countdown shows before this line. |
 | `TimingSettings` | User-configurable overrides for `SECONDS_PER_WORD`, `MIN_SING_DURATION`, `COUNTDOWN_GAP_THRESHOLD` - `Default` is exactly those three constants, so a project that never opens the Timing panel is byte-identical to before this setting existed. |
-| `LyricLine` | The **raw, user-edited** form: `text`, optional `start`, `singer`, per-word `word_overrides`/`word_end_overrides` (both `Vec<Option<f64>>`, one slot per word), optional `sing_end_override`, `starts_new_block`, `is_backing` (backing-track line - see Gotchas), `countdown_mode`, optional `custom_singer_name`. Also a legacy load-only `backing_vocal`, converted away on project load by `migrate_legacy_backing_vocals`. |
+| `LyricLine` | The **raw, user-edited** form: `text`, optional `start`, `singer`, per-word `word_overrides`/`word_end_overrides` (both `Vec<Option<f64>>`, one slot per word), optional `sing_end_override`, `starts_new_block`, `is_backing` (backing-track line - see Gotchas), `countdown_mode`, optional `custom_singer_name`, `keep_vocals` (vocal removal keeps this line's real voice). Also a legacy load-only `backing_vocal`, converted away on project load by `migrate_legacy_backing_vocals`. |
 | `BackingVocal` | **Legacy** - the old embedded "Echo" vocal, kept only so older projects still deserialize; `migrate_legacy_backing_vocals` turns each into an `is_backing` line. |
 | `TimedLine` | The **resolved, always-has-a-window** form `LyricLine` turns into for export/preview: adds `start`, `end` (next line's start, or the song's end), and `sing_end` (`<= end`; the word-wipe's own window; any gap after it is a musical break). |
 | `TimedWord` | One word's derived `highlight_at`/`held_until`, from [`word_timings`]. |
+| `KeepSection` | A free-form `start`/`end` (seconds) where vocal removal keeps the original voice - not tied to any line. Saved in `ProjectFile::keep_sections`. |
 | `ReparseReport` | Tallies what re-parsing changed (unchanged/reworded-same-word-count/reworded-word-count-changed/added/removed) - see `merge_reparsed_lyrics`. |
 
 **Key functions**, grouped by what they do:
@@ -695,6 +726,13 @@ is built on.
   wherever `starts_new_block` is set, capped at `MAX_BLOCK_LINES` (5) lines
   per block, shared by `video.rs` and the live preview so both group
   identically.
+- **Kept vocals**: `keep_vocal_sections(main, backing, free)` gathers
+  every flagged line's `[start, sing_end)` plus the free-form
+  `KeepSection`s as plain `(f64, f64)` pairs (unpadded - `vocals.rs`
+  pads them). `normalize_keep_sections` (sort, merge overlaps, drop bad
+  ones), `add_keep_section` and `shift_keep_sections` keep the
+  free-form list in the sorted, non-overlapping shape the timeline
+  relies on.
 
 **Callers/callees.** Called by `main.rs` (extensively), `export.rs`,
 `video.rs`, and `formats.rs` (for `LyricLine`/`TimedLine`/`Singer`). Calls
@@ -908,9 +946,10 @@ back at startup.
   title/artist) - the serialized form of every customizable color.
 - `ProjectFile` - the complete saved-session struct: `version`,
   `audio_path`, `lyrics_raw`, `lines: Vec<LyricLine>`, `title`, `artist`,
-  `colors`, `video_resolution`, `video_codec`, `show_credit_line`,
-  `background`, `background_fit`, `background_dim`, `lyric_font_family`,
-  `timing_settings`. `save_to_file`/`load_from_file` are plain
+  `colors`, `video_resolution`, `video_codec`, `video_style`, `outro`,
+  `lead_in`, `cdg_layout`, `show_credit_line`, `background`,
+  `background_fit`, `background_dim`, `lyric_font_family`,
+  `timing_settings`, `keep_sections`. `save_to_file`/`load_from_file` are plain
   `serde_json` round trips.
 - `ensure_project_extension(path)` - appends `.abyzl` if a path doesn't
   already end in it (case-insensitively) - a safety net since not every
@@ -1395,7 +1434,11 @@ export actually produces). `separate`, `separate_vocals_to_temp_wav`
 against). `write_stem_to_file` (WAV directly, or via `encode_via_ffmpeg`
 for anything else). `load_stereo_44100`/`resample_to_44100` (via
 `rubato`'s FFT-based resampler, only invoked if the source isn't already
-44.1kHz).
+44.1kHz). `KeepRanges` (built only through `KeepRanges::new`, which pads
+each kept section by `KEEP_PAD_BEFORE`/`KEEP_PAD_AFTER`, sorts, and
+merges any whose `KEEP_FADE` fades would overlap) and
+`mix_keep_ranges(sep, ranges)` (the instrumental with the vocals stem
+faded back in over each range).
 
 **Callers/callees.** `main.rs`'s `start_combined_export` (export
 checkboxes) and `start_word_alignment` (auto-align's own isolation step)
@@ -1412,6 +1455,13 @@ output, `rubato` for resampling.
   three times - `main.rs::start_combined_export` holds the one shared
   result in a local variable (`shared_separation`) and every output that
   needs a stem reads from it.
+- **A kept section is the original mix exactly, not a reconstruction.**
+  With `MdxModel::InstHq3` the vocals stem *is* mix minus instrumental,
+  so instrumental + vocals adds straight back up to the mix, and a
+  linear fade between the two keeps the level steady across each edge.
+  `mix_keep_ranges` relies on its ranges never overlapping (or the
+  vocals would be added twice) - which is why `KeepRanges` can only be
+  built through its merging constructor.
 - **`separate_vocals_to_temp_wav`'s temp file is the caller's
   responsibility to delete** - it doesn't clean up after itself the way
   `write_stem_to_file`'s own internal `.wav.tmp` intermediate does.
@@ -2245,7 +2295,10 @@ rescaled to the original peak and the *secondary* stem is derived by
 subtraction from the normalized mix. Whichever of
 `Separated.instrumental`/`Separated.vocals` ends up being "the derived
 one" depends entirely on which model was loaded (`MdxModel::KimVocal2`
-flips it). Finally, `vocals::write_stem_to_file` writes each requested
+flips it). For the vocals-removed outputs, if anything is marked to keep
+its vocals, `vocals::mix_keep_ranges` builds one instrumental with the
+vocals faded back in over those sections, shared by every output that
+needs it. Finally, `vocals::write_stem_to_file` writes each requested
 stem to WAV directly, or to WAV-then-`ffmpeg`-transcode for any other
 format.
 
@@ -2336,7 +2389,11 @@ run once regardless of how many of the three text-ish outputs
 triggered it), then - if instrumental audio, vocals audio, or video's
 "remove vocals" was requested - vocal separation runs *exactly once*
 and every output that needs a stem reuses the same `vocals::Separation`
-(see the Vocal Separation deep dive above), and finally `.mp4`
+(see the Vocal Separation deep dive above) - plus, when lines or
+sections are marked "keep original vocals," one shared
+`mix_keep_ranges` result for the instrumental, zip and video (built from
+`lyrics::keep_vocal_sections` over the *lead-in-shifted* inputs, so it
+lines up with the padded audio) - and finally `.mp4`
 (`video::render_video`, which itself spawns the actual `ffmpeg` encoder
 process and, if a background video was chosen, a *second* `ffmpeg`
 process purely for decoding it - two separate subprocesses cooperating

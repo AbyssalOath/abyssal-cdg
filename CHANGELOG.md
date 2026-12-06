@@ -7,6 +7,35 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-06
+
+Vocal removal can now leave the real voice in where it belongs: spoken
+parts, samples and backing vocals the singer won't perform.
+
+### Added
+
+- **Keep original vocals.** Mark parts of a song whose vocals should stay
+  in when vocals are removed - a spoken outro, a sample or spoken drop in
+  a rap track - and the instrumental export, the video's "Remove vocals"
+  and the MP3+G zip keep the real voice there while removing the singing
+  everywhere else. Inside a marked part the audio is the original
+  recording exactly, with a short fade at each edge. The "Vocals audio"
+  export and the lyrics on screen are unchanged. See FEATURES.md.
+  - **Per lyric line:** a **Keep vocals** checkbox in the timing table,
+    and **Keep original vocals: On / Off** for the selected lines. A teal
+    strip on the line's timeline bubble shows what's kept.
+  - **Any stretch of the song:** press **K** while the song plays where
+    it starts and again where it ends, or drag across the timeline's new
+    **Kept vocals** row. Sections can be moved, trimmed (snapping to vocal
+    onsets) and deleted on the timeline, or edited exactly in the
+    **Kept-vocals sections** list. They're saved with the project and
+    move with whole-song shifts and the intro lead-in.
+
+### Changed
+
+- Dragging a number field (such as a kept section's time) is now one undo
+  step, not one per frame.
+
 ## [0.3.1] - 2026-11-28
 
 Songs whose lyrics start right away now get their title card and "get

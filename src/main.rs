@@ -780,6 +780,10 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
                 "M / F / D / S / B",
                 "Voice: Male / Female / Duet / Screaming / Backing",
             ),
+            (
+                "K",
+                "Mark where a kept-vocals section starts, then again where it ends",
+            ),
         ],
     ),
     (
@@ -817,6 +821,23 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
 ];
+
+/// Hover text for every "Keep original vocals" control (table column,
+/// selection toolbar).
+const KEEP_VOCALS_HELP: &str = "Keep original vocals: when vocals are removed (Instrumental \
+     audio, video \"Remove vocals\", MP3+G zip), leave the real voice in while this line \
+     plays. For spoken parts, samples, or backing vocals the singer won't perform. The \
+     \"Vocals audio\" export and the lyrics on screen don't change.";
+
+/// Hover text for the free-form kept-vocals section controls.
+const KEEP_SECTIONS_HELP: &str = "Kept-vocals sections: stretches of the song where vocal \
+     removal leaves the real voice in - a spoken outro, a sample, an ad-lib with no lyric \
+     line. Press K (or the button) while the song plays where one starts, and again where it \
+     ends. Or drag in the timeline's \"Kept vocals\" row; drag a section or its edges to \
+     adjust it, right-click it to delete.";
+
+/// Color of the timeline strip marking a line's kept-vocals section.
+const KEEP_VOCALS_STRIP: egui::Color32 = egui::Color32::from_rgb(70, 200, 170);
 
 /// Adds `add_contents` in its own scope, laid out as usual but drawn
 /// invisible (and not interactive) unless `visible` - so space is kept and
@@ -1188,6 +1209,13 @@ struct KaraokeApp {
     outro: lyrics::OutroSettings,
     /// The export intro lead-in (saved with the project).
     lead_in: lyrics::LeadInSettings,
+    /// Free-form "keep original vocals" sections (saved with the project,
+    /// part of undo) - see [`lyrics::KeepSection`]. Always kept normalized
+    /// (sorted, non-overlapping - see [`lyrics::normalize_keep_sections`]).
+    keep_sections: Vec<lyrics::KeepSection>,
+    /// Where the kept-vocals section being marked with K / "Mark keep
+    /// start" begins, until its end is marked - session-only.
+    keep_mark_start: Option<f64>,
     /// The `.cdg` screen layout - classic 2-line or a 3/4-line page
     /// (saved with the project).
     cdg_layout: export::CdgLayout,
@@ -1399,13 +1427,16 @@ struct KaraokeApp {
     undo_pending_baseline: Option<UndoSnapshot>,
 }
 
-/// Which timeline bubble a [`TimelineDrag`] is dragging - a whole line, or
+/// Which timeline bubble a [`TimelineDrag`] is dragging - a whole line,
 /// one word within the currently word-expanded line (see
-/// [`KaraokeApp::word_tap_line`]).
+/// [`KaraokeApp::word_tap_line`]), or a free-form kept-vocals section.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TimelineDragTarget {
     Line,
     Word(usize),
+    /// [`TimelineDrag::line_idx`] is then an index into
+    /// [`KaraokeApp::keep_sections`], not `lines`.
+    KeepSection,
 }
 
 /// An in-progress drag on the fine-tuning timeline. Captured at
@@ -1415,7 +1446,8 @@ enum TimelineDragTarget {
 /// rounding).
 struct TimelineDrag {
     /// Index into `self.lines` of the line being dragged (whether the drag
-    /// target is the line itself or one of its words).
+    /// target is the line itself or one of its words) - or into
+    /// `self.keep_sections` for [`TimelineDragTarget::KeepSection`].
     line_idx: usize,
     target: TimelineDragTarget,
     session: timeline::DragSession,
@@ -1681,6 +1713,9 @@ struct ExportInputs {
     background_dim: f32,
     font_family: Option<String>,
     font_bytes: Option<Vec<u8>>,
+    /// Free-form "keep original vocals" sections (see
+    /// [`lyrics::KeepSection`]).
+    keep_sections: Vec<lyrics::KeepSection>,
     /// The song's audio file, if it exists.
     audio_path: Option<PathBuf>,
     audio_duration: Option<f64>,
@@ -1718,6 +1753,7 @@ impl ExportInputs {
             background_dim: p.background_dim,
             font_family: p.lyric_font_family,
             font_bytes,
+            keep_sections: p.keep_sections,
             audio_path,
             audio_duration,
         }
@@ -1756,11 +1792,15 @@ impl ExportInputs {
     }
 
     /// This song as if it had `secs` of silence at the start: every timed
-    /// line moved later and the song that much longer. The audio itself is
-    /// padded separately (see `run_export`).
+    /// line and kept-vocals section moved later and the song that much
+    /// longer. The audio itself is padded separately (see `run_export`).
     fn shifted_by(&self, secs: f64) -> Self {
         let mut shifted = self.clone();
         lyrics::offset_all_timing(&mut shifted.lines, secs);
+        for k in &mut shifted.keep_sections {
+            k.start += secs;
+            k.end += secs;
+        }
         shifted.audio_duration = shifted.audio_duration.map(|d| d + secs);
         shifted
     }
@@ -2105,19 +2145,41 @@ fn run_export(
     } else {
         None
     };
+    // Lines marked "Keep original vocals" get their voice faded back into
+    // every vocals-removed output (instrumental, zip, video) - mixed once
+    // here and shared, like the separation itself. The "Vocals audio"
+    // export stays the raw vocals stem.
+    let keep_ranges = vocals::KeepRanges::new(lyrics::keep_vocal_sections(
+        &timed,
+        &backing,
+        &inputs.keep_sections,
+    ));
+    let kept_instrumental = match &shared_separation {
+        Some(Ok(sep)) if !keep_ranges.is_empty() => {
+            Some(vocals::mix_keep_ranges(sep, &keep_ranges))
+        }
+        _ => None,
+    };
+    let instrumental_label: std::borrow::Cow<'static, str> = match keep_ranges.as_slice().len() {
+        0 => "Instrumental audio".into(),
+        1 => "Instrumental audio (original vocals kept in 1 section)".into(),
+        n => format!("Instrumental audio (original vocals kept in {n} sections)").into(),
+    };
 
     if do_instrumental {
         let r = match &shared_separation {
-            Some(Ok(sep)) => {
-                vocals::write_stem_to_file(&sep.instrumental, sep.sample_rate, &instrumental_path)
-                    .map(|()| instrumental_path.clone())
-                    .map_err(|e| e.to_string())
-            }
+            Some(Ok(sep)) => vocals::write_stem_to_file(
+                kept_instrumental.as_ref().unwrap_or(&sep.instrumental),
+                sep.sample_rate,
+                &instrumental_path,
+            )
+            .map(|()| instrumental_path.clone())
+            .map_err(|e| e.to_string()),
             Some(Err(e)) => Err(e.clone()),
             None => Err("no audio loaded".to_string()),
         };
         outcomes.push(ExportOutcome {
-            label: "Instrumental audio".into(),
+            label: instrumental_label,
             result: r,
         });
         phase_index += 1;
@@ -2157,8 +2219,12 @@ fn run_export(
             let mp3 = if zip_instrumental {
                 match &shared_separation {
                     Some(Ok(sep)) => {
-                        vocals::write_stem_to_file(&sep.instrumental, sep.sample_rate, &tmp)
-                            .map_err(|e| format!("Vocal removal failed: {e}"))?;
+                        vocals::write_stem_to_file(
+                            kept_instrumental.as_ref().unwrap_or(&sep.instrumental),
+                            sep.sample_rate,
+                            &tmp,
+                        )
+                        .map_err(|e| format!("Vocal removal failed: {e}"))?;
                     }
                     Some(Err(e)) => return Err(format!("Vocal removal failed: {e}")),
                     None => return Err("no audio loaded".to_string()),
@@ -2202,8 +2268,12 @@ fn run_export(
                 ));
                 match &shared_separation {
                     Some(Ok(sep)) => {
-                        vocals::write_stem_to_file(&sep.instrumental, sep.sample_rate, &tmp)
-                            .map_err(|e| format!("Vocal removal failed: {e}"))?;
+                        vocals::write_stem_to_file(
+                            kept_instrumental.as_ref().unwrap_or(&sep.instrumental),
+                            sep.sample_rate,
+                            &tmp,
+                        )
+                        .map_err(|e| format!("Vocal removal failed: {e}"))?;
                     }
                     Some(Err(e)) => return Err(format!("Vocal removal failed: {e}")),
                     None => return Err("Vocal removal failed: no audio loaded".to_string()),
@@ -2397,6 +2467,7 @@ struct UndoSnapshot {
     lines: Vec<LyricLine>,
     title: String,
     artist: String,
+    keep_sections: Vec<lyrics::KeepSection>,
 }
 
 /// Cap on how many undo steps are kept - generous for a single editing
@@ -2538,6 +2609,8 @@ impl KaraokeApp {
             video_style: video::VideoStyle::default(),
             outro: lyrics::OutroSettings::default(),
             lead_in: lyrics::LeadInSettings::default(),
+            keep_sections: Vec::new(),
+            keep_mark_start: None,
             cdg_layout: export::CdgLayout::default(),
             show_credit_line: true,
             background: None,
@@ -2601,6 +2674,7 @@ impl KaraokeApp {
                 lines: Vec::new(),
                 title: String::new(),
                 artist: String::new(),
+                keep_sections: Vec::new(),
             },
             undo_pending_baseline: None,
         };
@@ -2791,6 +2865,7 @@ impl KaraokeApp {
             background_dim: self.background_dim,
             lyric_font_family: self.selected_font_family.clone(),
             timing_settings: self.timing_settings,
+            keep_sections: self.keep_sections.clone(),
         }
     }
 
@@ -2802,6 +2877,7 @@ impl KaraokeApp {
             lines: self.lines.clone(),
             title: self.title.clone(),
             artist: self.artist.clone(),
+            keep_sections: self.keep_sections.clone(),
         }
     }
 
@@ -2815,6 +2891,7 @@ impl KaraokeApp {
         self.lines = snapshot.lines;
         self.title = snapshot.title;
         self.artist = snapshot.artist;
+        self.keep_sections = snapshot.keep_sections;
         // A half-tapped line was just undone or redone - word tap mode
         // starts that line over from its opening word.
         self.word_pass_held = None;
@@ -2937,6 +3014,9 @@ impl KaraokeApp {
         self.video_style = project.video_style;
         self.outro = project.outro;
         self.lead_in = project.lead_in;
+        self.keep_sections = project.keep_sections;
+        lyrics::normalize_keep_sections(&mut self.keep_sections);
+        self.keep_mark_start = None;
         self.cdg_layout = project.cdg_layout;
         self.show_credit_line = project.show_credit_line;
         self.background = project.background;
@@ -6227,6 +6307,7 @@ impl KaraokeApp {
             background_dim: self.background_dim,
             font_family: self.selected_font_family.clone(),
             font_bytes: self.loaded_font_bytes(),
+            keep_sections: self.keep_sections.clone(),
             audio_path: self
                 .audio
                 .as_ref()
@@ -6611,6 +6692,9 @@ impl KaraokeApp {
             if ctx.input(|i| fresh_press(&i.events, egui::Key::L) && !i.modifiers.command) {
                 self.toggle_loop_line(None);
             }
+            if ctx.input(|i| fresh_press(&i.events, egui::Key::K) && !i.modifiers.command) {
+                self.mark_keep_point();
+            }
             if ctx.input(|i| fresh_press(&i.events, egui::Key::B) && !i.modifiers.command) {
                 self.assign_singer_to_current_line(Singer::Backing);
             }
@@ -6706,6 +6790,143 @@ impl KaraokeApp {
         }
     }
 
+    /// K / "Mark keep start/end": the first press marks where a free-form
+    /// kept-vocals section starts (the playback position), the second
+    /// where it ends, adding the section (merged into any it overlaps).
+    fn mark_keep_point(&mut self) {
+        let Some(now) = self.audio.as_ref().map(|a| a.position()) else {
+            self.status =
+                "Load a song first, then mark kept-vocals sections while it plays.".to_string();
+            return;
+        };
+        match self.keep_mark_start.take() {
+            None => {
+                self.keep_mark_start = Some(now);
+                self.status = format!(
+                    "Kept-vocals section starts at {} - press K again where it ends.",
+                    lyrics::format_timecode(now)
+                );
+            }
+            Some(start) => {
+                self.status = match lyrics::add_keep_section(&mut self.keep_sections, start, now) {
+                    Some(i) => {
+                        let k = self.keep_sections[i];
+                        format!(
+                            "Kept original vocals from {} to {}.",
+                            lyrics::format_timecode(k.start),
+                            lyrics::format_timecode(k.end)
+                        )
+                    }
+                    None => "That section was too short - press K where it starts, then \
+                                 again where it ends."
+                        .to_string(),
+                };
+            }
+        }
+    }
+
+    fn delete_keep_section(&mut self, i: usize) {
+        if i < self.keep_sections.len() {
+            let k = self.keep_sections.remove(i);
+            self.status = format!(
+                "Removed the kept-vocals section {} - {}.",
+                lyrics::format_timecode(k.start),
+                lyrics::format_timecode(k.end)
+            );
+        }
+    }
+
+    /// The kept-vocals controls above the timeline: mark start/end, and a
+    /// list of the free-form sections with exact, editable times.
+    fn draw_keep_section_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Kept vocals:").on_hover_text(KEEP_SECTIONS_HELP);
+            let label = match self.keep_mark_start {
+                None => "Mark start (K)".to_string(),
+                Some(t) => format!("Mark end (K) - started {}", lyrics::format_timecode(t)),
+            };
+            if ui
+                .add_enabled(self.audio.is_some(), egui::Button::new(label))
+                .on_hover_text(KEEP_SECTIONS_HELP)
+                .clicked()
+            {
+                self.mark_keep_point();
+            }
+            if self.keep_mark_start.is_some() && ui.button("Cancel").clicked() {
+                self.keep_mark_start = None;
+                self.status = "Stopped marking that kept-vocals section.".to_string();
+            }
+        });
+        if self.keep_sections.is_empty() {
+            return;
+        }
+        egui::CollapsingHeader::new(format!(
+            "Kept-vocals sections ({})",
+            self.keep_sections.len()
+        ))
+        .id_salt("keep_sections_list")
+        .show(ui, |ui| {
+            let mut delete = None;
+            let mut edited = false;
+            egui::Grid::new("keep_sections_grid")
+                .num_columns(4)
+                .spacing([8.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new("Start").small().weak());
+                    ui.label(egui::RichText::new("End").small().weak());
+                    ui.label("");
+                    ui.label("");
+                    ui.end_row();
+                    for i in 0..self.keep_sections.len() {
+                        let k = self.keep_sections[i];
+                        let timecode =
+                            |v: f64, _: std::ops::RangeInclusive<usize>| lyrics::format_timecode(v);
+                        let parse = |t: &str| lyrics::parse_timecode(t);
+                        let start = ui.add(
+                            egui::DragValue::new(&mut self.keep_sections[i].start)
+                                .range(0.0..=(k.end - 0.1).max(0.0))
+                                .speed(0.01)
+                                .custom_formatter(timecode)
+                                .custom_parser(parse),
+                        );
+                        let end = ui.add(
+                            egui::DragValue::new(&mut self.keep_sections[i].end)
+                                .range((k.start + 0.1)..=f64::MAX)
+                                .speed(0.01)
+                                .custom_formatter(timecode)
+                                .custom_parser(parse),
+                        );
+                        edited |= start.drag_stopped()
+                            || start.lost_focus()
+                            || end.drag_stopped()
+                            || end.lost_focus();
+                        if ui
+                            .small_button("▶")
+                            .on_hover_text("Play from here")
+                            .clicked()
+                        {
+                            if let Some(a) = &mut self.audio {
+                                let _ = a.seek(k.start);
+                            }
+                        }
+                        if ui
+                            .small_button("✖")
+                            .on_hover_text("Delete this section")
+                            .clicked()
+                        {
+                            delete = Some(i);
+                        }
+                        ui.end_row();
+                    }
+                });
+            if let Some(i) = delete {
+                self.delete_keep_section(i);
+            } else if edited {
+                lyrics::normalize_keep_sections(&mut self.keep_sections);
+            }
+        });
+    }
+
     /// Shifts the selected lines (table checkboxes) by `delta` seconds - the
     /// same as the "Shift selection" buttons, from Shift+, / Shift+.
     fn shift_selection(&mut self, delta: f64) {
@@ -6714,12 +6935,35 @@ impl KaraokeApp {
             return;
         }
         let indices: Vec<usize> = self.selected_lines.iter().copied().collect();
+        // Every line selected = shifting the whole song, so the free-form
+        // kept-vocals sections move too - they were marked against the
+        // same audio. Checked before anything moves, so a refusal from
+        // either side leaves both untouched.
+        let whole_song = indices.len() == self.lines.len();
+        let mut sections = self.keep_sections.clone();
+        if whole_song {
+            if let Err(e) = lyrics::shift_keep_sections(&mut sections, delta) {
+                self.status = e;
+                return;
+            }
+        }
         self.status = match lyrics::shift_lines(&mut self.lines, &indices, delta) {
-            Ok(n) => format!(
-                "Shifted {n} line(s) {} by {:.2}s.",
-                if delta < 0.0 { "earlier" } else { "later" },
-                delta.abs()
-            ),
+            Ok(n) => {
+                let moved_sections = whole_song && !sections.is_empty();
+                if whole_song {
+                    self.keep_sections = sections;
+                }
+                format!(
+                    "Shifted {n} line(s){} {} by {:.2}s.",
+                    if moved_sections {
+                        " and the kept-vocals sections"
+                    } else {
+                        ""
+                    },
+                    if delta < 0.0 { "earlier" } else { "later" },
+                    delta.abs()
+                )
+            }
             Err(e) => e,
         };
     }
@@ -7594,6 +7838,7 @@ impl KaraokeApp {
                     .map(|t| t.end)
                     .unwrap_or(30.0)
                     .max(backing_timed.iter().map(|t| t.sing_end).fold(0.0, f64::max))
+                    .max(self.keep_sections.last().map_or(0.0, |k| k.end))
                     .max(1.0);
                 self.timeline_view.px_per_sec = (area_width / last_end as f32)
                     .clamp(timeline::MIN_PX_PER_SEC, timeline::MAX_PX_PER_SEC);
@@ -7622,8 +7867,9 @@ impl KaraokeApp {
                 ui.label(egui::RichText::new("(building waveform…)").weak());
             }
         });
+        self.draw_keep_section_controls(ui);
 
-        if main_timed.is_empty() && !has_backing {
+        if main_timed.is_empty() && !has_backing && self.keep_sections.is_empty() {
             ui.label(
                 "Time at least one line (tap along, or use the table below) to use the timeline.",
             );
@@ -7639,7 +7885,10 @@ impl KaraokeApp {
         let lane_h = line_row_h + row_gap + word_row_h;
         let lane_gap = 10.0;
         let backing_lane_h = if has_backing { lane_gap + lane_h } else { 0.0 };
-        let height = ruler_h + 4.0 + lane_h + backing_lane_h + 4.0;
+        // A thin row along the bottom for free-form kept-vocals sections -
+        // always there, so a section can be drawn even before any exist.
+        let keep_row_h = 18.0;
+        let height = ruler_h + 4.0 + lane_h + backing_lane_h + lane_gap + keep_row_h + 4.0;
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(area_width, height),
             egui::Sense::click_and_drag(),
@@ -7801,6 +8050,22 @@ impl KaraokeApp {
                 painter.rect_filled(bubble_rect, 3.0, fill);
                 painter.rect_stroke(bubble_rect, 3.0, stroke, egui::StrokeKind::Middle);
                 Self::draw_edge_grab_strips(&painter, bubble_rect);
+                if line.keep_vocals {
+                    // The section that actually keeps its voice, padding
+                    // included (see `vocals::KeepRanges`), along the
+                    // bubble's bottom edge.
+                    let kx0 = self
+                        .timeline_view
+                        .time_to_x(rect.left(), line.start - vocals::KEEP_PAD_BEFORE);
+                    let kx1 = self
+                        .timeline_view
+                        .time_to_x(rect.left(), line.sing_end + vocals::KEEP_PAD_AFTER);
+                    let strip = egui::Rect::from_min_max(
+                        egui::pos2(kx0.max(rect.left()), bubble_rect.bottom() - 3.0),
+                        egui::pos2(kx1.min(rect.right()), bubble_rect.bottom()),
+                    );
+                    painter.rect_filled(strip, 1.0, KEEP_VOCALS_STRIP);
+                }
                 if bubble_rect.width() > 16.0 {
                     painter.with_clip_rect(bubble_rect.shrink(2.0)).text(
                         egui::pos2(bubble_rect.left() + 4.0, bubble_rect.center().y),
@@ -8170,6 +8435,17 @@ impl KaraokeApp {
             }
         }
 
+        let keep_row_top = main_lane_top + lane_h + backing_lane_h + lane_gap;
+        self.draw_keep_section_row(
+            ui,
+            &painter,
+            rect,
+            keep_row_top,
+            keep_row_h,
+            snapping,
+            snap_secs,
+        );
+
         // Active loop region, shaded behind the playhead.
         if let Some((from, to)) = self.loop_region() {
             let x0 = self
@@ -8254,6 +8530,218 @@ impl KaraokeApp {
             {
                 self.timeline_view.scroll_secs = (t - visible_secs * 0.2).max(0.0);
             }
+        }
+    }
+
+    /// The timeline's "Kept vocals" row: each free-form section as a bar
+    /// that can be dragged (body or edges, start snapping to onsets like a
+    /// line bubble) or right-clicked to delete, and empty space that
+    /// draws a new section when dragged (a click there seeks, like the
+    /// rest of the timeline).
+    #[allow(clippy::too_many_arguments)]
+    fn draw_keep_section_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &egui::Painter,
+        rect: egui::Rect,
+        row_top: f32,
+        row_h: f32,
+        snapping: bool,
+        snap_secs: f64,
+    ) {
+        let row = egui::Rect::from_x_y_ranges(rect.x_range(), row_top..=row_top + row_h);
+        let weak = ui.visuals().weak_text_color();
+        painter.line_segment(
+            [
+                egui::pos2(rect.left(), row_top - 5.0),
+                egui::pos2(rect.right(), row_top - 5.0),
+            ],
+            egui::Stroke::new(1.0_f32, weak.gamma_multiply(0.5)),
+        );
+        if self.keep_sections.is_empty() {
+            painter.text(
+                egui::pos2(rect.left() + 4.0, row.center().y),
+                egui::Align2::LEFT_CENTER,
+                "Kept vocals - drag here (or press K while playing) to keep the real voice \
+                 in a spoken part",
+                egui::FontId::proportional(10.0),
+                weak,
+            );
+        } else {
+            painter.text(
+                egui::pos2(rect.left() + 2.0, row_top - 5.0),
+                egui::Align2::LEFT_CENTER,
+                "Kept vocals",
+                egui::FontId::proportional(9.0),
+                weak,
+            );
+        }
+
+        // Empty row space first, so the section bars added after it sit on
+        // top and get their own clicks/drags.
+        let row_resp = ui
+            .interact(
+                row,
+                ui.scope_id().with("keep_row"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_text(KEEP_SECTIONS_HELP);
+        let to_time = |x: f32| self.timeline_view.x_to_time(rect.left(), x).max(0.0);
+        if row_resp.clicked() {
+            if let Some(pos) = row_resp.interact_pointer_pos() {
+                let t = to_time(pos.x);
+                if let Some(a) = &mut self.audio {
+                    let _ = a.seek(t);
+                }
+            }
+        }
+        if row_resp.drag_started() && self.timeline_drag.is_none() {
+            if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+                // A new section, grown from where the drag began by
+                // dragging its right edge.
+                let t = to_time(press.x);
+                let i = self.keep_sections.partition_point(|k| k.start < t);
+                let bounds = timeline::drag_bounds(
+                    i.checked_sub(1).map(|p| self.keep_sections[p].end),
+                    self.keep_sections.get(i).map(|n| n.start),
+                );
+                if bounds.max_sing_end - t >= 0.1 {
+                    self.keep_sections.insert(
+                        i,
+                        lyrics::KeepSection {
+                            start: t,
+                            end: t + 0.1,
+                        },
+                    );
+                    self.timeline_drag = Some(TimelineDrag {
+                        line_idx: i,
+                        target: TimelineDragTarget::KeepSection,
+                        session: timeline::DragSession::start(
+                            timeline::DragMode::RightEdge,
+                            t,
+                            t + 0.1,
+                            bounds,
+                            press.x,
+                        ),
+                    });
+                }
+            }
+        }
+
+        let mut delete = None;
+        for i in 0..self.keep_sections.len() {
+            let k = self.keep_sections[i];
+            let x0 = self.timeline_view.time_to_x(rect.left(), k.start);
+            let x1 = self.timeline_view.time_to_x(rect.left(), k.end);
+            if x1 < rect.left() || x0 > rect.right() {
+                continue;
+            }
+            let bar = egui::Rect::from_min_max(
+                egui::pos2(x0.max(rect.left()), row_top),
+                egui::pos2(x1.max(x0 + 1.0).min(rect.right()), row_top + row_h),
+            );
+            let resp = ui.interact(
+                bar,
+                ui.scope_id().with(("keep_section", i)),
+                egui::Sense::click_and_drag(),
+            );
+            let fill = KEEP_VOCALS_STRIP.gamma_multiply(0.55);
+            painter.rect_filled(bar, 3.0, fill);
+            painter.rect_stroke(
+                bar,
+                3.0,
+                egui::Stroke::new(1.0_f32, KEEP_VOCALS_STRIP),
+                egui::StrokeKind::Middle,
+            );
+            Self::draw_edge_grab_strips(painter, bar);
+            if bar.width() > 70.0 {
+                painter.with_clip_rect(bar.shrink(2.0)).text(
+                    egui::pos2(bar.left() + 4.0, bar.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!(
+                        "{} - {}",
+                        lyrics::format_timecode(k.start),
+                        lyrics::format_timecode(k.end)
+                    ),
+                    egui::FontId::proportional(10.0),
+                    egui::Color32::WHITE,
+                );
+            }
+
+            let active_mode = self
+                .timeline_drag
+                .as_ref()
+                .filter(|d| d.line_idx == i && d.target == TimelineDragTarget::KeepSection)
+                .map(|d| d.session.mode);
+            if let Some(icon) = timeline_cursor_icon(active_mode, &resp, bar) {
+                ui.ctx().set_cursor_icon(icon);
+            }
+            resp.context_menu(|ui| {
+                if ui.button("Delete this kept-vocals section").clicked() {
+                    delete = Some(i);
+                    ui.close();
+                }
+            });
+            if resp.drag_started() && self.timeline_drag.is_none() {
+                if let Some(press) = ui.input(|i| i.pointer.press_origin()) {
+                    let mode = timeline::classify_drag(press.x - bar.left(), bar.width());
+                    let bounds = timeline::drag_bounds(
+                        i.checked_sub(1).map(|p| self.keep_sections[p].end),
+                        self.keep_sections.get(i + 1).map(|n| n.start),
+                    );
+                    self.timeline_drag = Some(TimelineDrag {
+                        line_idx: i,
+                        target: TimelineDragTarget::KeepSection,
+                        session: timeline::DragSession::start(
+                            mode, k.start, k.end, bounds, press.x,
+                        ),
+                    });
+                }
+            }
+        }
+
+        // The section drag in progress - whichever widget it started on
+        // (a bar, or empty row space for a new section) - follows the
+        // pointer until the button is let go.
+        let section_drag = self
+            .timeline_drag
+            .as_ref()
+            .filter(|d| d.target == TimelineDragTarget::KeepSection)
+            .map(|d| (d.line_idx, d.session));
+        if let Some((i, session)) = section_drag {
+            if let Some(pos) = ui.input(|inp| inp.pointer.interact_pos()) {
+                let ((start, end), hit) =
+                    session.resolve_snapped(pos.x, self.timeline_view.px_per_sec, |t| {
+                        self.waveform
+                            .as_ref()
+                            .filter(|_| snapping)
+                            .and_then(|w| w.nearest_onset(t, snap_secs))
+                    });
+                self.timeline_snap = hit;
+                if let Some(k) = self.keep_sections.get_mut(i) {
+                    if let Some(s) = start {
+                        k.start = s;
+                    }
+                    if let Some(e) = end {
+                        k.end = e;
+                    }
+                }
+            }
+            if !ui.input(|inp| inp.pointer.primary_down()) {
+                if let Some(k) = self.keep_sections.get(i).copied() {
+                    self.audition_seek(match session.mode {
+                        timeline::DragMode::RightEdge => k.end,
+                        _ => k.start,
+                    });
+                }
+                self.timeline_drag = None;
+                self.timeline_snap = None;
+                lyrics::normalize_keep_sections(&mut self.keep_sections);
+            }
+        }
+
+        if let Some(i) = delete {
+            self.delete_keep_section(i);
         }
     }
 
@@ -9939,7 +10427,8 @@ impl eframe::App for KaraokeApp {
                         .on_hover_text(
                             "Move every selected line (start, end, and word timing) earlier \
                              by this amount. Handy for a whole song or section that was \
-                             tapped consistently late.",
+                             tapped consistently late. With every line selected, the \
+                             kept-vocals sections move too.",
                         )
                         .clicked()
                     {
@@ -9949,22 +10438,15 @@ impl eframe::App for KaraokeApp {
                         .button("Later ▶")
                         .on_hover_text(
                             "Move every selected line (start, end, and word timing) later by \
-                             this amount.",
+                             this amount. With every line selected, the kept-vocals sections \
+                             move too.",
                         )
                         .clicked()
                     {
                         delta = Some(self.shift_amount_secs);
                     }
                     if let Some(delta) = delta {
-                        let indices: Vec<usize> = self.selected_lines.iter().copied().collect();
-                        self.status = match lyrics::shift_lines(&mut self.lines, &indices, delta) {
-                            Ok(n) => format!(
-                                "Shifted {n} line(s) {} by {:.2}s.",
-                                if delta < 0.0 { "earlier" } else { "later" },
-                                delta.abs()
-                            ),
-                            Err(e) => e,
-                        };
+                        self.shift_selection(delta);
                     }
                 });
                 ui.separator();
@@ -9983,6 +10465,38 @@ impl eframe::App for KaraokeApp {
                         .clicked()
                     {
                         self.open_copy_timing_dialog();
+                    }
+                });
+                ui.separator();
+                let any_selected = !self.selected_lines.is_empty();
+                ui.add_enabled_ui(any_selected, |ui| {
+                    ui.label("Keep original vocals:");
+                    let mut set_keep = None;
+                    if ui
+                        .button("On")
+                        .on_hover_text(KEEP_VOCALS_HELP)
+                        .clicked()
+                    {
+                        set_keep = Some(true);
+                    }
+                    if ui.button("Off").clicked() {
+                        set_keep = Some(false);
+                    }
+                    if let Some(keep) = set_keep {
+                        let n = self.selected_lines.len();
+                        for &i in &self.selected_lines {
+                            if let Some(line) = self.lines.get_mut(i) {
+                                line.keep_vocals = keep;
+                            }
+                        }
+                        self.status = if keep {
+                            format!(
+                                "{n} selected line(s) will keep their original vocals when \
+                                 vocals are removed."
+                            )
+                        } else {
+                            format!("{n} selected line(s) will have their vocals removed again.")
+                        };
                     }
                 });
             });
@@ -10153,7 +10667,7 @@ impl eframe::App for KaraokeApp {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 egui::Grid::new("lines_grid_rest")
-                                    .num_columns(9)
+                                    .num_columns(10)
                                     .striped(true)
                                     .spacing([8.0, 4.0])
                                     .min_row_height(row_height)
@@ -10163,6 +10677,8 @@ impl eframe::App for KaraokeApp {
                                         ui.label(egui::RichText::new("End").small().weak());
                                         ui.label(egui::RichText::new("Singer").small().weak());
                                         ui.label(egui::RichText::new("Countdown").small().weak());
+                                        ui.label(egui::RichText::new("Keep vocals").small().weak())
+                                            .on_hover_text(KEEP_VOCALS_HELP);
                                         ui.label("");
                                         ui.label("");
                                         ui.label("");
@@ -10304,7 +10820,7 @@ impl eframe::App for KaraokeApp {
 
                                 // Both widgets below share this one cell (like every
                                 // other column in this grid, exactly one widget/group
-                                // per cell) - the grid has a fixed `.num_columns(9)`
+                                // per cell) - the grid has a fixed `.num_columns(10)`
                                 // matching the header row above, so adding the custom-
                                 // name text field as a *second* top-level widget here
                                 // (instead of nesting it in this same `horizontal`)
@@ -10448,6 +10964,34 @@ impl eframe::App for KaraokeApp {
                                             "This line's gap is too short for the full \
                                              countdown - it'll compress to fit (or not show \
                                              at all, if there's no gap left).",
+                                        );
+                                    }
+                                });
+
+                                // Always visible (not just on the hovered
+                                // row), so which lines keep their voice can
+                                // be read straight down the column.
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut self.lines[i].keep_vocals, "")
+                                        .on_hover_text(KEEP_VOCALS_HELP);
+                                    // Its kept section ends at the line's
+                                    // end - an estimate until it's tapped,
+                                    // which can clip the speech or let
+                                    // singing through.
+                                    let line = &self.lines[i];
+                                    if line.keep_vocals
+                                        && line.start.is_some()
+                                        && line.sing_end_override.is_none()
+                                    {
+                                        ui.label(
+                                            egui::RichText::new("⚠")
+                                                .color(egui::Color32::from_rgb(230, 140, 40)),
+                                        )
+                                        .on_hover_text(
+                                            "This line's end is only estimated, so the kept \
+                                             vocals may stop too early or run into the \
+                                             singing. Tap or type its end for an exact \
+                                             section.",
                                         );
                                     }
                                 });
@@ -10609,6 +11153,7 @@ impl eframe::App for KaraokeApp {
         // `track_undo_history` for why a timeline drag or a focused text
         // field counts as one gesture rather than a step per frame.
         let gesture_active = self.timeline_drag.is_some()
+            || ctx.dragged_id().is_some()
             || ctx.memory(|m| m.focused().is_some())
             || self.word_pass_mid_line();
         self.track_undo_history(gesture_active);
@@ -11113,6 +11658,35 @@ mod tests {
             note.contains("Too short for the countdown - use at least 4.5s"),
             "{note}"
         );
+    }
+
+    #[test]
+    fn lead_in_shift_moves_keep_sections_with_the_lines() {
+        let dir = std::env::temp_dir().join(format!("abyssal-keep-shift-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_test_project(
+            &dir,
+            "song",
+            "Song",
+            None,
+            &[timed_line("right away", 0.5, 2.0)],
+        );
+        let mut p = project::ProjectFile::load_from_file(&path).unwrap();
+        p.keep_sections = vec![lyrics::KeepSection {
+            start: 180.0,
+            end: 240.0,
+        }];
+        let inputs = ExportInputs::from_project(p);
+        let shifted = inputs.shifted_by(5.0);
+        assert_eq!(
+            shifted.keep_sections,
+            vec![lyrics::KeepSection {
+                start: 185.0,
+                end: 245.0
+            }]
+        );
+        assert_eq!(shifted.lines[0].start, Some(5.5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -112,6 +112,107 @@ pub fn separate_vocals_to_temp_wav(
     Ok(tmp_path)
 }
 
+/// How far each "keep original vocals" section is widened before its
+/// start, in seconds - a tapped line start tends to land a little after
+/// the first consonant, so without this the very start of the word would
+/// still be removed.
+pub const KEEP_PAD_BEFORE: f64 = 0.15;
+/// How far each kept section is widened after its end, in seconds -
+/// speech tails off (breath, reverb) past where the end was tapped.
+pub const KEEP_PAD_AFTER: f64 = 0.25;
+/// Length of the fade in and out of the original vocals at each edge of a
+/// kept section, in seconds. A hard switch would click; this is short
+/// enough not to be heard as a fade.
+const KEEP_FADE: f64 = 0.04;
+
+/// The sections of a song where vocal removal should leave the original
+/// voice in (spoken parts, samples, backing vocals the singer won't
+/// perform), in seconds. Only buildable through [`KeepRanges::new`], which
+/// pads, sorts and merges them, so [`mix_keep_ranges`] can rely on the
+/// sections never overlapping - not even their fades.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeepRanges(Vec<(f64, f64)>);
+
+impl KeepRanges {
+    /// Builds the final sections from raw `(start, end)` pairs, in any
+    /// order: each is widened by [`KEEP_PAD_BEFORE`]/[`KEEP_PAD_AFTER`]
+    /// (never below 0), then any that overlap or sit too close for their
+    /// fades not to overlap (under 2 × [`KEEP_FADE`] apart) are merged
+    /// into one. Pairs that aren't finite or don't run forwards
+    /// (`end <= start`) are dropped. Ends past the song's length are fine -
+    /// [`mix_keep_ranges`] clamps to the audio.
+    pub fn new(raw: impl IntoIterator<Item = (f64, f64)>) -> Self {
+        let mut padded: Vec<(f64, f64)> = raw
+            .into_iter()
+            .filter(|&(s, e)| s.is_finite() && e.is_finite() && e > s)
+            .map(|(s, e)| ((s - KEEP_PAD_BEFORE).max(0.0), e + KEEP_PAD_AFTER))
+            .collect();
+        padded.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut merged: Vec<(f64, f64)> = Vec::with_capacity(padded.len());
+        for (s, e) in padded {
+            match merged.last_mut() {
+                Some(last) if s - last.1 < 2.0 * KEEP_FADE => last.1 = last.1.max(e),
+                _ => merged.push((s, e)),
+            }
+        }
+        Self(merged)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn as_slice(&self) -> &[(f64, f64)] {
+        &self.0
+    }
+}
+
+/// The instrumental stem with the original vocals faded back in over each
+/// of `ranges` - what "remove vocals" exports once some sections are
+/// marked to keep their voice. Each section gets the full vocals from its
+/// start to its end, plus a [`KEEP_FADE`] linear fade in just before and
+/// out just after.
+///
+/// With [`MdxModel::InstHq3`] (what every export uses) the vocals stem is
+/// the mix minus the instrumental (see `mdx.rs`), so inside a kept section
+/// this is the original mix exactly, and a linear fade keeps the level
+/// steady across the edge since the two parts always sum back to the mix.
+///
+/// Only the kept sections (and their fades) are touched, so this costs a
+/// copy of the instrumental plus work proportional to the kept audio, not
+/// the whole song. Empty `ranges` returns the instrumental unchanged.
+pub fn mix_keep_ranges(sep: &Separation, ranges: &KeepRanges) -> [Vec<f32>; 2] {
+    let mut out = sep.instrumental.clone();
+    let rate = f64::from(sep.sample_rate);
+    let fade = (KEEP_FADE * rate).round() as usize;
+    let to_sample = |t: f64| (t * rate).round() as usize;
+
+    for (out_ch, vox_ch) in out.iter_mut().zip(&sep.vocals) {
+        let len = out_ch.len().min(vox_ch.len());
+        for &(start, end) in ranges.as_slice() {
+            let s = to_sample(start);
+            let e = to_sample(end);
+            // Fade in over [s - fade, s), full over [s, e), fade out over
+            // [e, e + fade). Each fade's gain steps by 1/fade per sample,
+            // reaching 1 at s and 0 at e + fade.
+            let first = s.saturating_sub(fade);
+            let last = e.saturating_add(fade).min(len);
+            for n in first..last {
+                let gain = if n < s {
+                    (n + fade - s) as f32 / fade as f32
+                } else if n < e {
+                    1.0
+                } else {
+                    1.0 - (n - e) as f32 / fade as f32
+                };
+                out_ch[n] += gain * vox_ch[n];
+            }
+        }
+    }
+    out
+}
+
 /// Writes one stem to `output_path` (format inferred from its extension -
 /// `.wav` is written directly, anything else is converted from an
 /// intermediate WAV via `ffmpeg`, the same one the video exporter already
@@ -287,6 +388,185 @@ fn resample_to_44100(left: Vec<f32>, right: Vec<f32>, rate_in: u32) -> Result<[V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A low test rate keeps the numbers readable: at 1kHz one sample is
+    /// 1ms and [`KEEP_FADE`] is 40 samples.
+    const TEST_RATE: u32 = 1_000;
+
+    fn test_separation(instrumental: Vec<f32>, vocals: Vec<f32>) -> Separation {
+        Separation {
+            sample_rate: TEST_RATE,
+            instrumental: [instrumental.clone(), instrumental],
+            vocals: [vocals.clone(), vocals],
+        }
+    }
+
+    /// Raw pairs that `KeepRanges::new` turns into exactly `(start, end)`,
+    /// so mixing tests can reason about unpadded sections.
+    fn unpadded(start: f64, end: f64) -> KeepRanges {
+        KeepRanges::new([(start + KEEP_PAD_BEFORE, end - KEEP_PAD_AFTER)])
+    }
+
+    fn assert_close(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+
+    #[test]
+    fn keep_ranges_pad_each_section() {
+        let r = KeepRanges::new([(10.0, 12.0)]);
+        let [(s, e)] = r.as_slice() else {
+            panic!("expected one section, got {r:?}")
+        };
+        assert_close(*s, 10.0 - KEEP_PAD_BEFORE);
+        assert_close(*e, 12.0 + KEEP_PAD_AFTER);
+    }
+
+    #[test]
+    fn keep_ranges_never_start_before_zero() {
+        let r = KeepRanges::new([(0.05, 1.0)]);
+        assert_eq!(r.as_slice()[0].0, 0.0);
+    }
+
+    #[test]
+    fn keep_ranges_sort_and_merge_overlaps() {
+        let r = KeepRanges::new([(20.0, 25.0), (1.0, 3.0), (2.0, 4.0)]);
+        assert_eq!(r.as_slice().len(), 2);
+        assert_close(r.as_slice()[0].0, 1.0 - KEEP_PAD_BEFORE);
+        assert_close(r.as_slice()[0].1, 4.0 + KEEP_PAD_AFTER);
+        assert_close(r.as_slice()[1].0, 20.0 - KEEP_PAD_BEFORE);
+    }
+
+    #[test]
+    fn keep_ranges_merge_when_fades_would_overlap() {
+        let pads = KEEP_PAD_BEFORE + KEEP_PAD_AFTER;
+        // After padding, these sit 1.5 fades apart - their fades would
+        // overlap, so they become one section.
+        let close = KeepRanges::new([(1.0, 2.0), (2.0 + pads + 1.5 * KEEP_FADE, 3.0)]);
+        assert_eq!(close.as_slice().len(), 1);
+        // 3 fades apart leaves room for both fades: kept separate.
+        let apart = KeepRanges::new([(1.0, 2.0), (2.0 + pads + 3.0 * KEEP_FADE, 3.0)]);
+        assert_eq!(apart.as_slice().len(), 2);
+    }
+
+    #[test]
+    fn keep_ranges_drop_invalid_pairs() {
+        let r = KeepRanges::new([
+            (5.0, 5.0),
+            (6.0, 4.0),
+            (f64::NAN, 1.0),
+            (1.0, f64::INFINITY),
+        ]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn mix_with_no_ranges_is_the_instrumental() {
+        let sep = test_separation(vec![0.1, -0.2, 0.3], vec![0.5, 0.5, 0.5]);
+        let out = mix_keep_ranges(&sep, &KeepRanges::default());
+        assert_eq!(out, sep.instrumental);
+    }
+
+    #[test]
+    fn mix_restores_the_original_inside_and_leaves_the_rest() {
+        // A made-up "song" whose stems differ at every sample.
+        let n = 2_000;
+        let inst: Vec<f32> = (0..n).map(|i| (i as f32 * 0.37).sin() * 0.4).collect();
+        let vox: Vec<f32> = (0..n).map(|i| (i as f32 * 0.11).cos() * 0.3).collect();
+        let sep = test_separation(inst.clone(), vox.clone());
+        // 0.5s-1.0s = samples 500..1000; fades over 460..500 and 1000..1040.
+        let out = mix_keep_ranges(&sep, &unpadded(0.5, 1.0));
+
+        for ch in &out {
+            for i in (0..460).chain(1040..n) {
+                assert_eq!(ch[i], inst[i], "sample {i} should be instrumental only");
+            }
+            for i in 500..1000 {
+                assert!(
+                    (ch[i] - (inst[i] + vox[i])).abs() < 1e-6,
+                    "sample {i} should be the original mix"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mix_fades_in_and_out_smoothly() {
+        // Silent instrumental, constant vocals: the output is the gain.
+        let n = 2_000;
+        let sep = test_separation(vec![0.0; n], vec![1.0; n]);
+        let gain = &mix_keep_ranges(&sep, &unpadded(0.5, 1.0))[0];
+        let fade = (KEEP_FADE * f64::from(TEST_RATE)).round() as usize;
+        let max_step = 1.0 / fade as f32 + 1e-6;
+
+        assert_eq!(gain[500 - fade - 1], 0.0);
+        assert_eq!(gain[500], 1.0);
+        assert_eq!(gain[999], 1.0);
+        assert_eq!(gain[1000 + fade], 0.0);
+        for w in gain.windows(2) {
+            assert!((w[1] - w[0]).abs() <= max_step, "gain jumped {w:?}");
+        }
+        assert!(gain[460..=500].windows(2).all(|w| w[1] >= w[0]));
+        assert!(gain[999..=1040].windows(2).all(|w| w[1] <= w[0]));
+    }
+
+    #[test]
+    fn mix_clamps_sections_to_the_audio() {
+        let n = 1_000;
+        let sep = test_separation(vec![0.0; n], vec![1.0; n]);
+        // Starts at 0 (fade-in cut short), ends past the song, and one
+        // section entirely after it.
+        let ranges = KeepRanges::new([(0.0, 0.3), (0.8, 5.0), (9.0, 10.0)]);
+        let out = mix_keep_ranges(&sep, &ranges);
+        assert_eq!(out[0].len(), n);
+        assert_eq!(out[0][0], 1.0);
+        assert_eq!(out[0][n - 1], 1.0);
+    }
+
+    /// Phase 0's listening check: separates a real song and writes an
+    /// instrumental with the original voice kept over one section, so the
+    /// fades and padding can be judged by ear. Needs the real separation
+    /// model (see `real_model_smoke_test`), so not run by default. Run with:
+    ///   KEEP_TEST_AUDIO=/path/song.mp3 KEEP_TEST_START=180 KEEP_TEST_END=240 \
+    ///   cargo test --release vocals::tests::keep_ranges_listening_check -- --ignored --nocapture
+    /// Several sections: KEEP_TEST_RANGES="12.5-14,180-240" instead of
+    /// START/END. Writes next to the song as `<name>.keep-test.wav`.
+    #[test]
+    #[ignore]
+    fn keep_ranges_listening_check() {
+        let audio = PathBuf::from(
+            std::env::var("KEEP_TEST_AUDIO").expect("set KEEP_TEST_AUDIO to a song file"),
+        );
+        let secs = |name: &str| -> f64 {
+            std::env::var(name)
+                .unwrap_or_else(|_| panic!("set {name} (seconds)"))
+                .parse()
+                .unwrap_or_else(|_| panic!("{name} must be a number of seconds"))
+        };
+        let raw: Vec<(f64, f64)> = match std::env::var("KEEP_TEST_RANGES") {
+            Ok(list) => list
+                .split(',')
+                .map(|r| {
+                    let (s, e) = r.split_once('-').expect("ranges look like 12.5-14");
+                    (s.trim().parse().unwrap(), e.trim().parse().unwrap())
+                })
+                .collect(),
+            Err(_) => vec![(secs("KEEP_TEST_START"), secs("KEEP_TEST_END"))],
+        };
+        let ranges = KeepRanges::new(raw);
+        eprintln!("keeping original vocals over {:?}", ranges.as_slice());
+
+        let mut separator = load_separator().expect("model should load");
+        let sep = separate(&mut separator, &audio, |p| {
+            eprint!("\rseparating: {:.0}%", p * 100.0)
+        })
+        .expect("separation should succeed");
+        eprintln!();
+
+        let out_path = audio.with_extension("keep-test.wav");
+        write_stem_to_file(&mix_keep_ranges(&sep, &ranges), sep.sample_rate, &out_path)
+            .expect("writing the result should succeed");
+        eprintln!("wrote {}", out_path.display());
+    }
 
     #[test]
     fn missing_input_file_fails_cleanly_instead_of_panicking() {

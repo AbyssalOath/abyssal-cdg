@@ -79,7 +79,8 @@ once you know your way around.
 - `.cdg` (+ MP3+G `.zip`) for karaoke machines and KJ software, with a
   left-to-right wipe through each word.
 - MP4 video in 16:9 or vertical 9:16, 720p to 4K.
-- Instrumental and vocals-only audio (built-in AI vocal removal).
+- Instrumental and vocals-only audio (built-in AI vocal removal), with
+  the option to keep the real voice in spoken parts.
 - `.ass` karaoke subtitles, `.srt`, LRC and UltraStar.
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)**, and the newest

@@ -40,7 +40,10 @@ an old Rust toolchain, not a bug in this project.
   against the real (not committed) model files, aren't exercised in the default test
   suite - each has an `#[ignore]`d integration test against the real thing for exactly
   this: `real_model_smoke_test` in `vocals.rs`/`align.rs`,
-  `command_produces_a_working_ffmpeg` in `ffmpeg_path.rs`.
+  `command_produces_a_working_ffmpeg` in `ffmpeg_path.rs`. `vocals.rs` also has
+  `keep_ranges_listening_check`, which writes a real song's instrumental with chosen
+  sections' vocals kept, for judging the "keep original vocals" fades by ear (its doc
+  comment shows how to run it).
 - If your change affects `export.rs` (`.cdg`), `video.rs` (`.mp4`), `formats.rs`'s
   LRC/UltraStar/`.ass`/`.srt` export, the live preview (both its Video mode and its
   exact `.cdg` mode, which decodes `export.rs`'s real output via `cdg_decode.rs`), or

@@ -76,7 +76,8 @@ zoom/drag math, the vocal-separation STFT/ISTFT round-trip math (`stft.rs`) and 
 chunking constants (`mdx.rs`), the CTC forced-alignment trellis and bundled-vocab
 sanity checks (`ctc.rs`/`align.rs`), bundled/cached resource path resolution
 (`model_assets.rs`/`onnxrt.rs` - see ARCHITECTURE.md's "Bundled binaries and models"),
-WAV round-tripping and missing-file handling (`vocals.rs`), project save/load and the
+WAV round-tripping, missing-file handling and the "keep original vocals" section
+padding/merging and mixing (`vocals.rs`), project save/load and the
 crash-recovery autosave, the recent-files list, and the playback clock's
 play/pause/resume/seek state machine - all without needing real audio hardware, a
 display, or `ffmpeg` installed, and without needing the actual (not committed to the
