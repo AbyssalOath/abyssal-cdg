@@ -119,6 +119,10 @@ changes are in **[CHANGELOG.md](CHANGELOG.md)**.
     <td width="50%"><a href="assets/screenshots/auto-aligning.png"><img src="assets/screenshots/auto-aligning.png" alt="Auto-aligning lyrics to the vocals"></a><br><sub>Auto-aligning</sub></td>
     <td width="50%"><a href="assets/screenshots/exporting.png"><img src="assets/screenshots/exporting.png" alt="Export in progress"></a><br><sub>Exporting</sub></td>
   </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/demo3.webp"><img src="assets/screenshots/demo3.webp" alt="Highlight wipe w/ music video"></a><br><sub>Music video background</sub></td>
+    <td width="50%"><a href="assets/screenshots/demo2.gif"><img src="assets/screenshots/demo2.gif" alt="Highlight wipe"></a><br><sub>Highlight wipe on Default preset</sub></td>
+  </tr>
 </table>
 
 </details>
