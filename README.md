@@ -2,7 +2,7 @@
   <img src="assets/icons/abyssal-cdg-icon@2x.png" alt="Abyssal CDG Creator icon" width="256">
 </p>
 
-# Abyssal CDG Creator
+<h1 align="center">Abyssal CDG Creator</h1>
 
 **Make real karaoke files from a song and its lyrics.** Load the audio,
 paste the lyrics, tap along - and export a `.cdg` for karaoke machines and
