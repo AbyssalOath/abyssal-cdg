@@ -21,8 +21,8 @@ the lyrics word by word for you.
 karaoke video where the words light up too early, too late, not at all, or
 a whole line at once? This app is made to get that right: auto-align can do
 a first pass, then you can fine-tune every word and syllable - tap it, drag
-it, nudge it - until the highlight lands exactly when it's sung. Karaoke creations you
-can be proud of.
+it, nudge it - until the highlight lands exactly when it's sung. Karaoke
+creations you can be proud of.
 
 ![Abyssal CDG Creator](assets/screenshots/main-window.png)
 
