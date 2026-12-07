@@ -7,15 +7,15 @@
 <p align="center">
   <a href="https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml"><img src="https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/AbyssalOath/abyssal-cdg/releases/latest"><img src="https://img.shields.io/github/v/release/AbyssalOath/abyssal-cdg" alt="Release"></a>
-  <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
+  <img src="https://img.shields.io/badge/status-beta-yellow" alt="Status: beta">
   <img src="https://img.shields.io/badge/rust-stable-blue" alt="Rust: stable">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
 </p>
 
 **Make real karaoke files from a song and its lyrics.** Load the audio,
 paste the lyrics, tap along - and export a `.cdg` for karaoke machines and
 MP3+G players, an MP4 karaoke video, subtitles, or lyric files. No
-instrumental? Built-in AI vocal removal makes one, and auto-align can sync
-the lyrics word by word for you.
+instrumental? Built-in AI vocal removal makes one.
 
 **Built for karaoke that's actually on time.** Ever sung along to a custom
 karaoke video where the words light up too early, too late, not at all, or
@@ -26,12 +26,9 @@ creations you can be proud of.
 
 ![Abyssal CDG Creator](assets/screenshots/main-window.png)
 
-Free and open source, for Windows, macOS and Linux. Everything - vocal
-removal, video export, auto-alignment - runs on your own computer, with
-nothing extra to install.
-
-**You're responsible for the audio and lyrics you use with this tool** -
-see [DISCLAIMER.md](DISCLAIMER.md).
+**Free and open source, for Windows, macOS and Linux.** Everything - vocal
+removal, video export, auto-alignment - runs on your own computer. No
+account, no uploads, nothing extra to install.
 
 ## Download
 
@@ -43,6 +40,9 @@ The app isn't code-signed, so the first launch shows a warning on Windows
 and macOS, and the Linux AppImage needs `chmod +x` first.
 **[docs/INSTALLING.md](docs/INSTALLING.md)** has the one-click way past
 each, plus how to verify your download.
+
+**You're responsible for the audio and lyrics you use with this tool** -
+see [DISCLAIMER.md](DISCLAIMER.md).
 
 ## Your first song in five steps
 
@@ -143,6 +143,11 @@ Needs Rust 1.95+ and, on Linux, a few system packages - see
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [DISCLAIMER.md](DISCLAIMER.md) | Your responsibility for the content you use |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Bundled binaries, models and dependency licenses |
+
+## License
+
+[AGPL-3.0](LICENSE). Bundled third-party components keep their own
+licenses - see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 ## Support the project
 
