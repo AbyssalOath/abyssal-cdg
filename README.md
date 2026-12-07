@@ -24,7 +24,12 @@ a first pass, then you can fine-tune every word and syllable - tap it, drag
 it, nudge it - until the highlight lands exactly when it's sung. Karaoke
 creations you can be proud of.
 
-![Abyssal CDG Creator](assets/screenshots/main-window.png)
+<table>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/main-window.png"><img src="assets/screenshots/main-window.png" alt="Abyssal CDG Creator main window"></a><br><sub>The app</sub></td>
+    <td width="50%"><img src="assets/screenshots/demo.gif" alt="Exported karaoke video with the word-by-word highlight wipe"><br><sub>The result</sub></td>
+  </tr>
+</table>
 
 **Free and open source, for Windows, macOS and Linux.** Everything - vocal
 removal, video export, auto-alignment - runs on your own computer. No
