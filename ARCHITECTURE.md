@@ -72,6 +72,15 @@ project.rs   Save/load for `.abyzl` project files (JSON, via serde) - everything
              filename in the OS's per-user data directory, via `eframe::storage_dir`).
 recent.rs    A small persisted "recently opened" list (separate for projects and
              audio), stored next to the autosave slot.
+onboarding.rs  A tiny persisted "already shown" flag for one-time prompts -
+             currently just the first-launch legal disclaimer (main.rs's
+             `draw_disclaimer_modal`). Same small-JSON-file pattern as recent.rs;
+             a missing or corrupt file just shows the disclaimer again.
+codex.rs     The in-app documentation browser ("Codex", main.rs's `draw_codex`):
+             renders this project's own root-level docs and the Learn the Code
+             chapters, embedded into the binary with `include_str!` - so the
+             in-app copy can't drift from the files, and there's no runtime
+             path to resolve.
 cdg.rs       Low-level CD+Graphics packet encoder - the 24-byte packet format, tile
              blocks, CLUT loads, and timing-by-packet-position. No knowledge of
              lyrics; just a byte-stream writer - but it keeps a shadow of what
@@ -79,11 +88,22 @@ cdg.rs       Low-level CD+Graphics packet encoder - the 24-byte packet format, t
              since every packet costs 1/300s of stream time.
 cdg_decode.rs  A CD+G *decoder* with 5-second checkpoints, for the live preview's
              ".cdg (exact)" mode - it plays back the very bytes export.rs writes.
+cdg_import.rs  Reads line and word timing back out of an existing `.cdg` file
+             (e.g. to redo a censored release uncensored without re-tapping it).
+             A `.cdg` holds no text or timestamps, so `extract_timing` follows
+             the highlight wipe instead - when each text pixel changes from the
+             unsung to the sung color - groups those into lines and words, and
+             `apply_timing` matches them to the user's own lyrics by word count.
+             No OCR.
 font.rs      Renders characters into CDG's 6x12 tile format (and 2x/3x/... scaled
              variants) from the `font8x8` bitmap font, narrowing its 7-pixel
              glyphs to the 6-pixel tile and falling back (Latin-1 set, hand-drawn
              glyphs, plain stand-ins for curly quotes/dashes/accents) for
              characters the basic set lacks.
+fonts.rs     System font listing and loading (via `font-kit`) for the optional
+             custom lyric font. Applies to the video export (video.rs) and the
+             live preview only - the `.cdg` export always uses font.rs's 6x12
+             bitmap font, which a scalable system font can't be shrunk into.
 zipfile.rs   A minimal PKZIP writer (on flate2/crc32fast) for the MP3+G `.zip`
              export.
 export.rs    The ".cdg renderer": lays out lines/words/countdown dots on the CDG
