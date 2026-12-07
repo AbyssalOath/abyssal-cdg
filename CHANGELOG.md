@@ -7,6 +7,21 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-07
+
+Security update. No changes to the app's features.
+
+### Security
+
+- Updated `serde_json` to 1.0.157 to fix a crash that a specially crafted
+  JSON file (such as a project file) could cause by overflowing the stack
+  ([RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)).
+
+### Changed
+
+- Updated `rustix`, `async-executor`, `clipboard-win` and
+  `pin-project-lite` to move off unsound or yanked versions.
+
 ## [0.3.3] - 2026-12-06
 
 The in-app Learn the Code guide (and `docs/LEARN_THE_CODE.md`) is now a
