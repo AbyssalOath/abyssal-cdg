@@ -4,16 +4,25 @@
 
 <h1 align="center">Abyssal CDG Creator</h1>
 
+<p align="center">
+  <a href="https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml"><img src="https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/AbyssalOath/abyssal-cdg/releases/latest"><img src="https://img.shields.io/github/v/release/AbyssalOath/abyssal-cdg" alt="Release"></a>
+  <img src="https://img.shields.io/badge/status-experimental-orange" alt="Status: experimental">
+  <img src="https://img.shields.io/badge/rust-stable-blue" alt="Rust: stable">
+</p>
+
 **Make real karaoke files from a song and its lyrics.** Load the audio,
 paste the lyrics, tap along - and export a `.cdg` for karaoke machines and
 MP3+G players, an MP4 karaoke video, subtitles, or lyric files. No
 instrumental? Built-in AI vocal removal makes one, and auto-align can sync
 the lyrics word by word for you.
 
-[![CI](https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml/badge.svg)](https://github.com/AbyssalOath/abyssal-cdg/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/AbyssalOath/abyssal-cdg)](https://github.com/AbyssalOath/abyssal-cdg/releases/latest)
-![Status: experimental](https://img.shields.io/badge/status-experimental-orange)
-![Rust: stable](https://img.shields.io/badge/rust-stable-blue)
+**Built for karaoke that's actually on time.** Ever sung along to a custom
+karaoke video where the words light up too early, too late, not at all, or
+a whole line at once? This app is made to get that right: auto-align can do
+a first pass, then you can fine-tune every word and syllable - tap it, drag
+it, nudge it - until the highlight lands exactly when it's sung. Karaoke creations you
+can be proud of.
 
 ![Abyssal CDG Creator](assets/screenshots/main-window.png)
 
