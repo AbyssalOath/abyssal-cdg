@@ -149,7 +149,17 @@ try {
   await zoe.click("#browse-list li");
   await waitFor(() => zoe.visible("sheet"), "the song sheet from browsing");
   assert.equal(await zoe.text("sheet-title"), "Hey Jude");
+  // Star it: the KJ's app keeps it.
+  assert.equal(await zoe.text("sheet-star"), "Star this song");
+  assert.equal(await zoe.visible("starred-open"), false);
+  await zoe.click("#sheet-star");
+  assert.match(await zoe.text("sheet-star"), /^Starred/);
+  await waitFor(async () => (await zoe.eval(`JSON.stringify(state.you.stars || [])`)) === "[5]", "the star confirmed by the app");
+  await new Promise((r) => setTimeout(r, 300));
+  assert.match(await zoe.text("sheet-star"), /^Starred/, "still starred once the app has answered");
+  await zoe.shot("1c-star.png");
   await zoe.click("#sheet-cancel");
+  assert.equal(await zoe.eval(`document.querySelectorAll('#browse-list .what .t .ic-star').length`), 1);
   // The phone's Back button goes back to the artists.
   await zoe.eval(`history.back()`);
   await waitFor(async () => (await zoe.visible("letters")) && !(await zoe.visible("artist-head")), "back to the letters");
@@ -159,6 +169,14 @@ try {
   await waitFor(() => zoe.visible("artist-head"), "another artist");
   await zoe.click("#artist-back");
   await waitFor(() => zoe.visible("letters"), "the letters again");
+  // The starred songs, from above the letters.
+  assert.equal(await zoe.text("starred-open"), "My starred songs (1)");
+  await zoe.click("#starred-open");
+  await waitFor(() => zoe.visible("artist-head"), "the starred songs");
+  assert.match(await zoe.text("browse-list"), /Hey Jude.*The Beatles/);
+  await zoe.shot("1d-starred.png");
+  await zoe.click("#artist-back");
+  await waitFor(() => zoe.visible("letters"), "back from the starred songs");
 
   // Search folds accents and "the".
   await zoe.type("search", "beyonce");
@@ -292,6 +310,7 @@ try {
   assert.deepEqual(z.songs, [5, 4, 1]);
   assert.deepEqual(result.guests, ["Zoë"]);
   assert.deepEqual(result.photos, ["Zoë"]);
+  assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
   console.log("PASS", JSON.stringify(result));
 } finally {

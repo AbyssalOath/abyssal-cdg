@@ -122,6 +122,9 @@ pub struct Guest {
     /// in gives them that regular's photo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regular: Option<u64>,
+    /// Songs they starred (song numbers, newest first).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stars: Vec<u32>,
 }
 
 /// The rules' saved state: guests and the next guest number.
@@ -204,6 +207,8 @@ const ASK_EVERY: Duration = Duration::from_secs(60);
 /// half minute.
 const PHOTO_BURST: f64 = 3.0;
 const PHOTO_EVERY: Duration = Duration::from_secs(30);
+/// Most songs a guest can star.
+pub const MAX_STARS: usize = 300;
 
 /// Who a message is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -491,7 +496,8 @@ impl RoomLogic {
                 | FromPhone::Move { r, .. }
                 | FromPhone::Away { r, .. }
                 | FromPhone::Ask { r, .. }
-                | FromPhone::Photo { r, .. } => reply(ack(r, Err(Why::Slow))),
+                | FromPhone::Photo { r, .. }
+                | FromPhone::Star { r, .. } => reply(ack(r, Err(Why::Slow))),
                 _ => Vec::new(),
             };
         }
@@ -599,7 +605,50 @@ impl RoomLogic {
                 let res = self.photo(conn, &jpeg, rules, now);
                 reply(ack(&r, res))
             }
+            FromPhone::Star { r, song, on } => {
+                if r.is_empty() || r.len() > 64 {
+                    return Vec::new();
+                }
+                let res = self.star(conn, song, on, index);
+                reply(ack(&r, res))
+            }
         }
+    }
+
+    /// Stars a song for a guest, or takes the star off. Like a photo, it
+    /// never puts them in the rotation, and doing it twice is harmless.
+    fn star(&mut self, conn: &str, song: u32, on: bool, index: &LibraryIndex) -> Result<(), Why> {
+        let gid = self
+            .conns
+            .get(conn)
+            .and_then(|c| c.guest)
+            .ok_or(Why::NotJoined)?;
+        match self.guests.get(gid).map(|g| &g.state) {
+            Some(GuestState::In) => {}
+            Some(GuestState::Pending { .. }) => return Err(Why::Pending),
+            Some(GuestState::Kicked) => return Err(Why::Kicked),
+            Some(GuestState::Declined) => return Err(Why::Declined),
+            None => return Err(Why::NotJoined),
+        }
+        if on {
+            self.ensure_library(index);
+            let known = self
+                .library
+                .as_ref()
+                .is_some_and(|l| l.by_number.contains_key(&song));
+            if !known {
+                return Err(Why::NoSuchSong);
+            }
+        }
+        let g = self.guests.get_mut(gid).expect("checked");
+        g.stars.retain(|&n| n != song);
+        if on {
+            if g.stars.len() >= MAX_STARS {
+                return Err(Why::TooManyStars);
+            }
+            g.stars.insert(0, song);
+        }
+        Ok(())
     }
 
     /// A guest's photo (or, empty, taking theirs off). Never adds them to
@@ -849,11 +898,15 @@ impl RoomLogic {
         let existing = show.singer_named(&name);
         // A regular's name: only the host can give someone a regular's
         // photo, so with one to give they wait to be let in.
+        // A regular's name: only the host can give someone a regular's
+        // photo or starred songs, so with either to give they wait.
         let regular = self.regulars.named(&name).map(|r| r.id);
-        let regular_photo = regular.is_some_and(|id| self.regulars.photo(id).is_some());
+        let regular_saved = regular.is_some_and(|id| {
+            self.regulars.photo(id).is_some() || !self.regulars.stars(id).is_empty()
+        });
         let state = if let Some(sid) = existing {
             GuestState::Pending { claims: Some(sid) }
-        } else if rules.approve_new || regular_photo {
+        } else if rules.approve_new || regular_saved {
             GuestState::Pending { claims: None }
         } else {
             GuestState::In
@@ -878,6 +931,7 @@ impl RoomLogic {
             state,
             photo_blocked: false,
             regular,
+            stars: Vec::new(),
         });
         self.conns.get_mut(conn).expect("checked").guest = Some(gid);
         let mut out = vec![Out::Send(
@@ -951,6 +1005,7 @@ impl RoomLogic {
             } else {
                 PhotoState::None
             },
+            stars: g.stars.clone(),
         }
     }
 
@@ -985,6 +1040,7 @@ impl RoomLogic {
             ask: rules.asks && self.ask_link.is_none(),
             ask_link: self.ask_link.clone().filter(|_| rules.asks),
             photos: rules.photos,
+            stars: true,
         }
     }
 
@@ -1048,6 +1104,13 @@ impl RoomLogic {
             if !blocked && !self.photos.contains_key(&gid) {
                 self.photos.insert(gid, p.clone());
                 self.dirty_photos.insert(gid);
+            }
+        }
+        if let Some(r) = regular {
+            let stars = self.regulars.stars(r).to_vec();
+            let g = self.guests.get_mut(gid).expect("found");
+            if g.stars.is_empty() {
+                g.stars = stars;
             }
         }
         Ok(self.rewelcome(gid, show))
@@ -1189,8 +1252,10 @@ impl RoomLogic {
     pub fn keep_regulars(&mut self, today: &str) {
         for g in &self.guests.list {
             if g.state == GuestState::In {
-                self.regulars
-                    .keep(&g.name, self.photos.get(&g.id), g.photo_blocked, today);
+                let id =
+                    self.regulars
+                        .keep(&g.name, self.photos.get(&g.id), g.photo_blocked, today);
+                self.regulars.set_stars(id, &g.stars);
             }
         }
     }
@@ -1917,6 +1982,71 @@ mod tests {
             vec![(false, Some(Why::Pending))]
         );
         assert!(t.show.singer_named("Bo").is_none());
+    }
+
+    fn stars_of(out: &[Out]) -> Option<Vec<u32>> {
+        out.iter().rev().find_map(|o| match o {
+            Out::Send(_, ToPhone::You { stars, .. }) => Some(stars.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn guests_star_songs_and_regulars_get_them_back() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        assert!(t
+            .logic
+            .refresh(&t.show, t.rules)
+            .iter()
+            .any(|o| matches!(o, Out::Send(To::All, ToPhone::Rotation { stars: true, .. }))));
+        let star = |t: &mut T, r: &str, song: u32, on: bool| {
+            acks(&t.send(
+                "a",
+                &format!(r#"{{"t":"star","r":"{r}","song":{song},"on":{on}}}"#),
+            ))
+        };
+        assert_eq!(star(&mut t, "s1", 2, true), vec![(true, None)]);
+        assert_eq!(star(&mut t, "s2", 3, true), vec![(true, None)]);
+        assert_eq!(star(&mut t, "s3", 1, true), vec![(true, None)]);
+        assert_eq!(
+            stars_of(&t.logic.refresh(&t.show, t.rules)),
+            Some(vec![1, 3, 2])
+        );
+        // Starring again moves it to the front; unstarring takes it off.
+        assert_eq!(star(&mut t, "s4", 2, true), vec![(true, None)]);
+        assert_eq!(star(&mut t, "s5", 3, false), vec![(true, None)]);
+        assert_eq!(
+            stars_of(&t.logic.refresh(&t.show, t.rules)),
+            Some(vec![2, 1])
+        );
+        assert_eq!(
+            star(&mut t, "s6", 999, true),
+            vec![(false, Some(Why::NoSuchSong))]
+        );
+        // Starring never queues anything.
+        assert!(t.songs_of("Ann").is_empty());
+        // There's a limit.
+        t.logic.guests.list[0].stars = (10_000..10_000 + MAX_STARS as u32).collect();
+        assert_eq!(
+            star(&mut t, "s7", 3, true),
+            vec![(false, Some(Why::TooManyStars))]
+        );
+        t.logic.guests.list[0].stars = vec![2, 1];
+
+        // Kept as a regular, Ann's stars come back on another night, once
+        // the host lets her in (she waits even with approval off).
+        t.logic.keep_regulars("2026-12-11");
+        let mut next = T::new();
+        next.logic.regulars = std::mem::take(&mut t.logic.regulars);
+        next.join("b", "ANN");
+        let g = next.logic.guests.list[0].clone();
+        assert!(matches!(g.state, GuestState::Pending { .. }));
+        assert!(g.stars.is_empty());
+        let out = next.send("b", r#"{"t":"star","r":"p1","song":3,"on":true}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::Pending))]);
+        next.logic.approve(g.id, &mut next.show).unwrap();
+        assert_eq!(next.logic.guests.list[0].stars, vec![2, 1]);
     }
 
     #[test]
@@ -2702,6 +2832,7 @@ mod tests {
                 "singers": summary,
                 "guests": p.logic.guests.list.iter().map(|g| &g.name).collect::<Vec<_>>(),
                 "photos": p.logic.guests.list.iter().filter(|g| p.logic.photos.contains_key(&g.id)).map(|g| &g.name).collect::<Vec<_>>(),
+                "stars": p.logic.guests.list.iter().filter(|g| !g.stars.is_empty()).map(|g| (g.name.clone(), g.stars.clone())).collect::<std::collections::BTreeMap<_, _>>(),
                 "asks": asks,
             }))
             .unwrap(),

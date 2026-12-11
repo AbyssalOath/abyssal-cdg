@@ -66,6 +66,10 @@ pub enum FromPhone {
         #[serde(default)]
         jpeg: String,
     },
+    /// Star a song (by number) for me, or take its star off. Added in
+    /// 0.3.7; the phone only sends it when [`ToPhone::Rotation`] says
+    /// `stars`.
+    Star { r: ReqId, song: u32, on: bool },
     /// Send me the song list, unless mine (`have`) is current. `gzip`: the
     /// phone can unpack gzip.
     Library {
@@ -116,6 +120,8 @@ pub enum Why {
     PhotoBlocked,
     /// Not a photo this app can use (or too big).
     BadPhoto,
+    /// They've starred as many songs as they can.
+    TooManyStars,
 }
 
 /// A guest's photo, as their phone is told.
@@ -193,6 +199,10 @@ pub enum ToPhone {
         /// Guests can add a photo ([`FromPhone::Photo`]). Added in 0.3.7.
         #[serde(default, skip_serializing_if = "is_false")]
         photos: bool,
+        /// Guests can star songs ([`FromPhone::Star`]): this app keeps
+        /// them. Added in 0.3.7.
+        #[serde(default, skip_serializing_if = "is_false")]
+        stars: bool,
     },
     /// This guest's own state.
     You {
@@ -205,6 +215,10 @@ pub enum ToPhone {
         /// Their photo. Added in 0.3.7.
         #[serde(default, skip_serializing_if = "is_none_photo")]
         photo: PhotoState,
+        /// The songs they starred (song numbers, newest first). Added in
+        /// 0.3.7.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stars: Vec<u32>,
     },
     /// The answer to a request.
     Ack {

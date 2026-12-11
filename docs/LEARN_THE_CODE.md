@@ -3923,8 +3923,14 @@ server again on the new one, and the QR code changes with it.
 **Guests.** A `Guest` has an ID, a token hash, a name, an optional
 `singer` (their `SingerId` in the `Show`), and a `GuestState`: `In`,
 `Pending { claims }` (waiting for the host), `Declined` or `Kicked`. It
-also has `photo_blocked` (the host removed their photo) and `regular`
-(they joined with a regular's name; see `photos.rs`). A
+also has `photo_blocked` (the host removed their photo), `regular`
+(they joined with a regular's name; see `photos.rs`) and `stars` (song
+numbers they starred, newest first, at most `MAX_STARS`).
+`FromPhone::Star` sets or clears one (`RoomLogic::star`: admitted guests
+only, a song that's in the library, and it never adds them to the
+rotation), and `ToPhone::You` sends the list back. `ToPhone::Rotation`'s
+`stars: true` tells the phone page this app keeps stars, so a newer page
+never sends them to an older app. A
 guest and a singer are different things: a phone becomes a singer when
 it's let in, a singer the host added by hand has no phone, and "This is
 really..." (`RoomLogic::link`) joins the two.
@@ -4055,8 +4061,9 @@ to each photo so `night.rs` keeps one texture per photo, in
 `photo_tex`). `Key::Guest`/`Key::Regular` name the files in
 `host-photos/`; `store`, `load` (which re-encodes a file again, in case
 it was changed) and `remove_guest_files`. `Regulars` (the list in
-`host-regulars.json`, at most `MAX_REGULARS`, plus their photos):
-`named`, `keep`, `forget`, `save`.
+`host-regulars.json`, with each regular's stars, at most
+`MAX_REGULARS`, plus their photos): `named`, `keep`, `set_stars`,
+`stars`, `forget`, `save`.
 
 **Who saves what.** `RoomLogic` holds guests' photos in memory and marks
 changed ones in `dirty_photos`; `Phones::save_photos` writes or deletes
@@ -4065,12 +4072,12 @@ out of `host-phones.json` matters: that file is compared every frame
 to see whether it changed.
 
 **Regulars.** `RoomLogic::keep_regulars` (from **Close the room** →
-**Keep guests as regulars**) records each admitted guest's name and
-photo. When someone joins with a regular's name, `hello` sets
-`Guest::regular`; if that regular has a photo, the guest waits for the
-host even with approval off, because anyone can type a name and only
-the host should hand out someone's photo. `approve` then gives them
-the regular's photo.
+**Keep guests as regulars**) records each admitted guest's name, photo
+and starred songs (`Regulars::keep`, then `set_stars`). When someone
+joins with a regular's name, `hello` sets `Guest::regular`; if that
+regular has a photo or stars, the guest waits for the host even with
+approval off, because anyone can type a name and only the host should
+hand out someone's photo or song list. `approve` then gives them both.
 
 **Gotcha:** the phone page's Content-Security-Policy allows `data:`
 pictures but not `blob:` ones, so `phone.js` reads the chosen file with
@@ -4152,7 +4159,13 @@ relay/README.md describes it for people running their own.
   one artist's songs, never the whole list, so it stays quick on an old
   phone with a big songbook. Opening an artist calls `history.pushState`,
   so the phone's Back button (`popstate`) returns to the letters instead
-  of leaving the page.
+  of leaving the page. **My starred songs** is shown the same way, as if
+  it were an artist (`STARRED`, a key no folded artist name can be).
+- **Stars** - `starredList` is the app's list (`you.stars`) with star
+  changes still in the outbox applied on top, so a tap shows at once and
+  survives a dropped connection. The star itself is a small SVG in
+  `phone.css` (a `data:` picture), not the ★ character: not every
+  phone's fonts have one.
 - **The outbox** - every request gets a unique ID and waits in
   `localStorage` until the desktop's `Ack` arrives. If the connection
   drops, it's sent again on reconnect, and the desktop's duplicate

@@ -9,9 +9,9 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [0.3.7] - 2026-12-11
 
-Clearer CD+G lyrics in a real font if you want them, and three things
-for guests' phones: browsing the songbook by artist, a photo for the
-screen, and regulars kept between nights.
+Clearer CD+G lyrics in a real font if you want them, and more for
+guests' phones: browsing the songbook by artist, starred songs, a photo
+for the screen, and regulars kept between nights.
 
 ### Added
 
@@ -40,11 +40,15 @@ screen, and regulars kept between nights.
   the app checks it and keeps its own small copy, on your computer only.
   Take any photo off from the guest's **…** menu in 📱 Phones, or turn
   photos off with **Guests can add a photo** in Host settings > Phones.
+- **Starred songs** (Host mode): guests can star the songs they like to
+  sing (**Star this song** on a song) and find them under **My starred
+  songs** on the Songs tab. The app keeps them, so they follow the guest
+  to another phone.
 - **Regulars** (Host mode): **Close the room…** now asks whether to
   **Keep guests as regulars** or **Forget guests and their photos**.
   When a regular joins again, 📱 Phones shows it's a regular's name, and
-  letting them in gives them back their photo. **Regulars** in the
-  window lists them, to forget any of them.
+  letting them in gives them back their photo and starred songs.
+  **Regulars** in the window lists them, to forget any of them.
 
 ### Fixed
 

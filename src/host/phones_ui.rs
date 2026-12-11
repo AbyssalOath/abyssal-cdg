@@ -449,7 +449,7 @@ impl PhonesWindow {
                     if claims.is_some() {
                         ui.label(RichText::new("(a singer you added has this name: letting them in links this phone to them)").small().weak());
                     } else if regular {
-                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo)").small().weak())
+                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo and starred songs)").small().weak())
                             .on_hover_text("Check it's really them: anyone can type a name.");
                     }
                     if ui.button("✔ Let in").clicked() {
@@ -637,13 +637,13 @@ impl PhonesWindow {
 
     /// Guests kept from earlier rooms, to look through and forget.
     fn regulars_ui(&mut self, ui: &mut egui::Ui, night: &mut Night) {
-        let regulars: Vec<(u64, String, String)> = night
+        let regulars: Vec<(u64, String, String, usize)> = night
             .phones
             .logic
             .regulars
             .list()
             .iter()
-            .map(|r| (r.id, r.name.clone(), r.last_seen.clone()))
+            .map(|r| (r.id, r.name.clone(), r.last_seen.clone(), r.stars.len()))
             .collect();
         if regulars.is_empty() {
             return;
@@ -664,7 +664,7 @@ impl PhonesWindow {
                     .max_height(200.0)
                     .id_salt("phones_regulars_scroll")
                     .show(ui, |ui| {
-                        for (id, name, seen) in &regulars {
+                        for (id, name, seen, stars) in &regulars {
                             let photo = night.phones.logic.regulars.photo(*id).cloned();
                             let tex = photo.and_then(|p| night.photo_texture(ui.ctx(), &p));
                             ui.horizontal(|ui| {
@@ -684,6 +684,12 @@ impl PhonesWindow {
                                     ui.label(
                                         RichText::new(format!("last here {seen}")).small().weak(),
                                     );
+                                }
+                                if *stars > 0 {
+                                    ui.label(
+                                        RichText::new(format!("{stars} starred")).small().weak(),
+                                    )
+                                    .on_hover_text("Songs they starred on their phone");
                                 }
                                 if ui
                                     .small_button("Forget")

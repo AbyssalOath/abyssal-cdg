@@ -177,6 +177,9 @@ pub struct Regular {
     /// When they were last kept (YYYY-MM-DD, this computer's date).
     #[serde(default)]
     pub last_seen: String,
+    /// Songs they starred (song numbers), given back when they're let in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stars: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,10 +239,16 @@ impl Regulars {
         self.photos.get(&id)
     }
 
-    /// Keeps a guest as a regular (or updates the regular with their name).
-    /// `photo`: their photo now; `None` keeps the regular's old one, unless
-    /// `drop_photo` (the host removed it).
-    pub fn keep(&mut self, name: &str, photo: Option<&Photo>, drop_photo: bool, today: &str) {
+    /// Keeps a guest as a regular (or updates the regular with their name),
+    /// returning the regular's ID. `photo`: their photo now; `None` keeps
+    /// the regular's old one, unless `drop_photo` (the host removed it).
+    pub fn keep(
+        &mut self,
+        name: &str,
+        photo: Option<&Photo>,
+        drop_photo: bool,
+        today: &str,
+    ) -> u64 {
         let id = match self.named(name).map(|r| r.id) {
             Some(id) => {
                 let r = self
@@ -259,6 +268,7 @@ impl Regulars {
                     id,
                     name: name.to_string(),
                     last_seen: today.to_string(),
+                    stars: Vec::new(),
                 });
                 id
             }
@@ -281,6 +291,25 @@ impl Regulars {
                 .expect("not empty");
             self.forget(oldest);
         }
+        id
+    }
+
+    /// A regular's starred songs (replacing what they had).
+    pub fn set_stars(&mut self, id: u64, stars: &[u32]) {
+        if let Some(r) = self.file.list.iter_mut().find(|r| r.id == id) {
+            if r.stars != stars {
+                r.stars = stars.to_vec();
+                self.dirty_list = true;
+            }
+        }
+    }
+
+    pub fn stars(&self, id: u64) -> &[u32] {
+        self.file
+            .list
+            .iter()
+            .find(|r| r.id == id)
+            .map_or(&[], |r| r.stars.as_slice())
     }
 
     /// Forgets a regular and their photo.
@@ -386,8 +415,12 @@ pub(crate) mod tests {
         r.keep("Zoë", Some(&p), false, "2026-12-11");
         r.keep("Sam", None, false, "2026-12-11");
         assert!(r.save(Some(&d.0)).is_none());
+        let sam = r.named("Sam").unwrap().id;
+        r.set_stars(sam, &[7, 3]);
+        r.save(Some(&d.0));
         let mut back = Regulars::load(Some(&d.0));
         assert_eq!(back.list().len(), 2);
+        assert_eq!(back.stars(sam), &[7, 3]);
         let zoe = back.named("ZOË").unwrap().id;
         assert!(back.photo(zoe).is_some());
         // Kept again with no photo now: the old one stays, unless removed.

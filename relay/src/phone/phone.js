@@ -349,6 +349,7 @@ async function onApp(m) {
       renderAsk();
       syncPhoto();
       renderPhoto();
+      renderResults();
       break;
     case "you":
       state.you = m;
@@ -356,6 +357,7 @@ async function onApp(m) {
       renderMine();
       renderLine();
       renderResults();
+      renderSheetStar();
       syncPhoto();
       renderPhoto();
       break;
@@ -426,6 +428,7 @@ const WHY_TEXT = {
   "photos-off": "The KJ isn't taking photos right now.",
   "photo-blocked": "The KJ took your photo off.",
   "bad-photo": "That photo didn't work. Try another one.",
+  "too-many-stars": "That's as many stars as you can have. Take a star off another song first.",
 };
 function onAck(m) {
   const i = saved.outbox.findIndex((x) => x.r === m.r);
@@ -444,6 +447,16 @@ function onAck(m) {
   else if (req.t === "photo" && !req.quiet) toast(req.jpeg ? "Photo added." : "Photo removed.");
   // A photo the app can't use (or the KJ removed) isn't offered again.
   if (req.t === "photo" && !m.ok && req.jpeg && (m.why === "bad-photo" || m.why === "photo-blocked")) setSavedPhoto("");
+  if (req.t === "star") {
+    // Applied now, so the star doesn't flicker off until the app's list
+    // (which follows) arrives.
+    if (m.ok && state.you) {
+      const list = (state.you.stars || []).filter((n) => n !== req.song);
+      if (req.on) list.unshift(req.song);
+      state.you.stars = list;
+    }
+    renderSheetStar();
+  }
   renderPhoto();
   renderMine();
   renderResults();
@@ -541,10 +554,11 @@ function renderResults() {
   if (!hits.length) status.textContent = "No songs match.";
   else status.textContent = hits.length >= 150 ? "Showing the first 150. Type more to narrow it down." : "";
   const mine = mineNumbers();
+  const stars = new Set(starredList());
   for (const s of hits) {
     const li = songRow(s.n, s.t, s.a);
     li.classList.add("song");
-    if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
+    markSong(li, s, mine, stars);
     li.addEventListener("click", () => openSheet(s));
     list.append(li);
   }
@@ -589,22 +603,48 @@ function groupArtists(songs) {
 // Where the guest is: a letter, and maybe one artist. Opening an artist
 // adds a history entry, so the phone's Back button returns to the list.
 const browse = { letter: null, artist: null, scroll: 0 };
+// The starred list, shown like an artist's songs (no artist's key can be
+// this: keys are folded to letters and digits).
+const STARRED = "★";
 function renderBrowse() {
   const groups = library.groups;
-  const artist = browse.artist !== null ? groups.byKey.get(browse.artist) : null;
-  if (!artist) browse.artist = null; // gone after the list changed
-  $("letters").hidden = !!artist;
-  $("artist-head").hidden = !artist;
+  const starredView = browse.artist === STARRED;
+  const artist = browse.artist !== null && !starredView ? groups.byKey.get(browse.artist) : null;
+  if (!artist && !starredView) browse.artist = null; // gone after the list changed
+  const inList = !!artist || starredView;
+  $("letters").hidden = inList;
+  $("artist-head").hidden = !inList;
+  const starred = starredSongs();
+  const open = $("starred-open");
+  open.hidden = inList || !canStar() || !starred.length;
+  open.replaceChildren(starIcon(true), "My starred songs (" + starred.length + ")");
   const list = $("browse-list");
   list.replaceChildren();
+  if (starredView) {
+    $("artist-name").replaceChildren(starIcon(true), "My starred songs");
+    $("artist-count").textContent = starred.length
+      ? count(starred.length, "song")
+      : "None yet. Tap a song, then Star this song.";
+    const mine = mineNumbers();
+    const stars = new Set(starredList());
+    for (const s of starred) {
+      const li = songRow(s.n, s.t, s.a);
+      li.classList.add("song");
+      markSong(li, s, mine, stars);
+      li.addEventListener("click", () => openSheet(s));
+      list.append(li);
+    }
+    return;
+  }
   if (artist) {
     $("artist-name").textContent = artist.name;
     $("artist-count").textContent = count(artist.songs.length, "song");
     const mine = mineNumbers();
+    const stars = new Set(starredList());
     for (const s of artist.songs) {
       const li = songRow(s.n, s.t, s.d);
       li.classList.add("song");
-      if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
+      markSong(li, s, mine, stars);
       li.addEventListener("click", () => openSheet(s));
       list.append(li);
     }
@@ -646,6 +686,7 @@ function closeArtist() {
   renderBrowse();
   window.scrollTo(0, browse.scroll);
 }
+$("starred-open").addEventListener("click", () => openArtist(STARRED));
 $("artist-back").addEventListener("click", () => {
   if (history.state && history.state.artist !== undefined) history.back(); // -> popstate
   else closeArtist();
@@ -726,6 +767,44 @@ function renderLine() {
   else if (state.you && state.you.away) text = "You're on a break. Untick it under My songs when you're back.";
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
+}
+
+// ---- starred songs ------------------------------------------------------------
+
+// The KJ's app keeps each guest's stars (so they're there on another phone,
+// and for regulars next time). Shown as the app last said, with changes
+// still waiting to send applied on top, newest first.
+function canStar() {
+  return !!(state.rotation && state.rotation.stars && state.joined && !state.pending);
+}
+function starredList() {
+  let list = ((state.you && state.you.stars) || []).slice();
+  for (const m of saved.outbox) {
+    if (m.t !== "star") continue;
+    list = list.filter((n) => n !== m.song);
+    if (m.on) list.unshift(m.song);
+  }
+  return list;
+}
+function starredSongs() {
+  return starredList().map((n) => library.byNum.get(n)).filter(Boolean);
+}
+function toggleStar(n) {
+  const on = !starredList().includes(n);
+  // Only the last change for a song matters.
+  saved.outbox = saved.outbox.filter((m) => !(m.t === "star" && m.song === n && !inFlight.has(m.r)));
+  request({ t: "star", song: n, on });
+  renderResults();
+}
+function starIcon(filled, label) {
+  const i = el("span", filled ? "ic-star" : "ic-star empty");
+  if (label) { i.setAttribute("role", "img"); i.setAttribute("aria-label", label); }
+  else i.setAttribute("aria-hidden", "true");
+  return i;
+}
+function markSong(li, s, mine, stars) {
+  if (stars.has(s.n)) li.querySelector(".what .t").prepend(starIcon(true, "Starred"));
+  if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
 }
 
 // ---- your photo ---------------------------------------------------------------
@@ -900,8 +979,23 @@ function openSheet(s) {
   note.textContent = mine ? "It's already in your list." : (!state.joined ? "Join first to request songs." : "");
   note.hidden = !note.textContent;
   $("sheet-sing").disabled = mine;
+  renderSheetStar();
   $("sheet").hidden = false;
 }
+function renderSheetStar() {
+  const b = $("sheet-star");
+  b.hidden = !sheetSong || !canStar();
+  if (b.hidden) return;
+  const on = starredList().includes(sheetSong.n);
+  b.replaceChildren(starIcon(on), on ? "Starred (tap to take the star off)" : "Star this song");
+  b.classList.toggle("on", on);
+  b.setAttribute("aria-pressed", String(on));
+}
+$("sheet-star").addEventListener("click", () => {
+  if (!sheetSong) return;
+  toggleStar(sheetSong.n);
+  renderSheetStar();
+});
 function closeSheet() { $("sheet").hidden = true; sheetSong = null; }
 $("sheet-cancel").addEventListener("click", closeSheet);
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });

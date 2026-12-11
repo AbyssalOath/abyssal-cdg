@@ -377,6 +377,9 @@ On their phone, a guest:
 - or browses it like a songbook: a letter, then an artist (sorted the
   same way, so "The Beatles" are under B), then their songs. The phone's
   Back button goes back to the artists;
+- can star songs they like to sing (**Star this song** on a song), and
+  find them again under **My starred songs** above the letters. Your
+  app keeps their stars, so they're there on another phone too;
 - adds songs, reorders or removes their own, and can say they're
   taking a break;
 - sees the line-up (names only) and how many singers are before them;
@@ -404,12 +407,12 @@ In the **📱 Phones** window:
   last call). Guests can still look through songs.
 - **Close the room…** disconnects every phone and the QR code stops
   working. Opening the room again makes a new code. You choose:
-  - **Keep guests as regulars**: their names and photos are kept. Next
-    time, when someone joins with a regular's name, the window says so
-    ("a regular's name"), and letting them in gives them back their
-    photo. Because anyone can type a name, a regular with a photo always
-    waits for you to let them in, even with **New guests wait for me to
-    let them in** unticked.
+  - **Keep guests as regulars**: their names, photos and starred songs
+    are kept. Next time, when someone joins with a regular's name, the
+    window says so ("a regular's name"), and letting them in gives them
+    back their photo and stars. Because anyone can type a name, a regular
+    with a photo or stars always waits for you to let them in, even with
+    **New guests wait for me to let them in** unticked.
   - **Forget guests and their photos**: tonight's guests and their
     photos are deleted. Regulars from earlier nights stay.
 
@@ -576,7 +579,7 @@ editor's preferences:
 | `show.json` | Tonight's singers, queues and history. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |
-| `host-regulars.json` | Your regulars: the names you kept when closing a room, and when they were last there. |
+| `host-regulars.json` | Your regulars: the names you kept when closing a room, their starred songs (by song number), and when they were last there. |
 | `host-requests.json` | Songs guests asked for that aren't in your library (**📝 Requests**). |
 
 **Turn off and remove Host data…** deletes all of these, closes the phone
