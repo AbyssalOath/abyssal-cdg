@@ -944,7 +944,7 @@ impl PhonesWindow {
                     if c == QrCorner::Moving {
                         r.on_hover_text(
                             "Moves to the next corner every minute, so it never covers the same \
-                             spot for long.",
+                             spot for long. Other codes move round with it.",
                         );
                     }
                 }
@@ -952,9 +952,12 @@ impl PhonesWindow {
             ui.end_row();
         });
         ui.label(
-            RichText::new("Codes only show between songs, never over a song's lyrics.")
-                .small()
-                .weak(),
+            RichText::new(
+                "The corner is for the room's code; the Wi-Fi and request-page codes take the \
+                 next corners round. Codes only show between songs, never over a song's lyrics.",
+            )
+            .small()
+            .weak(),
         );
         *prefs != before
     }

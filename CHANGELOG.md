@@ -7,6 +7,18 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-11
+
+QR codes on the singer screen spread out, one to a corner.
+
+### Changed
+
+- **QR codes each get their own corner** on the singer screen, instead
+  of sitting side by side: the room's code goes in the corner you choose,
+  and the Wi-Fi and request-page codes take the next corners round
+  (bottom right, bottom left, top left, top right). With **Moving**, they
+  all move one corner round every minute.
+
 ## [0.3.7] - 2026-12-11
 
 Clearer CD+G lyrics in a real font if you want them, and more for

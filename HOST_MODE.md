@@ -284,14 +284,17 @@ cover a song's lyrics. **QR codes on the singer screen**, in **⚙ Host
 settings → 📱 Phones**, sets their look:
 
 - **Size** of each code: from 10% to 35% of the screen's height (22% to
-  begin with). With several codes, they shrink if needed so they never
-  take more than about half the screen's width.
+  begin with). A code never takes more than about half the screen's
+  width, and two codes on the same side never meet.
 - **Brightness**: from 25% to 100%. A dimmer code is less glaring in a
   dark room; check that phones still scan it from where guests sit.
-- **Corner**: bottom right, bottom left, top right, top left, or
-  **Moving**, which moves to the next corner every minute (bottom right,
-  bottom left, top left, top right), so it doesn't sit on one spot of the
-  picture all night.
+- **Corner**: where the room's code goes: bottom right, bottom left, top
+  right, top left, or **Moving**, which moves to the next corner every
+  minute (bottom right, bottom left, top left, top right), so it doesn't
+  sit on one spot of the picture all night. Each other code takes its own
+  corner, the next one round: with the room's code bottom right, the
+  Wi-Fi code goes bottom left and your request page's top left. With
+  Moving, they all move round together.
 
 **🔈 Playback** settings (in ⚙ Host settings):
 

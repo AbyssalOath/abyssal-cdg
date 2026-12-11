@@ -1018,15 +1018,17 @@ impl Night {
             .map(|(_, t)| t);
         let mut cards = Vec::new();
         if let Some(room) = room {
+            // The room's code first: it gets the chosen corner. The Wi-Fi
+            // code takes the next one; their numbers say which comes first.
             match self.wifi_qr.as_ref() {
                 Some((_, wifi)) => {
                     cards.push(display::Card {
-                        qr: wifi,
-                        caption: "1. Join the Wi-Fi",
-                    });
-                    cards.push(display::Card {
                         qr: room,
                         caption: "2. Pick songs",
+                    });
+                    cards.push(display::Card {
+                        qr: wifi,
+                        caption: "1. Join the Wi-Fi",
                     });
                 }
                 None => cards.push(display::Card {
@@ -2272,8 +2274,8 @@ fn upscale_pixels(size: [usize; 2], rgba: &[u8], k: usize) -> ([usize; 2], Vec<u
     ([w * k, h * k], out)
 }
 
-/// The corner the codes are in now: the chosen one, or for "moving" the
-/// next corner round every minute.
+/// The first code's corner now (the others take the next ones round):
+/// the chosen one, or for "moving" the next corner round every minute.
 fn screen_corner(c: super::settings::QrCorner, now: std::time::SystemTime) -> display::Corner {
     use super::settings::QrCorner;
     use display::Corner;

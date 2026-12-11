@@ -3593,11 +3593,15 @@ caption: the Wi-Fi code, the phone room's, the host's own request
 page), plus their size, brightness and `Corner`. They're drawn on the
 `UpNext` and `Idle` screens, never over a song's picture.
 `card_layout(rect, n, size_pct, corner, clear)` works out where the
-cards go, shrinking them so a row of them never takes more than 45% of
-the screen's width, nor comes within `clear` of the middle (on the
-`UpNext` screen with a photo and the codes in a top corner, the photo's
-half-width, so a code never covers the singer's face); it's a pure function, so a test checks they stay in
-their corner for every screen shape. Brightness is a gray tint on the
+cards go: one per corner, the first card in `corner` and the others in
+the next corners round (`CORNERS`: bottom right, bottom left, top left,
+top right). It shrinks them so a card never takes more than 45% of the
+screen's width, two on the same side never meet, and a card in a top
+corner never comes within `clear` of the middle (on the `UpNext` screen
+with a photo, the photo's half-width, so a code never covers the
+singer's face). It's a pure function, so a test checks every starting
+corner and number of codes. `Night::screen` puts the room's code first,
+so it gets the corner the host chose. Brightness is a gray tint on the
 white card and the code, so the dark modules stay black and the code
 keeps its contrast.
 

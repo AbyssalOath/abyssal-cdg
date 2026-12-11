@@ -67,6 +67,7 @@ pub struct Codes<'a> {
     pub size_pct: u8,
     /// The white card's brightness, in percent.
     pub brightness_pct: u8,
+    /// The first code's corner; the others take the next ones round.
     pub corner: Corner,
 }
 
@@ -244,9 +245,8 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
     if !codes.cards.is_empty() && !matches!(screen, Screen::Picture { .. }) {
         // A photo sits at the top in the middle: codes in a top corner
         // keep clear of it.
-        let photo_top = matches!(screen, Screen::UpNext { photo: Some(_), .. })
-            && matches!(codes.corner, Corner::TopLeft | Corner::TopRight);
-        let clear = if photo_top {
+        let photo = matches!(screen, Screen::UpNext { photo: Some(_), .. });
+        let clear = if photo {
             h * (PHOTO_SIDE / 2.0 + 0.02)
         } else {
             0.0
@@ -255,49 +255,68 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
     }
 }
 
-/// Where each card goes: a row in the chosen corner, in reading order,
-/// shrunk if the row would reach past the middle of the screen (where the
-/// names are), or into `clear`: that far either side of the middle stays
-/// empty too (a singer's photo above their name). Returns the codes' rects
-/// (inside their cards) and the side.
+/// The corners, in the order codes take them: one code per corner,
+/// going round the screen from the chosen one ("moving" turns the whole
+/// set one corner further every minute).
+pub const CORNERS: [Corner; 4] = [
+    Corner::BottomRight,
+    Corner::BottomLeft,
+    Corner::TopLeft,
+    Corner::TopRight,
+];
+
+/// Where each card goes: the first in `first`, the others in the next
+/// corners round (see [`CORNERS`]), all the same size. A card never takes
+/// more than 45% of the screen's width, never meets the card above or
+/// below it, and in a top corner stays `clear` away from the middle (a
+/// singer's photo is there). Returns the codes' rects (inside their
+/// cards) and the side.
 pub fn card_layout(
     rect: Rect,
     n: usize,
     size_pct: u8,
-    corner: Corner,
+    first: Corner,
     clear: f32,
 ) -> (Vec<Rect>, f32) {
-    let h = rect.height();
+    let (w, h) = (rect.width(), rect.height());
     let margin = h * 0.03;
-    let mut side = (h * size_pct as f32 / 100.0).max(24.0);
-    let pad_of = |side: f32| side * 0.06;
-    let caption_of = |h: f32| (h * 0.032).max(5.0) * 1.5;
-    let row_width =
-        |side: f32| n as f32 * (side + pad_of(side) * 2.0) + (n.saturating_sub(1)) as f32 * margin;
-    let room = (rect.width() * 0.45).min(rect.width() * 0.5 - clear - margin) - margin;
-    if row_width(side) > room {
-        // Each card is `side` plus 12% padding; the gaps between them don't
-        // shrink.
-        let gaps = n.saturating_sub(1) as f32 * margin;
-        side = ((room - gaps) / (n as f32 * 1.12)).max(24.0);
+    let caption = (h * 0.032).max(5.0) * 1.5;
+    let start = CORNERS.iter().position(|&c| c == first).unwrap_or(0);
+    let corners: Vec<Corner> = (0..n.min(4)).map(|i| CORNERS[(start + i) % 4]).collect();
+    let is_top = |c: &Corner| matches!(c, Corner::TopLeft | Corner::TopRight);
+    let is_left = |c: &Corner| matches!(c, Corner::TopLeft | Corner::BottomLeft);
+    // A card is its code plus 6% padding each side, and the caption below.
+    let mut card_w = (h * size_pct as f32 / 100.0) * 1.12;
+    card_w = card_w.min(w * 0.45 - margin);
+    if clear > 0.0 && corners.iter().any(is_top) {
+        card_w = card_w.min(w * 0.5 - clear - margin * 2.0);
     }
-    let pad = pad_of(side);
+    // Two cards on one side, one above the other: they mustn't meet.
+    let on_side = |left: bool| {
+        corners.iter().any(|c| is_left(c) == left && is_top(c))
+            && corners.iter().any(|c| is_left(c) == left && !is_top(c))
+    };
+    if on_side(true) || on_side(false) {
+        card_w = card_w.min((h - margin * 3.0) / 2.0 - caption);
+    }
+    let side = (card_w / 1.12).max(24.0);
+    let pad = side * 0.06;
     let card_w = side + pad * 2.0;
-    let card_h = side + pad * 2.0 + caption_of(h);
-    let x0 = match corner {
-        Corner::BottomRight | Corner::TopRight => rect.right() - margin - row_width(side),
-        Corner::BottomLeft | Corner::TopLeft => rect.left() + margin,
-    };
-    let y = match corner {
-        Corner::BottomRight | Corner::BottomLeft => rect.bottom() - margin - card_h,
-        Corner::TopRight | Corner::TopLeft => rect.top() + margin,
-    };
-    let cards = (0..n)
-        .map(|i| {
-            Rect::from_min_size(
-                egui::pos2(x0 + i as f32 * (card_w + margin), y),
-                egui::vec2(card_w, card_h),
-            )
+    let card_h = side + pad * 2.0 + caption;
+    let cards = corners
+        .iter()
+        .map(|c| {
+            let x = if is_left(c) {
+                rect.left() + margin
+            } else {
+                rect.right() - margin - card_w
+            };
+            let y = if is_top(c) {
+                rect.top() + margin
+            } else {
+                rect.bottom() - margin - card_h
+            };
+            Rect::from_min_size(egui::pos2(x, y), egui::vec2(card_w, card_h))
         })
         .collect();
     (cards, side)
@@ -426,29 +445,53 @@ mod tests {
     }
 
     #[test]
-    fn codes_go_in_their_corner_and_never_reach_the_middle() {
+    fn each_code_gets_its_own_corner_going_round_from_the_chosen_one() {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let corner_of = |r: &Rect| match (r.center().x < 960.0, r.center().y < 540.0) {
+            (false, false) => Corner::BottomRight,
+            (true, false) => Corner::BottomLeft,
+            (true, true) => Corner::TopLeft,
+            (false, true) => Corner::TopRight,
+        };
         let (one, side) = card_layout(screen, 1, 22, Corner::BottomRight, 0.0);
         assert!((side - 1080.0 * 0.22).abs() < 0.5);
-        assert!(one[0].right() < 1920.0 && one[0].bottom() < 1080.0);
-        assert!(one[0].left() > 960.0);
-        let (tl, _) = card_layout(screen, 2, 22, Corner::TopLeft, 0.0);
-        assert!(tl[0].left() < tl[1].left(), "reading order");
-        assert!(tl[0].top() < 100.0 && tl[1].right() < 960.0);
-        // Three big codes: shrunk to stay out of the middle.
-        let (three, side) = card_layout(screen, 3, 35, Corner::BottomLeft, 0.0);
-        assert!(side < 1080.0 * 0.35);
-        assert!(three[2].right() <= 1920.0 * 0.45 + 1.0);
-        // Keeping a photo's width clear in the middle.
-        let clear = 1080.0 * 0.16;
-        for corner in [Corner::TopLeft, Corner::TopRight] {
-            let (three, _) = card_layout(screen, 3, 35, corner, clear);
-            for c in three {
-                assert!(
-                    c.right() <= 960.0 - clear || c.left() >= 960.0 + clear,
-                    "{c:?}"
-                );
+        assert_eq!(corner_of(&one[0]), Corner::BottomRight);
+        for (i, &first) in CORNERS.iter().enumerate() {
+            for n in 1..=3 {
+                let (cards, _) = card_layout(screen, n, 35, first, 0.0);
+                let got: Vec<Corner> = cards.iter().map(corner_of).collect();
+                let want: Vec<Corner> = (0..n).map(|k| CORNERS[(i + k) % 4]).collect();
+                assert_eq!(got, want, "from {first:?}");
+                for (a, c) in cards.iter().enumerate() {
+                    assert!(screen.contains_rect(*c), "{c:?} is off the screen");
+                    assert!(c.width() <= 1920.0 * 0.45, "{c:?} reaches the middle");
+                    for d in &cards[a + 1..] {
+                        assert!(!c.intersects(*d), "{c:?} meets {d:?}");
+                    }
+                }
             }
+        }
+        // Bottom right, then bottom left: side by side across the screen.
+        let (two, _) = card_layout(screen, 2, 22, Corner::BottomRight, 0.0);
+        assert!(two[1].right() < 960.0 && (two[0].top() - two[1].top()).abs() < 0.5);
+        // The biggest codes on a square screen, one above the other: they
+        // still don't meet.
+        let square = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1080.0, 1080.0));
+        let (four, _) = card_layout(square, 4, 35, Corner::TopLeft, 0.0);
+        for (a, c) in four.iter().enumerate() {
+            assert!(square.contains_rect(*c));
+            for d in &four[a + 1..] {
+                assert!(!c.intersects(*d), "{c:?} meets {d:?}");
+            }
+        }
+        // Keeping a photo's width clear in the middle, at the top.
+        let clear = 1080.0 * 0.16;
+        let (three, _) = card_layout(screen, 3, 35, Corner::TopLeft, clear);
+        for c in three.iter().filter(|c| c.top() < 540.0) {
+            assert!(
+                c.right() <= 960.0 - clear || c.left() >= 960.0 + clear,
+                "{c:?}"
+            );
         }
     }
 
