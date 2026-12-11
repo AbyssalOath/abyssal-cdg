@@ -127,6 +127,39 @@ try {
   assert.equal(await zoe.text("room"), "Test Night");
   assert.equal(await zoe.text("status-text"), "Connected");
 
+  // Browsing by artist: letters, then an artist's songs. "The Beatles"
+  // sorts under B, like the songbook.
+  assert.ok(await zoe.visible("browse"));
+  assert.equal(await zoe.eval(`document.querySelector('#letters button.active').textContent`), "A");
+  // "ABBA" plus "Artist 0" to "Artist 96", ABBA first.
+  assert.equal(await zoe.eval(`document.querySelectorAll('#browse-list li').length`), 98);
+  assert.match(await zoe.eval(`document.querySelector('#browse-list li').textContent`), /^ABBA1›$/);
+  assert.equal(await zoe.eval(`document.querySelector('#letters button[aria-label$=" Z"]').disabled`), true);
+  await zoe.eval(`[...document.querySelectorAll('#letters button')].find((b) => b.textContent === 'B').click()`);
+  await waitFor(async () => (await zoe.text("browse-list")).includes("The Beatles"), "the B artists");
+  assert.match(await zoe.text("browse-list"), /Beyoncé.*The Beatles|The Beatles.*Beyoncé/);
+  await zoe.shot("1a-letters.png");
+  await zoe.eval(`[...document.querySelectorAll('#browse-list li')].find((li) => li.textContent.includes('Beatles')).click()`);
+  await waitFor(() => zoe.visible("artist-head"), "the artist's songs");
+  assert.equal(await zoe.text("artist-name"), "The Beatles");
+  assert.equal(await zoe.text("artist-count"), "1 song");
+  assert.match(await zoe.text("browse-list"), /Hey Jude/);
+  assert.equal(await zoe.visible("letters"), false);
+  await zoe.shot("1b-artist.png");
+  await zoe.click("#browse-list li");
+  await waitFor(() => zoe.visible("sheet"), "the song sheet from browsing");
+  assert.equal(await zoe.text("sheet-title"), "Hey Jude");
+  await zoe.click("#sheet-cancel");
+  // The phone's Back button goes back to the artists.
+  await zoe.eval(`history.back()`);
+  await waitFor(async () => (await zoe.visible("letters")) && !(await zoe.visible("artist-head")), "back to the letters");
+  assert.equal(await zoe.eval(`document.querySelector('#letters button.active').textContent`), "B");
+  // And "‹ All artists" does the same.
+  await zoe.eval(`[...document.querySelectorAll('#browse-list li')].find((li) => li.textContent.includes('Beyonc')).click()`);
+  await waitFor(() => zoe.visible("artist-head"), "another artist");
+  await zoe.click("#artist-back");
+  await waitFor(() => zoe.visible("letters"), "the letters again");
+
   // Search folds accents and "the".
   await zoe.type("search", "beyonce");
   await waitFor(async () => (await zoe.text("results")).includes("Halo"), "a search result");
@@ -148,6 +181,26 @@ try {
   assert.match(await zoe.text("mine"), /Halo.*Hey Jude/);
   await zoe.click("#mine li:nth-child(2) button[aria-label=Earlier]");
   await waitFor(async () => /Hey Jude.*Halo/.test(await zoe.text("mine")), "the reorder");
+
+  // A photo: a big camera-sized picture, shrunk on the phone to a small
+  // square JPEG before it's sent.
+  assert.ok(await zoe.visible("photo-box"));
+  assert.match(await zoe.text("photo-status"), /Add a photo/);
+  await zoe.eval(`(async () => {
+    const c = document.createElement("canvas");
+    c.width = 3000; c.height = 4000;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 3000, 4000);
+    grad.addColorStop(0, "#c06"); grad.addColorStop(1, "#0bf");
+    g.fillStyle = grad; g.fillRect(0, 0, 3000, 4000);
+    g.fillStyle = "#fff"; g.beginPath(); g.arc(1500, 2000, 900, 0, 7); g.fill();
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    await usePhotoFile(new File([blob], "IMG_0001.png", { type: "image/png" }));
+  })()`);
+  await waitFor(async () => (await zoe.text("photo-status")).includes("shows on the screen"), "the photo arriving");
+  const sent = await zoe.eval(`localStorage.getItem("abyssal:photo").length * 0.75`);
+  assert.ok(sent > 500 && sent <= 7500, "sent " + sent + " bytes");
+  assert.equal(await zoe.eval(`document.getElementById('photo-img').naturalWidth`), 160);
   await zoe.shot("4-mine.png");
 
   // The line-up: the walk-up singer is singing, Zoë is next.
@@ -238,6 +291,7 @@ try {
   // Hey Jude moved up; Halo; then Bohemian Rhapsody (sent from the outbox once).
   assert.deepEqual(z.songs, [5, 4, 1]);
   assert.deepEqual(result.guests, ["Zoë"]);
+  assert.deepEqual(result.photos, ["Zoë"]);
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
   console.log("PASS", JSON.stringify(result));
 } finally {

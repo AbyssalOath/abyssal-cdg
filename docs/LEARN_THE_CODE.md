@@ -177,7 +177,7 @@ whenever you're not sure where something lives.
 abyssal-cdg/
 ├── src/                  The editor's 29 Rust files, plus host/ - see the
 │   │                     per-module chapters below
-│   └── host/             Host mode's 30 modules (its own two chapters)
+│   └── host/             Host mode's 32 modules (its own two chapters)
 ├── relay/                The relay (Cloudflare Worker) and the phone page
 │                         for Host mode's phone requests - relay/README.md
 ├── tests/fixtures/       Small audio/video files some tests decode
@@ -245,6 +245,7 @@ abyssal-cdg/
 | `zipfile.rs` | Writes the MP3+G `.zip` (a `.cdg` and `.mp3` together) without a zip library |
 | `cdg.rs` | The lowest level of the `.cdg` format: writes its 24-byte instructions (*packets*). Knows nothing about lyrics |
 | `font.rs` | The `.cdg`'s built-in pixel font: turns each character into a 6×12 tile |
+| `cdg_text.rs` | The `.cdg`'s optional smooth font: draws a line in a real font straight into 6×12 tiles |
 | `export.rs` | Builds the `.cdg`: where each line and word goes on screen, the color wipe, the countdown dots |
 | `video.rs` | Builds the `.mp4`: draws each frame (smooth text, backgrounds) and sends the frames to `ffmpeg` |
 | `vocals.rs` | Vocal removal: splits a song into instrumental and vocals with an AI model run by ONNX Runtime, and keeps the original voice in chosen sections |
@@ -257,7 +258,7 @@ abyssal-cdg/
 | `fonts.rs` | Lists and loads the fonts installed on your computer, for the lyric font picker |
 | `codex.rs` | The in-app help browser (the 📖 Codex), which shows this guide too |
 | `test_support.rs` | Test-only helpers (compiled only for `cargo test`), e.g. `TestAppId`, a throwaway app data folder that's deleted when the test ends |
-| `host/` | Host mode: running a karaoke night and phone requests. 30 modules, covered in the two Host Mode chapters |
+| `host/` | Host mode: running a karaoke night and phone requests. 32 modules, covered in the two Host Mode chapters |
 
 ## Glossary
 
@@ -2436,12 +2437,50 @@ directly by a dedicated test).
 **Callers/callees.** Used by `export.rs` (tiles), `video.rs` (`fallback_char`) and `main.rs` (export-dialog warning). Calls `font8x8` and `unicode-normalization` directly.
 
 **Gotchas:** this is a *fixed* 1-bit bitmap font with no scalable-font
-machinery at all - there's no reasonable way to downsample an arbitrary
-TrueType/OpenType font into something that still reads as letters at
-6×12 pixels thresholded to 1 bit, which is *why* `fonts.rs`'s custom
-system-font picker only applies to the video export/live preview (real
-scalable-font renderers), never to `.cdg` - see `fonts.rs`'s own module
-docs for the full reasoning.
+machinery at all. An arbitrary TrueType/OpenType font doesn't reliably
+read as letters at one 6×12 tile per character thresholded to 1 bit,
+which is *why* `fonts.rs`'s custom system-font picker only applies to the
+video export/live preview, never to `.cdg`. The `.cdg`'s smooth font
+(`cdg_text.rs`, next) works differently: it draws a whole line across
+tiles, at twice this height, in a few bundled fonts checked by eye.
+
+### `cdg_text.rs` - the `.cdg`'s smooth font
+
+**Purpose.** The optional alternative to `font.rs`: draws a lyric line
+in a real font (DejaVu Sans Bold, bundled) straight into the `.cdg`'s
+tiles, chosen per project as `CdgFont` (`Classic`, the default, or
+`DejaVuSansBold`).
+
+**How it works.** `render(font, text, rows)` picks the biggest size that
+fits the band's height (`pick_size`; 2 rows = 24 px) and the screen's
+width, shrinking a long line down to `MIN_BAND_PX` (13 px). `layout`
+places each letter on a whole pixel and each word a space after the
+last, then rasterizes with `ab_glyph`: a pixel is lit where the glyph
+covers at least half of it (`COVERAGE`). The result is cut into 6×12
+tiles, plus `char_cols`, the tile columns each character has pixels in.
+`fits` tells `export.rs` when a line must wrap instead, and
+`unsupported_chars` feeds the checklist.
+
+**Rust worth noticing:** `CdgFont::face` returns `Option<FontRef<'static>>`
+built from the font bytes `video.rs` already compiles in
+(`DEJAVU_BOLD`), so the font isn't embedded twice; `None` means the
+classic pixel font, and every caller treats that as "not my job".
+
+**Gotchas:**
+- **No smoothed edges.** All 16 palette colors are used (see `export.rs`),
+  so a pixel is text or background. That's why only bold, plain fonts
+  are offered: a thin or decorative font falls apart at this size. Add a
+  font to `CdgFont::ALL` only after looking at real lines with it at
+  `MIN_BAND_PX` and full size.
+- **No two words in one tile column.** The wipe lights a whole tile
+  column (6 px) at a time in one color, so a column holding the end of
+  one word and the start of the next would light the next word early.
+  `layout` pushes a word right to the next tile column only when that
+  would happen, so spacing stays natural.
+- **Small rows keep the pixel font.** At 12 px tall an outline font is
+  no clearer than `font.rs` and its spacing suffers from the rule above,
+  so `export.rs`'s `layout_line` uses this module for 1-row rows only
+  when the pixel font can't draw the text (Cyrillic, Greek).
 
 ### `export.rs` - the `.cdg` renderer
 
@@ -2457,17 +2496,23 @@ background/preview/title/artist) and its 5 built-in presets
 the "abyssal" preset's accessibility reasoning. Fixed row layout:
 `TITLE_ROW`/`ARTIST_ROW`/`LEGEND_ROW` (1/4/5), `CURRENT_ROW` (6, 2 rows
 tall for 2x scale), `BACKING_ROW` (8), `PREVIEW_ROW` (10), `COUNTDOWN_ROW`
-(13). `layout_line_scaled(text, preferred_scale)` - the "shrink if it
-starts clipping" logic: tries `PREFERRED_SCALE` (2x), automatically falls
-back to 1x if the text wouldn't fit the 48-column safe width, and clips
-as an absolute last resort even at 1x. `BackingLane` - the backing
+(13). `LineLayout` - a line already drawn into tiles (`tiles[row][col]`)
+plus the tile columns of each character (`char_cols`), so drawing,
+wiping and diffing don't care which font made it.
+`layout_line(text, rows, font)` makes one: with the pixel font,
+`pixel_layout`'s "shrink if it starts clipping" logic (tries
+`PREFERRED_SCALE`, 2x, falls back to 1x if the text wouldn't fit the
+48-column safe width, and clips as an absolute last resort); with a
+smooth `CdgFont`, `cdg_text::render` for 2-row bands (1-row rows only
+when the pixel font can't draw them). `BackingLane` - the backing
 track's own pre-computed, time-sorted draw schedule (see Gotchas).
-`unit_wipe_columns(start, end, offset, len, scale)` - the wipe: each
-timing unit's characters light one *tile column* at a time (a 2x letter
-is two columns, so half a letter per step) spread across the unit's
+`LineLayout::unit_cols` + `unit_wipe(start, end, cols)` - the wipe: each
+timing unit's *tile columns* light one at a time (a 2x letter is two
+columns, so half a letter per step) spread across the unit's
 `highlight_at..held_until`, the first column exactly at its start;
-`draw_char_column_at` draws one such column. Each tile is still drawn
-once, so a wipe costs no more packets than lighting the word at once.
+`draw_column` draws one such column. A column two syllables share goes
+to the first (`taken`), so each tile is still drawn once and a wipe costs
+no more packets than lighting the word at once.
 `title_card_end(timed_lines)`,
 `paired_audio_path`/`copy_paired_audio` (the "MP3+G" convention - copying
 the loaded audio next to the export under a matching base filename).
@@ -2480,15 +2525,17 @@ a page layout's line start: the first line of a page redraws the whole
 screen (everything but the backing row) as that page; any other line just
 frees the slot of the line before it, refilling it with the line
 `n` ahead (`page_slot` - slots wrap around within a page).
-`wrap_for_cdg(line)` - runs on every main line before any of that: a line
-over `SAFE_COLS` (48) characters is split at `lyrics::best_split_word`
+`wrap_for_cdg(line, font)` - runs on every main line before any of that:
+a line over `SAFE_COLS` (48) characters (with a smooth font: one that
+doesn't fit at `cdg_text::MIN_BAND_PX`) is split at `lyrics::best_split_word`
 (repeatedly, until each piece fits or is one word) into consecutive
 `TimedLine`s whose units are pinned via `word_overrides`/
 `word_end_overrides` to the original's resolved timing, so the wipe is
 unchanged; pieces after the first get `CountdownMode::Suppress` so no
 break/page change can land mid-line. The checklist (`checks.rs`'s
-`cdg_line_length`) mirrors this: a Note for wrapped lines, a Warning only
-for backing lines and unbreakable words.
+`cdg_line_length`, or `cdg_line_length_smooth` for a smooth font)
+mirrors this: a Note for wrapped lines, a Warning only for backing lines
+and unbreakable words.
 
 **Callers/callees.** Called by `main.rs`'s `start_combined_export`. Calls
 `cdg.rs`, `font.rs`, and `lyrics.rs` (`word_timings`, `countdown_window`,
@@ -2560,8 +2607,10 @@ be tested without opening a window.
     48 characters). A main line wraps onto two rows automatically, so
     that's a note; a backing line, or one word that long, gets cut off,
     so that's a warning.
-  - `cdg_unsupported_chars` - characters the `.cdg`'s bitmap font can't
-    draw (they show as blanks). One warning lists them all.
+  - `cdg_unsupported_chars` - characters the `.cdg`'s font can't draw
+    (they show as blanks): the pixel font's, or with a smooth font
+    `cdg_text::unsupported_chars`. One warning lists them all. `Targets`
+    carries the project's `cdg_font` for this and the line length.
   - `past_song_end` - lines that start after the audio ends.
   - `short_lines` - lines sung for under 0.3s (`MIN_LINE_SECS`), almost
     always an accidental double-tap.
@@ -3122,7 +3171,7 @@ singers, prints a songbook, and takes song requests from guests' phones.
 The user guide is [HOST_MODE.md](../HOST_MODE.md); this chapter and the
 next are about how it's built.
 
-All of it lives in one folder, `src/host/`, as 31 modules under one
+All of it lives in one folder, `src/host/`, as 32 modules under one
 parent, `host/mod.rs`. Three things keep it separate from the editor:
 
 - **It's a Cargo feature.** `main.rs` declares it as
@@ -3535,17 +3584,19 @@ frames) works in the song's own time and never needs to know.
 
 **Purpose.** What the TV shows. `draw(painter, rect, screen, codes)`
 draws one `Screen`: `Picture` (the song's picture, or why there isn't
-one), `UpNext` (singer, song, countdown) or `Idle` (the next few singers
-and the music playing). The same function draws the small preview in the
+one), `UpNext` (singer, their photo if they added one, song, countdown)
+or `Idle` (the next few singers and the music playing). The same function draws the small preview in the
 operator's window, so what the operator sees is what the room sees.
 
 `codes` is a `Codes`: the QR code `Card`s to show (each a texture and a
 caption: the Wi-Fi code, the phone room's, the host's own request
 page), plus their size, brightness and `Corner`. They're drawn on the
 `UpNext` and `Idle` screens, never over a song's picture.
-`card_layout(rect, n, size_pct, corner)` works out where the cards go,
-shrinking them so a row of them never takes more than 45% of the
-screen's width; it's a pure function, so a test checks they stay in
+`card_layout(rect, n, size_pct, corner, clear)` works out where the
+cards go, shrinking them so a row of them never takes more than 45% of
+the screen's width, nor comes within `clear` of the middle (on the
+`UpNext` screen with a photo and the codes in a top corner, the photo's
+half-width, so a code never covers the singer's face); it's a pure function, so a test checks they stay in
 their corner for every screen shape. Brightness is a gray tint on the
 white card and the code, so the dark modules stay black and the code
 keeps its contrast.
@@ -3871,7 +3922,9 @@ server again on the new one, and the QR code changes with it.
 
 **Guests.** A `Guest` has an ID, a token hash, a name, an optional
 `singer` (their `SingerId` in the `Show`), and a `GuestState`: `In`,
-`Pending { claims }` (waiting for the host), `Declined` or `Kicked`. A
+`Pending { claims }` (waiting for the host), `Declined` or `Kicked`. It
+also has `photo_blocked` (the host removed their photo) and `regular`
+(they joined with a regular's name; see `photos.rs`). A
 guest and a singer are different things: a phone becomes a singer when
 it's let in, a singer the host added by hand has no phone, and "This is
 really..." (`RoomLogic::link`) joins the two.
@@ -3979,6 +4032,50 @@ request. `deploy_checked` takes the final "does it answer?" check as a
 parameter (`check: &dyn Fn(&str) -> Result<String, String>`), so tests
 can pass one that doesn't need the real internet.
 
+### `photos.rs` - guests' photos and regulars
+
+**Purpose.** A guest's photo from their phone, and regulars: guests the
+host kept when closing a room, matched by name next time.
+
+**How a photo travels.** The phone crops and shrinks it on a canvas
+(`shrinkPhoto` in `phone.js`) and sends `FromPhone::Photo` with the JPEG
+in base64. `RoomLogic::photo` (in `phones.rs`) takes it only from an
+admitted guest, with photos on (`Rules::photos`), not blocked, and
+within a rate limit (`PHOTO_BURST`, `PHOTO_EVERY`); an empty one takes
+the photo off. It never adds the guest to the rotation. `photos::clean`
+then checks it: at most `MAX_PHOTO_BYTES` (8 KB), decoded as JPEG only
+with `image::Limits` (at most 1024 pixels a side, 16 MB of memory), at
+least 32 pixels, and drawn again as a new `PHOTO_PX` (160) square JPEG.
+The phone learns where things stand from `ToPhone::You`'s `photo`
+(`PhotoState`: `None`, `Set`, `Blocked`), and sends the photo it
+remembers when the app doesn't have it.
+
+**Key items:** `Photo` (the JPEG bytes in an `Arc`, and a `stamp` unique
+to each photo so `night.rs` keeps one texture per photo, in
+`photo_tex`). `Key::Guest`/`Key::Regular` name the files in
+`host-photos/`; `store`, `load` (which re-encodes a file again, in case
+it was changed) and `remove_guest_files`. `Regulars` (the list in
+`host-regulars.json`, at most `MAX_REGULARS`, plus their photos):
+`named`, `keep`, `forget`, `save`.
+
+**Who saves what.** `RoomLogic` holds guests' photos in memory and marks
+changed ones in `dirty_photos`; `Phones::save_photos` writes or deletes
+those files on the next tick (or when the room closes). Keeping photos
+out of `host-phones.json` matters: that file is compared every frame
+to see whether it changed.
+
+**Regulars.** `RoomLogic::keep_regulars` (from **Close the room** →
+**Keep guests as regulars**) records each admitted guest's name and
+photo. When someone joins with a regular's name, `hello` sets
+`Guest::regular`; if that regular has a photo, the guest waits for the
+host even with approval off, because anyone can type a name and only
+the host should hand out someone's photo. `approve` then gives them
+the regular's photo.
+
+**Gotcha:** the phone page's Content-Security-Policy allows `data:`
+pictures but not `blob:` ones, so `phone.js` reads the chosen file with
+`FileReader.readAsDataURL`, not `URL.createObjectURL`.
+
 ### `asks.rs` and `asks_ui.rs` - songs guests asked for
 
 **`asks.rs`** keeps the list of songs guests asked for that aren't in the
@@ -4048,6 +4145,14 @@ relay/README.md describes it for people running their own.
 - **The saved song list** - kept in IndexedDB, so search works
   instantly, offline and on a weak signal. Only a version check goes
   over the network when nothing changed.
+- **Browsing by artist** - `groupArtists` groups the songs once, when
+  the list arrives: by the folded sort name (`sa`, "the" dropped, so
+  "TOTO" and "Toto" are one artist and "The Who" is under W), then by
+  first letter. `renderBrowse` only ever draws one letter's artists or
+  one artist's songs, never the whole list, so it stays quick on an old
+  phone with a big songbook. Opening an artist calls `history.pushState`,
+  so the phone's Back button (`popstate`) returns to the letters instead
+  of leaving the page.
 - **The outbox** - every request gets a unique ID and waits in
   `localStorage` until the desktop's `Ack` arrives. If the connection
   drops, it's sent again on reconnect, and the desktop's duplicate
@@ -4743,9 +4848,10 @@ you've read the relevant chapters above.
 - **Not bundled** (whatever's installed on the user's own machine):
   nothing to do - `fonts::list_family_names`/`load_family_bytes` already
   enumerate every installed system font generically via `font-kit`.
-- Either way: this only ever affects the video export and live preview -
-  never the `.cdg` export, which has its own fixed bitmap font
-  (`font.rs`) with no room for an arbitrary scalable font.
+- Either way: this only ever affects the video export and live preview.
+  The `.cdg` export has its own short list (`cdg_text.rs`'s `CdgFont`),
+  for fonts checked to stay readable with no smoothing at 13-24 px; see
+  that section before adding one there.
 
 ### Add a new Codex section
 

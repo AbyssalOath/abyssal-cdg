@@ -18,6 +18,7 @@ use super::showfile;
 use super::ui::{filter_sort, SortCol};
 use super::worker::{LibraryIndex, Song};
 use egui::{Color32, RichText};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -147,6 +148,10 @@ pub struct Night {
     /// The optional "join the Wi-Fi" code, made when its text changes.
     wifi_qr: Option<(String, egui::TextureHandle)>,
     phones_repaint_set: bool,
+    /// Guests' photos as textures, by photo stamp (made once per photo).
+    photo_tex: HashMap<u64, egui::TextureHandle>,
+    /// The photo of whoever is up next, for the singer screen.
+    up_next_photo: Option<egui::TextureHandle>,
 }
 
 /// Fade steps never jump more than this per frame (a stalled frame
@@ -221,6 +226,8 @@ impl Night {
             ask_qr: None,
             qr: None,
             wifi_qr: None,
+            photo_tex: HashMap::new(),
+            up_next_photo: None,
             phones_repaint_set: false,
         }
     }
@@ -231,6 +238,7 @@ impl Night {
             approve_new: self.phone_prefs.approve_new,
             accepting: self.phone_prefs.accepting,
             asks: self.phone_prefs.asks,
+            photos: self.phone_prefs.photos,
         }
     }
 
@@ -260,6 +268,40 @@ impl Night {
         self.wifi_qr.as_ref().map(|(_, t)| t)
     }
 
+    /// A photo as a texture (made once, then kept until there are many).
+    pub fn photo_texture(
+        &mut self,
+        ctx: &egui::Context,
+        photo: &super::photos::Photo,
+    ) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.photo_tex.get(&photo.stamp) {
+            return Some(t.clone());
+        }
+        if self.photo_tex.len() >= 400 {
+            self.photo_tex.clear();
+        }
+        let tex = ctx.load_texture(
+            format!("host_photo_{}", photo.stamp),
+            photo.image()?,
+            egui::TextureOptions::LINEAR,
+        );
+        self.photo_tex.insert(photo.stamp, tex.clone());
+        Some(tex)
+    }
+
+    /// The photo of the guest whose phone is this singer, if photos are on.
+    pub fn singer_photo(
+        &mut self,
+        ctx: &egui::Context,
+        singer: SingerId,
+    ) -> Option<egui::TextureHandle> {
+        if !self.phone_prefs.photos {
+            return None;
+        }
+        let p = self.phones.logic.photo_of_singer(singer)?.clone();
+        self.photo_texture(ctx, &p)
+    }
+
     /// Phone requests: handles what phones sent and sends what changed.
     fn phones_tick(&mut self, ctx: &egui::Context, index: &LibraryIndex) {
         if !self.phones_repaint_set {
@@ -287,6 +329,9 @@ impl Night {
             self.asks.add(a.artist, a.title, a.note, a.from, now_s);
         }
         self.asks.save_if_changed();
+        self.up_next_photo = self
+            .up_next_singer()
+            .and_then(|s| self.singer_photo(ctx, s));
         self.ask_qr_texture(ctx);
         if self.phones.is_open() {
             // Keep answering phones while the window is in the background.
@@ -889,6 +934,17 @@ impl Night {
         self.saved = Some(self.show.clone());
     }
 
+    /// Who the "Up next" screen is about, if it's showing.
+    fn up_next_singer(&self) -> Option<SingerId> {
+        if self.playing.is_some() && !self.karaoke_loading() {
+            return None;
+        }
+        match self.show.current() {
+            Some(c) if self.playing.is_some() => Some(c.singer),
+            _ => self.show.next().map(|t| t.singer),
+        }
+    }
+
     fn screen(&self) -> Screen<'_> {
         if self.playing.is_some() && !self.karaoke_loading() {
             return Screen::Picture {
@@ -907,6 +963,7 @@ impl Night {
         match (entry, singer.and_then(|s| self.show.singer(s))) {
             (Some(e), Some(s)) => Screen::UpNext {
                 singer: &s.name,
+                photo: self.up_next_photo.as_ref(),
                 title: &e.song.title,
                 artist: &e.song.artist,
                 countdown: self.countdown.map(|at| {
@@ -1861,6 +1918,10 @@ impl Night {
             )
         });
         let mut action: Option<Deferred> = None;
+        let photos: HashMap<SingerId, egui::TextureHandle> = sorted
+            .iter()
+            .filter_map(|&id| self.singer_photo(ui.ctx(), id).map(|t| (id, t)))
+            .collect();
         for id in sorted {
             let Some(s) = self.show.singer(id) else {
                 continue;
@@ -1885,6 +1946,11 @@ impl Night {
                 ui.set_min_width(ui.available_width());
                 let head = ui.horizontal(|ui| {
                     let arrow = if open { "⏷" } else { "⏵" };
+                    if let Some(t) = photos.get(&id) {
+                        ui.add(
+                            egui::Image::new((t.id(), egui::vec2(22.0, 22.0))).corner_radius(11.0),
+                        );
+                    }
                     let phone = if self.phones.logic.guests.for_singer(s.id).is_some() {
                         " 📱"
                     } else {

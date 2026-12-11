@@ -415,7 +415,7 @@ impl PhonesWindow {
         ui.separator();
 
         // Waiting to be let in.
-        let pending: Vec<(GuestId, String, Option<String>)> = night
+        let pending: Vec<(GuestId, String, Option<String>, bool)> = night
             .phones
             .logic
             .guests
@@ -427,7 +427,7 @@ impl PhonesWindow {
                     }
                     _ => None,
                 };
-                (g.id, g.name.clone(), claims)
+                (g.id, g.name.clone(), claims, g.regular.is_some())
             })
             .collect();
         let mut outs: Vec<Out> = Vec::new();
@@ -435,7 +435,7 @@ impl PhonesWindow {
             ui.horizontal(|ui| {
                 ui.strong("Waiting to be let in");
                 if pending.len() >= 2 && ui.button("✔ Let everyone in").clicked() {
-                    for (gid, _, _) in &pending {
+                    for (gid, _, _, _) in &pending {
                         match night.phones.logic.approve(*gid, &mut night.show) {
                             Ok(o) => outs.extend(o),
                             Err(e) => night.message = Some((e.to_string(), true)),
@@ -443,11 +443,14 @@ impl PhonesWindow {
                     }
                 }
             });
-            for (gid, name, claims) in pending {
+            for (gid, name, claims, regular) in pending {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&name).strong());
                     if claims.is_some() {
                         ui.label(RichText::new("(a singer you added has this name: letting them in links this phone to them)").small().weak());
+                    } else if regular {
+                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo)").small().weak())
+                            .on_hover_text("Check it's really them: anyone can type a name.");
                     }
                     if ui.button("✔ Let in").clicked() {
                         match night.phones.logic.approve(gid, &mut night.show) {
@@ -464,7 +467,7 @@ impl PhonesWindow {
         }
 
         // Guests.
-        let guests: Vec<(GuestId, String, Option<u32>, bool)> = night
+        let guests: Vec<(GuestId, String, Option<u32>, bool, bool)> = night
             .phones
             .logic
             .guests
@@ -477,6 +480,7 @@ impl PhonesWindow {
                     g.name.clone(),
                     g.singer,
                     night.phones.logic.online(g.id),
+                    g.photo_blocked,
                 )
             })
             .collect();
@@ -484,10 +488,26 @@ impl PhonesWindow {
         if guests.is_empty() {
             ui.label(RichText::new("Nobody has joined yet.").weak());
         }
-        for (gid, name, singer, online) in guests {
+        for (gid, name, singer, online, blocked) in guests {
+            let photo = night.phones.logic.photos.get(&gid).cloned();
+            let tex = photo
+                .as_ref()
+                .and_then(|p| night.photo_texture(ui.ctx(), p));
             ui.horizontal(|ui| {
                 dot(ui, if online { GREEN } else { Color32::GRAY })
                     .on_hover_text(if online { "Connected now" } else { "Not connected right now (their songs are kept)" });
+                match &tex {
+                    Some(t) => {
+                        ui.add(egui::Image::new((t.id(), egui::vec2(24.0, 24.0))).corner_radius(12.0))
+                            .on_hover_ui(|ui| {
+                                ui.add(egui::Image::new((t.id(), egui::vec2(160.0, 160.0))).corner_radius(8.0));
+                            });
+                    }
+                    // Names line up whether or not there's a photo.
+                    None => {
+                        ui.add_space(24.0 + ui.spacing().item_spacing.x);
+                    }
+                }
                 let away = singer.and_then(|s| night.show.singer(s)).is_some_and(|s| s.away);
                 let mut label = RichText::new(&name);
                 if away {
@@ -528,6 +548,19 @@ impl PhonesWindow {
                             }
                         }
                     });
+                    if tex.is_some() {
+                        if ui
+                            .button("🖼 Remove their photo")
+                            .on_hover_text("Takes it off the rotation and the singer screen. They can't add another unless you allow it again.")
+                            .clicked()
+                        {
+                            night.phones.logic.remove_photo(gid);
+                            ui.close();
+                        }
+                    } else if blocked && ui.button("🖼 Let them add a photo again").clicked() {
+                        night.phones.logic.allow_photo(gid);
+                        ui.close();
+                    }
                     ui.separator();
                     if ui
                         .button("🚫 Remove from the room")
@@ -546,6 +579,7 @@ impl PhonesWindow {
             });
         }
         night.phones.send_all(outs);
+        self.regulars_ui(ui, night);
         ui.separator();
         if ui
             .button("Close the room…")
@@ -561,6 +595,7 @@ impl PhonesWindow {
             return;
         }
         egui::Window::new("Close the room?")
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -570,8 +605,26 @@ impl PhonesWindow {
                      and their songs stay in the rotation. Opening the room again makes a \
                      new code.",
                 );
+                ui.add_space(4.0);
+                ui.label(
+                    "Keep tonight's guests as regulars? Next time, when someone joins with a \
+                     regular's name you'll see it, and letting them in gives them back their \
+                     photo. Regulars and their photos stay on this computer.",
+                );
                 ui.horizontal(|ui| {
-                    if ui.button("Close the room").clicked() {
+                    if ui
+                        .button("Keep guests as regulars")
+                        .on_hover_text("Their names and photos are kept (on this computer only). Forget any of them later under Regulars.")
+                        .clicked()
+                    {
+                        night.phones.close_keeping_regulars();
+                        self.confirm_close = false;
+                    }
+                    if ui
+                        .button("Forget guests and their photos")
+                        .on_hover_text("Regulars from earlier nights are kept.")
+                        .clicked()
+                    {
                         night.phones.close();
                         self.confirm_close = false;
                     }
@@ -579,6 +632,75 @@ impl PhonesWindow {
                         self.confirm_close = false;
                     }
                 });
+            });
+    }
+
+    /// Guests kept from earlier rooms, to look through and forget.
+    fn regulars_ui(&mut self, ui: &mut egui::Ui, night: &mut Night) {
+        let regulars: Vec<(u64, String, String)> = night
+            .phones
+            .logic
+            .regulars
+            .list()
+            .iter()
+            .map(|r| (r.id, r.name.clone(), r.last_seen.clone()))
+            .collect();
+        if regulars.is_empty() {
+            return;
+        }
+        ui.separator();
+        egui::CollapsingHeader::new(format!("Regulars ({})", regulars.len()))
+            .id_salt("phones_regulars")
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        "Guests you kept when closing a room. Kept on this computer only.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                let mut forget = Vec::new();
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .id_salt("phones_regulars_scroll")
+                    .show(ui, |ui| {
+                        for (id, name, seen) in &regulars {
+                            let photo = night.phones.logic.regulars.photo(*id).cloned();
+                            let tex = photo.and_then(|p| night.photo_texture(ui.ctx(), &p));
+                            ui.horizontal(|ui| {
+                                match &tex {
+                                    Some(t) => {
+                                        ui.add(
+                                            egui::Image::new((t.id(), egui::vec2(24.0, 24.0)))
+                                                .corner_radius(12.0),
+                                        );
+                                    }
+                                    None => {
+                                        ui.add_space(28.0);
+                                    }
+                                }
+                                ui.label(name);
+                                if !seen.is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("last here {seen}")).small().weak(),
+                                    );
+                                }
+                                if ui
+                                    .small_button("Forget")
+                                    .on_hover_text("Forget this regular and their photo.")
+                                    .clicked()
+                                {
+                                    forget.push(*id);
+                                }
+                            });
+                        }
+                    });
+                if ui.button("Forget all regulars").clicked() {
+                    forget.extend(regulars.iter().map(|r| r.0));
+                }
+                for id in forget {
+                    night.phones.logic.regulars.forget(id);
+                }
             });
     }
 
@@ -590,6 +712,7 @@ impl PhonesWindow {
         let mut done = false;
         let mut save = false;
         egui::Window::new("Rename guest")
+            .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -720,6 +843,16 @@ impl PhonesWindow {
             );
             ui.end_row();
         });
+
+        ui.add_space(8.0);
+        ui.strong("Guests' photos");
+        ui.checkbox(&mut prefs.photos, "Guests can add a photo")
+            .on_hover_text(
+                "From their phone's camera or photos. It's shown next to their name in the \
+                 rotation and on the singer screen when they're up. Remove any photo from the \
+                 guest's … menu in 📱 Phones. Photos stay on this computer and are deleted with \
+                 the guest, unless you keep them as regulars when closing the room.",
+            );
 
         ui.add_space(8.0);
         ui.strong("Songs you don't have");

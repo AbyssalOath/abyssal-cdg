@@ -36,7 +36,9 @@
 //! tiles) whenever it's short enough to fit, and automatically falls back
 //! to normal size for longer lines so nothing runs off-screen or clips. A
 //! backing-track line always renders at 1x - a smaller, visually secondary
-//! row.
+//! row. With a smooth [`CdgFont`] (see `cdg_text.rs`), the 2-row bands are
+//! drawn in a real font instead, at whatever size fits; either way a line
+//! arrives here as a [`LineLayout`] of ready-made tiles.
 //!
 //! Color palette: the CDG format gives us 16 color slots, and all 16 are
 //! used: 8 for background/voice text colors (loaded via the low CLUT,
@@ -46,6 +48,7 @@
 //! is no room left for another voice color pair.
 
 use crate::cdg::{CdgColor, CdgWriter, TilePixels, BLANK_TILE, SAFE_COLS};
+pub use crate::cdg_text::CdgFont;
 use crate::font;
 use crate::lyrics::{
     backing_display_windows, countdown_window, effective_singer_label, intro_countdown_window,
@@ -381,54 +384,82 @@ impl Palette {
     }
 }
 
+/// A line laid out on the `.cdg`'s tile grid, already drawn into tiles -
+/// so drawing it, wiping it and comparing it with the screen work the same
+/// whichever font made it (see [`layout_line`]).
 struct LineLayout {
     start_col: u8,
     /// Words re-joined with a single space - this is what's actually drawn,
-    /// and what word column spans are computed against, so the two always
+    /// and what the timing units' char offsets index into, so the two always
     /// agree regardless of whatever whitespace was in the original text.
     text: String,
-    /// 1 or 2 - how many tile-columns/rows wide each character is drawn.
-    scale: u8,
+    /// `tiles[row][col]`, `col` counted from `start_col`: 1 row, or 2 for
+    /// a line drawn at 2x (pixel font) or in a 2-row band (smooth font).
+    tiles: Vec<Vec<TilePixels>>,
+    /// The tile columns (counted from `start_col`) of each char of `text`.
+    /// With the pixel font every char has its own `scale` columns, blank
+    /// for a space; with a smooth font, the columns it has pixels in (none
+    /// for a space).
+    char_cols: Vec<std::ops::Range<usize>>,
 }
 
-/// One tile column of one character's scheduled highlight redraw on the
-/// current line's row (a 2x character has two, so the wipe moves through it
-/// in two steps - see [`unit_wipe_columns`]).
+impl LineLayout {
+    /// How many tile rows the line takes.
+    fn rows(&self) -> u8 {
+        self.tiles.len() as u8
+    }
+
+    fn cols(&self) -> usize {
+        self.tiles.first().map_or(0, Vec::len)
+    }
+
+    /// The tile columns the wipe goes through for the timing unit at chars
+    /// `offset..offset + len`, left to right: its chars' columns that no
+    /// earlier unit of the line took already (`taken`, one flag per
+    /// column). With a smooth font, a syllable's last column can hold the
+    /// next syllable's first pixels; each column is still drawn once.
+    /// Chars clipped off the end of a too-long line have no columns.
+    fn unit_cols(&self, offset: usize, len: usize, taken: &mut Vec<bool>) -> Vec<usize> {
+        let ncols = self.cols();
+        taken.resize(ncols, false);
+        let mut out = Vec::new();
+        for range in self.char_cols.iter().skip(offset).take(len) {
+            for c in range.clone() {
+                if c < ncols && !taken[c] {
+                    taken[c] = true;
+                    out.push(c);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// One tile column's scheduled highlight redraw on the current line's
+/// band (a 2x character has two, so the wipe moves through it in two steps
+/// - see [`unit_wipe`]).
 struct HighlightEvent {
     at: f64,
-    char_idx: usize,
-    ch: char,
-    /// Tile column within the character (`0..layout.scale`).
-    tc: u8,
+    /// Tile column of the line (from its `start_col`).
+    col: usize,
     highlight_idx: u8,
 }
 
-/// The color wipe through one timing unit: `(at, char_idx, tile column)`
-/// for each tile column of its characters, left to right, with column `j`
-/// of `n` lighting at `start + (end - start) * j / n` - so the first column
-/// lights exactly when the unit starts and the wipe crosses the unit over
-/// `[start, end)` (its `highlight_at`..`held_until`, the same window the
-/// video's continuous wipe uses), instead of the whole word changing color
-/// at once. Each tile is still drawn exactly once - the packet count is
-/// the same as lighting the word in one go, just spread over its duration.
-fn unit_wipe_columns(
-    start: f64,
-    end: f64,
-    char_offset: usize,
-    char_len: usize,
-    scale: u8,
-) -> Vec<(f64, usize, u8)> {
-    let scale = scale.max(1);
-    let n = char_len * scale as usize;
+/// The color wipe through one timing unit's tile columns `cols` (see
+/// [`LineLayout::unit_cols`]): `(at, column)` for each, left to right,
+/// with column `j` of `n` lighting at `start + (end - start) * j / n` - so
+/// the first column lights exactly when the unit starts and the wipe
+/// crosses the unit over `[start, end)` (its `highlight_at`..`held_until`,
+/// the same window the video's continuous wipe uses), instead of the whole
+/// word changing color at once. Each tile is still drawn exactly once -
+/// the packet count is the same as lighting the word in one go, just
+/// spread over its duration.
+fn unit_wipe(start: f64, end: f64, cols: &[usize]) -> Vec<(f64, usize)> {
+    let n = cols.len();
     let dur = (end - start).max(0.0);
-    (0..n)
-        .map(|j| {
-            (
-                start + dur * j as f64 / n as f64,
-                char_offset + j / scale as usize,
-                (j % scale as usize) as u8,
-            )
-        })
+    cols.iter()
+        .enumerate()
+        .map(|(j, &c)| (start + dur * j as f64 / n as f64, c))
         .collect()
 }
 
@@ -437,12 +468,10 @@ fn unit_wipe_columns(
 enum BackingOp {
     /// Draw backing line `k`'s whole text in its unsung color.
     Show(usize),
-    /// Highlight one tile column of one character of backing line `k`.
+    /// Highlight one tile column of backing line `k`.
     Highlight {
         k: usize,
-        char_idx: usize,
-        ch: char,
-        tc: u8,
+        col: usize,
         color: u8,
     },
     Clear,
@@ -477,39 +506,33 @@ struct BackingLane {
 }
 
 impl BackingLane {
-    fn new(track: &[TimedLine], palette: &Palette, row: u8) -> Self {
+    fn new(track: &[TimedLine], palette: &Palette, row: u8, font: CdgFont) -> Self {
         let windows = backing_display_windows(track);
         let mut layouts = Vec::with_capacity(track.len());
         let mut unsung = Vec::with_capacity(track.len());
         let mut ops: Vec<(f64, BackingOp)> = Vec::new();
         for (k, (line, &(show, hide))) in track.iter().zip(windows.iter()).enumerate() {
-            let layout = layout_line_scaled(&line.text, 1);
+            let layout = layout_line(&line.text, 1, font);
             let (unsung_idx, highlight_idx) = palette.singer_colors(line.singer);
             if hide > show {
                 ops.push((show, BackingOp::Show(k)));
-                let chars: Vec<char> = layout.text.chars().collect();
                 // Per timing unit (syllables of `beau|ti|ful` separately).
                 let spans = crate::lyrics::word_char_spans(&line.text);
+                let mut taken = Vec::new();
                 for (tw, &(offset, len)) in word_timings(line).iter().zip(spans.iter()) {
-                    for (at, char_idx, tc) in
-                        unit_wipe_columns(tw.highlight_at, tw.held_until, offset, len, layout.scale)
-                    {
+                    let cols = layout.unit_cols(offset, len, &mut taken);
+                    for (at, col) in unit_wipe(tw.highlight_at, tw.held_until, &cols) {
                         // Wipe steps that would only land after this line
                         // has already lost the lane (cut short by the next
                         // backing line) must not draw over that line's text.
                         if at >= hide {
                             continue;
                         }
-                        if char_idx >= chars.len() {
-                            break; // clipped off the end of a too-long line
-                        }
                         ops.push((
                             at.max(show),
                             BackingOp::Highlight {
                                 k,
-                                char_idx,
-                                ch: chars.get(char_idx).copied().unwrap_or(' '),
-                                tc,
+                                col,
                                 color: highlight_idx,
                             },
                         ));
@@ -556,16 +579,10 @@ impl BackingLane {
             match self.ops[self.next].1 {
                 BackingOp::Show(k) => {
                     clear_row(w, row);
-                    draw_row_scaled(w, row, &self.layouts[k], BG, self.unsung[k]);
+                    draw_row(w, row, &self.layouts[k], BG, self.unsung[k]);
                 }
-                BackingOp::Highlight {
-                    k,
-                    char_idx,
-                    ch,
-                    tc,
-                    color,
-                } => {
-                    draw_char_column_at(w, row, &self.layouts[k], char_idx, ch, tc, BG, color);
+                BackingOp::Highlight { k, col, color } => {
+                    draw_column(w, row, &self.layouts[k], col, BG, color);
                 }
                 BackingOp::Clear => clear_row(w, row),
             }
@@ -592,7 +609,9 @@ fn drain_background(
 }
 
 /// A main line, split into lines that each fit one `.cdg` row: a line
-/// longer than [`SAFE_COLS`] characters is split at the word boundary
+/// longer than [`SAFE_COLS`] characters (with the pixel font; with a
+/// smooth font, one that doesn't fit at [`crate::cdg_text::MIN_BAND_PX`])
+/// is split at the word boundary
 /// nearest its middle ([`crate::lyrics::best_split_word`] - the same point
 /// the checklist's "Split line" fix uses), repeatedly, until every piece
 /// fits or is a single word (which still gets clipped - there's nowhere to
@@ -606,8 +625,13 @@ fn drain_background(
 /// `sing_end`), and the pieces after the first suppress the countdown -
 /// they're one sung line, never a break, so no blank screen or page
 /// change lands between them.
-fn wrap_for_cdg(line: &TimedLine) -> Vec<TimedLine> {
-    let fits = crate::lyrics::normalize_text(&line.text).chars().count() <= SAFE_COLS as usize;
+fn wrap_for_cdg(line: &TimedLine, font: CdgFont) -> Vec<TimedLine> {
+    let shown = crate::lyrics::normalize_text(&line.text);
+    let fits = if font.is_classic() {
+        shown.chars().count() <= SAFE_COLS as usize
+    } else {
+        crate::cdg_text::fits(font, &shown, PREFERRED_SCALE)
+    };
     let split = if fits {
         None
     } else {
@@ -650,17 +674,42 @@ fn wrap_for_cdg(line: &TimedLine) -> Vec<TimedLine> {
     second.countdown_mode = CountdownMode::Suppress;
     (second.word_overrides, second.word_end_overrides) = pinned(units_before..timings.len());
 
-    let mut out = wrap_for_cdg(&first);
-    out.extend(wrap_for_cdg(&second));
+    let mut out = wrap_for_cdg(&first, font);
+    out.extend(wrap_for_cdg(&second, font));
     out
 }
 
-/// Lay out `text` at `preferred_scale`, automatically falling back to 1x
-/// if the text is too long to fit the 48-column canvas at that size (this
-/// is the "shrink if it starts clipping" behavior).
-fn layout_line_scaled(text: &str, preferred_scale: u8) -> LineLayout {
+/// Lay out `text` in a `rows`-tall band (2 for the current line, the title
+/// and the page slots; 1 for everything else), in `font`:
+///
+/// - the classic pixel font ([`pixel_layout`]): 2x when it fits a 2-row
+///   band, otherwise 1x;
+/// - a smooth font (`cdg_text.rs`): always in a 2-row band. A 1-row row
+///   keeps the pixel font, which reads better that small, unless the text
+///   has characters the pixel font can't draw.
+fn layout_line(text: &str, rows: u8, font: CdgFont) -> LineLayout {
     // Display text: single spaces, syllable marks (`beau|ti|ful`) removed.
     let joined = crate::lyrics::normalize_text(text);
+    let smooth = !font.is_classic()
+        && !joined.is_empty()
+        && (rows >= 2 || !crate::font::cdg_unsupported_chars(&joined).is_empty());
+    if smooth {
+        if let Some(r) = crate::cdg_text::render(font, &joined, rows) {
+            return LineLayout {
+                start_col: r.start_col,
+                text: joined,
+                tiles: r.tiles,
+                char_cols: r.char_cols,
+            };
+        }
+    }
+    pixel_layout(joined, rows)
+}
+
+/// Lay out `joined` in the pixel font at `preferred_scale`, automatically
+/// falling back to 1x if the text is too long to fit the 48-column canvas
+/// at that size (this is the "shrink if it starts clipping" behavior).
+fn pixel_layout(joined: String, preferred_scale: u8) -> LineLayout {
     let char_len = joined.chars().count();
     let preferred_scale = preferred_scale.max(1);
 
@@ -681,88 +730,88 @@ fn layout_line_scaled(text: &str, preferred_scale: u8) -> LineLayout {
         joined
     };
 
+    let s = scale as usize;
+    let chars: Vec<char> = clipped.chars().collect();
+    let mut tiles = vec![vec![BLANK_TILE; chars.len() * s]; s];
+    for (i, &ch) in chars.iter().enumerate() {
+        for (tr, tile_row) in font::glyph_tile_scaled(ch, scale).iter().enumerate() {
+            for (tc, tile) in tile_row.iter().enumerate() {
+                tiles[tr][i * s + tc] = *tile;
+            }
+        }
+    }
     LineLayout {
         start_col,
         text: clipped,
-        scale,
+        tiles,
+        char_cols: (0..chars.len()).map(|i| i * s..(i + 1) * s).collect(),
     }
 }
 
-/// Draw a full laid-out line starting at `band_row`, using `layout.scale`
-/// tile-columns/rows per character (so a 2x-scale line occupies both
-/// `band_row` and `band_row + 1`).
-fn draw_row_scaled(w: &mut CdgWriter, band_row: u8, layout: &LineLayout, color0: u8, color1: u8) {
-    let scale = layout.scale as usize;
-    let mut col = layout.start_col as usize;
-    for ch in layout.text.chars() {
-        if col + scale > SAFE_COLS as usize {
-            break;
-        }
-        let tiles = font::glyph_tile_scaled(ch, layout.scale);
-        for (tr, tile_row) in tiles.iter().enumerate() {
-            for (tc, tile) in tile_row.iter().enumerate() {
-                w.tile_block(band_row + tr as u8, (col + tc) as u8, color0, color1, tile);
+/// Draw a whole laid-out line at `band_row` (a 2-row line covers
+/// `band_row + 1` too), one character at a time: its tile columns, top row
+/// first. With a smooth font, columns that belong to no character are
+/// blank and skipped.
+fn draw_row(w: &mut CdgWriter, band_row: u8, layout: &LineLayout, color0: u8, color1: u8) {
+    let mut drawn = vec![false; layout.cols()];
+    for range in &layout.char_cols {
+        draw_char_cols(
+            w,
+            band_row,
+            layout,
+            range.clone(),
+            &mut drawn,
+            color0,
+            color1,
+        );
+    }
+}
+
+/// Draws tile columns `range` of `layout` (those not yet `drawn`), every
+/// row of each.
+fn draw_char_cols(
+    w: &mut CdgWriter,
+    band_row: u8,
+    layout: &LineLayout,
+    range: std::ops::Range<usize>,
+    drawn: &mut [bool],
+    color0: u8,
+    color1: u8,
+) {
+    let cols: Vec<usize> = range.filter(|&c| c < drawn.len() && !drawn[c]).collect();
+    for (tr, tile_row) in layout.tiles.iter().enumerate() {
+        for &c in &cols {
+            let col = layout.start_col as usize + c;
+            if col < SAFE_COLS as usize {
+                w.tile_block(band_row + tr as u8, col as u8, color0, color1, &tile_row[c]);
             }
         }
-        col += scale;
+    }
+    for c in cols {
+        drawn[c] = true;
     }
 }
 
-/// Draw just one character of an already-laid-out line at word/char index
-/// `char_idx` (0-based into `layout.text.chars()`) - used to redraw a single
-/// word in the highlight color without touching the rest of the line.
-fn draw_char_at(
+/// Draws one tile column `col` of the line, every row of it - one step of
+/// the wipe.
+fn draw_column(
     w: &mut CdgWriter,
     band_row: u8,
     layout: &LineLayout,
-    char_idx: usize,
-    ch: char,
+    col: usize,
     color0: u8,
     color1: u8,
 ) {
-    let scale = layout.scale as usize;
-    let col = layout.start_col as usize + char_idx * scale;
-    if col + scale > SAFE_COLS as usize {
-        return;
-    }
-    let tiles = font::glyph_tile_scaled(ch, layout.scale);
-    for (tr, tile_row) in tiles.iter().enumerate() {
-        for (tc, tile) in tile_row.iter().enumerate() {
-            w.tile_block(band_row + tr as u8, (col + tc) as u8, color0, color1, tile);
-        }
-    }
-}
-
-/// Like [`draw_char_at`], but only tile column `tc` of the character (of
-/// `layout.scale` columns) - one step of the wipe through a 2x character.
-#[allow(clippy::too_many_arguments)]
-fn draw_char_column_at(
-    w: &mut CdgWriter,
-    band_row: u8,
-    layout: &LineLayout,
-    char_idx: usize,
-    ch: char,
-    tc: u8,
-    color0: u8,
-    color1: u8,
-) {
-    let scale = layout.scale as usize;
-    let col = layout.start_col as usize + char_idx * scale;
-    if col + scale > SAFE_COLS as usize {
-        return;
-    }
-    let tiles = font::glyph_tile_scaled(ch, layout.scale);
-    for (tr, tile_row) in tiles.iter().enumerate() {
-        if let Some(tile) = tile_row.get(tc as usize) {
-            w.tile_block(
-                band_row + tr as u8,
-                (col + tc as usize) as u8,
-                color0,
-                color1,
-                tile,
-            );
-        }
-    }
+    let mut drawn = vec![false; layout.cols()];
+    draw_char_cols(
+        w,
+        band_row,
+        layout,
+        col..col + 1,
+        &mut drawn,
+        color0,
+        color1,
+    );
 }
 
 /// Builds the legend's display text (e.g. "Male  Female") plus a
@@ -777,32 +826,42 @@ fn legend_text_and_colors(
     palette: &Palette,
     singers: &[(Singer, Option<String>)],
 ) -> (String, Vec<u8>) {
+    // Each label already as the layout will draw it (single spaces, no
+    // syllable marks - see `layout_line`), joined by one space: the colors
+    // are per character of the drawn text, so the two must match exactly.
+    // (Up to 0.3.6 labels were joined by two spaces, which the layout
+    // collapsed, shifting every later color by one: letters went missing.)
     let mut text = String::new();
     let mut colors = Vec::new();
-    for (i, (singer, custom_name)) in singers.iter().enumerate() {
-        if i > 0 {
-            text.push_str("  ");
-            colors.extend([BG, BG]);
+    for (singer, custom_name) in singers {
+        let label = crate::lyrics::normalize_text(effective_singer_label(*singer, custom_name));
+        if label.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+            colors.push(BG);
         }
         let (unsung, _) = palette.singer_colors(*singer);
-        let label = effective_singer_label(*singer, custom_name);
-        text.push_str(label);
         colors.extend(std::iter::repeat_n(unsung, label.chars().count()));
+        text.push_str(&label);
     }
     (text, colors)
 }
 
-/// Draws a legend line laid out like [`draw_row_scaled`], but with each
+/// Draws a legend line laid out like [`draw_row`], but with each
 /// character's foreground color taken from `colors` individually instead of
 /// a single color for the whole line - so each singer's label can be shown
 /// in that singer's own highlight color.
 fn draw_legend_row(w: &mut CdgWriter, band_row: u8, layout: &LineLayout, colors: &[u8]) {
+    let mut drawn = vec![false; layout.cols()];
     for (char_idx, ch) in layout.text.chars().enumerate() {
         if ch.is_whitespace() {
             continue;
         }
         let color1 = colors.get(char_idx).copied().unwrap_or(BG);
-        draw_char_at(w, band_row, layout, char_idx, ch, BG, color1);
+        let range = layout.char_cols.get(char_idx).cloned().unwrap_or(0..0);
+        draw_char_cols(w, band_row, layout, range, &mut drawn, BG, color1);
     }
 }
 
@@ -840,19 +899,13 @@ fn band_writes(
     let cols = SAFE_COLS as usize;
     let mut grid: Vec<(u8, TilePixels)> = vec![(BG, BLANK_TILE); cols * rows as usize];
     if let Some(layout) = layout {
-        let scale = layout.scale as usize;
-        let mut col = layout.start_col as usize;
-        for ch in layout.text.chars() {
-            if col + scale > cols {
-                break;
-            }
-            let tiles = font::glyph_tile_scaled(ch, layout.scale);
-            for (tr, tile_row) in tiles.iter().enumerate().take(rows as usize) {
-                for (tc, tile) in tile_row.iter().enumerate() {
-                    grid[tr * cols + col + tc] = (color1, *tile);
+        for (tr, tile_row) in layout.tiles.iter().enumerate().take(rows as usize) {
+            for (c, tile) in tile_row.iter().enumerate() {
+                let col = layout.start_col as usize + c;
+                if col < cols {
+                    grid[tr * cols + col] = (color1, *tile);
                 }
             }
-            col += scale;
         }
     }
     grid.into_iter()
@@ -1010,7 +1063,13 @@ pub fn resolve_outro(
 /// first at 2x if it fits), then the title (2x if it fits) and "by artist",
 /// stacked and roughly centered in the safe area. Written as a diff against
 /// the screen (see [`band_writes`]), so it only costs the tiles that change.
-fn draw_cdg_outro(w: &mut CdgWriter, outro: &Outro, title: Option<&str>, artist: Option<&str>) {
+fn draw_cdg_outro(
+    w: &mut CdgWriter,
+    outro: &Outro,
+    title: Option<&str>,
+    artist: Option<&str>,
+    font: CdgFont,
+) {
     // (text, preferred scale, color index)
     let mut items: Vec<(String, u8, u8)> = Vec::new();
     for (k, line) in outro.lines.iter().enumerate() {
@@ -1030,27 +1089,28 @@ fn draw_cdg_outro(w: &mut CdgWriter, outro: &Outro, title: Option<&str>, artist:
     }
     let layouts: Vec<(LineLayout, u8)> = items
         .iter()
-        .map(|(text, scale, color)| (layout_line_scaled(text, *scale), *color))
+        .map(|(text, scale, color)| (layout_line(text, *scale, font), *color))
         .collect();
     // One blank row between items; center the whole stack vertically.
     let height: u8 = layouts
         .iter()
-        .map(|(l, _)| l.scale + 1)
+        .map(|(l, _)| l.rows() + 1)
         .sum::<u8>()
         .saturating_sub(1);
     let safe_rows = crate::cdg::SAFE_ROWS;
     let mut row = safe_rows.saturating_sub(height) / 2;
     let mut covered = [false; crate::cdg::SAFE_ROWS as usize];
     for (layout, color) in &layouts {
-        if row + layout.scale > safe_rows {
+        let rows = layout.rows();
+        if row + rows > safe_rows {
             break;
         }
-        let writes = band_writes(w, row, layout.scale, Some(layout), *color);
+        let writes = band_writes(w, row, rows, Some(layout), *color);
         apply_writes(w, &writes);
-        for r in row..row + layout.scale {
+        for r in row..row + rows {
             covered[r as usize] = true;
         }
-        row += layout.scale + 1;
+        row += rows + 1;
     }
     for r in 0..safe_rows {
         if !covered[r as usize] {
@@ -1183,10 +1243,15 @@ fn page_slot(page: &PageGeometry, page_first: &[usize], i: usize) -> u8 {
 
 /// What a page layout's slot for line `i` shows before it's sung: its
 /// layout and unsung color.
-fn page_line(timed_lines: &[TimedLine], i: usize, palette: &Palette) -> (LineLayout, u8) {
+fn page_line(
+    timed_lines: &[TimedLine],
+    i: usize,
+    palette: &Palette,
+    font: CdgFont,
+) -> (LineLayout, u8) {
     let line = &timed_lines[i];
     (
-        layout_line_scaled(&line.text, PREFERRED_SCALE),
+        layout_line(&line.text, PREFERRED_SCALE, font),
         palette.singer_colors(line.singer).0,
     )
 }
@@ -1215,6 +1280,7 @@ fn page_line_start(
     page_first: &[usize],
     i: usize,
     palette: &Palette,
+    font: CdgFont,
 ) -> u8 {
     let n = page.slots.len();
     let pps = crate::cdg::PACKETS_PER_SEC;
@@ -1230,7 +1296,7 @@ fn page_line_start(
             slot_rows[row as usize] = true;
             slot_rows[row as usize + 1] = true;
             let line = (i + k < timed_lines.len() && page_first[i + k] == i)
-                .then(|| page_line(timed_lines, i + k, palette));
+                .then(|| page_line(timed_lines, i + k, palette, font));
             let writes = band_writes(
                 w,
                 row,
@@ -1259,7 +1325,7 @@ fn page_line_start(
     } else {
         let mut writes: Vec<TileWrite> = lane.background.drain(..).collect();
         // Normally nothing: the line was drawn by its refill.
-        let (layout, unsung) = page_line(timed_lines, i, palette);
+        let (layout, unsung) = page_line(timed_lines, i, palette, font);
         let queued: std::collections::HashSet<(u8, u8)> =
             writes.iter().map(|t| (t.0, t.1)).collect();
         writes.extend(
@@ -1273,7 +1339,7 @@ fn page_line_start(
         let prev = i - 1;
         let refill = prev + n;
         let next = (refill < timed_lines.len() && page_first[refill] == page_first[prev])
-            .then(|| page_line(timed_lines, refill, palette));
+            .then(|| page_line(timed_lines, refill, palette, font));
         let refill_writes = band_writes(
             w,
             page_slot(page, page_first, prev),
@@ -1311,13 +1377,15 @@ pub fn render_cdg(
         &TimingSettings::default(),
         None,
         CdgLayout::Classic,
+        CdgFont::Classic,
     )
 }
 
 /// Render a complete karaoke CDG stream, padded to `total_duration` seconds.
 /// `backing_track` is the resolved backing track (see
 /// [`crate::lyrics::resolve_backing_track`]), drawn on its own row
-/// concurrently with `timed_lines` (the main track), laid out per `layout`.
+/// concurrently with `timed_lines` (the main track), laid out per `layout`
+/// with text in `font`.
 #[allow(clippy::too_many_arguments)]
 pub fn render_cdg_with_settings(
     timed_lines: &[TimedLine],
@@ -1329,13 +1397,17 @@ pub fn render_cdg_with_settings(
     timing_settings: &TimingSettings,
     outro: Option<&Outro>,
     layout: CdgLayout,
+    font: CdgFont,
 ) -> Vec<u8> {
-    let wrapped: Vec<TimedLine> = timed_lines.iter().flat_map(wrap_for_cdg).collect();
+    let wrapped: Vec<TimedLine> = timed_lines
+        .iter()
+        .flat_map(|l| wrap_for_cdg(l, font))
+        .collect();
     let timed_lines = wrapped.as_slice();
     let mut w = CdgWriter::new();
     let page = layout.page();
     let backing_row = page.map_or(BACKING_ROW, |p| p.backing_row);
-    let mut lane = BackingLane::new(backing_track, palette, backing_row);
+    let mut lane = BackingLane::new(backing_track, palette, backing_row, font);
     // Page layouts: the first line of each line's page (a page runs from
     // one countdown break to the next - the same breaks the loop below
     // blanks the screen for).
@@ -1357,19 +1429,19 @@ pub fn render_cdg_with_settings(
     w.border_preset(BG);
 
     if let Some(t) = title {
-        draw_row_scaled(
+        draw_row(
             &mut w,
             TITLE_ROW,
-            &layout_line_scaled(t, PREFERRED_SCALE),
+            &layout_line(t, PREFERRED_SCALE, font),
             BG,
             TITLE,
         );
     }
     if let Some(a) = artist {
-        draw_row_scaled(
+        draw_row(
             &mut w,
             ARTIST_ROW,
-            &layout_line_scaled(&format!("by {a}"), 1),
+            &layout_line(&format!("by {a}"), 1, font),
             BG,
             ARTIST,
         );
@@ -1377,7 +1449,7 @@ pub fn render_cdg_with_settings(
     let legend_singers = singer_legend(timed_lines, backing_track);
     if !legend_singers.is_empty() {
         let (text, colors) = legend_text_and_colors(palette, &legend_singers);
-        draw_legend_row(&mut w, LEGEND_ROW, &layout_line_scaled(&text, 1), &colors);
+        draw_legend_row(&mut w, LEGEND_ROW, &layout_line(&text, 1, font), &colors);
     }
     // Only actually spend stream time on the title-card rows (and the wipe
     // that clears them) when there's something to show there - with no
@@ -1431,7 +1503,7 @@ pub fn render_cdg_with_settings(
 
     for (i, line) in timed_lines.iter().enumerate() {
         let (unsung_idx, highlight_idx) = palette.singer_colors(line.singer);
-        let layout = layout_line_scaled(&line.text, PREFERRED_SCALE);
+        let layout = layout_line(&line.text, PREFERRED_SCALE, font);
 
         // Everything that must be on screen when this line starts: the line
         // itself (written over whatever the band showed - see
@@ -1463,6 +1535,7 @@ pub fn render_cdg_with_settings(
                 &page_first,
                 i,
                 palette,
+                font,
             ),
         };
 
@@ -1471,26 +1544,20 @@ pub fn render_cdg_with_settings(
         // than delaying that first highlight.
         let next_layout = timed_lines
             .get(i + 1)
-            .map(|next| layout_line_scaled(&next.text, 1));
+            .map(|next| layout_line(&next.text, 1, font));
         let mut preview_drawn = false;
 
         // Per timing unit (syllables of `beau|ti|ful` separately).
         let spans = crate::lyrics::word_char_spans(&line.text);
         let words = word_timings(line);
-        let chars: Vec<char> = layout.text.chars().collect();
+        let mut taken = Vec::new();
         let mut events: Vec<HighlightEvent> = Vec::new();
         for (tw, &(offset, len)) in words.iter().zip(spans.iter()) {
-            for (at, char_idx, tc) in
-                unit_wipe_columns(tw.highlight_at, tw.held_until, offset, len, layout.scale)
-            {
-                if char_idx >= chars.len() {
-                    break; // clipped off the end of a too-long line
-                }
+            let cols = layout.unit_cols(offset, len, &mut taken);
+            for (at, col) in unit_wipe(tw.highlight_at, tw.held_until, &cols) {
                 events.push(HighlightEvent {
                     at,
-                    char_idx,
-                    ch: chars.get(char_idx).copied().unwrap_or(' '),
-                    tc,
+                    col,
                     highlight_idx,
                 });
             }
@@ -1506,16 +1573,7 @@ pub fn render_cdg_with_settings(
                 preview_drawn = true;
             }
             lane.advance(&mut w, ev.at);
-            draw_char_column_at(
-                &mut w,
-                band_row,
-                &layout,
-                ev.char_idx,
-                ev.ch,
-                ev.tc,
-                BG,
-                ev.highlight_idx,
-            );
+            draw_column(&mut w, band_row, &layout, ev.col, BG, ev.highlight_idx);
         }
 
         if page.is_none() && !preview_drawn {
@@ -1578,7 +1636,7 @@ pub fn render_cdg_with_settings(
     if let Some(outro) = outro {
         lane.advance(&mut w, outro.start);
         lane.background.clear(); // the outro redraws every row anyway
-        draw_cdg_outro(&mut w, outro, title, artist);
+        draw_cdg_outro(&mut w, outro, title, artist, font);
     }
 
     // Whatever's left of the backing lane after the main track's last
@@ -1885,6 +1943,28 @@ mod tests {
     }
 
     #[test]
+    fn every_legend_letter_gets_its_singers_color() {
+        let singers = vec![
+            (Singer::Default, None),
+            (Singer::Male, None),
+            (Singer::Female, Some("Ann  Marie|Lee".to_string())),
+            (Singer::Backing, None),
+        ];
+        let palette = Palette::default();
+        let (text, colors) = legend_text_and_colors(&palette, &singers);
+        for font in CdgFont::ALL {
+            let layout = layout_line(&text, 1, font);
+            assert_eq!(layout.text, text, "the layout draws exactly this text");
+        }
+        assert_eq!(text.chars().count(), colors.len());
+        // No letter is drawn in the background color (invisible).
+        for (ch, &c) in text.chars().zip(&colors) {
+            assert!(ch == ' ' || c != BG, "{text:?}: {ch:?} is invisible");
+        }
+        assert!(text.contains("Ann MarieLee"), "{text}");
+    }
+
+    #[test]
     fn single_voice_song_gets_no_legend() {
         let mut lines = vec![LyricLine::new("hello"), LyricLine::new("world")];
         lines[0].start = Some(0.0);
@@ -1990,29 +2070,47 @@ mod tests {
     }
 
     #[test]
-    fn unit_wipe_columns_spread_across_the_unit() {
+    fn unit_wipe_spreads_across_the_unit() {
         // "ab" at 2x over 8.0..9.0: 4 tile columns, a quarter second apart,
         // the first exactly at the unit's start.
-        let cols = unit_wipe_columns(8.0, 9.0, 3, 2, 2);
+        let layout = layout_line("xyz ab", 2, CdgFont::Classic);
+        let cols = layout.unit_cols(4, 2, &mut Vec::new());
+        assert_eq!(cols, vec![8, 9, 10, 11]);
         assert_eq!(
-            cols,
-            vec![(8.0, 3, 0), (8.25, 3, 1), (8.5, 4, 0), (8.75, 4, 1)]
+            unit_wipe(8.0, 9.0, &cols),
+            vec![(8.0, 8), (8.25, 9), (8.5, 10), (8.75, 11)]
         );
         // 1x: one step per character.
-        assert_eq!(
-            unit_wipe_columns(1.0, 2.0, 0, 2, 1),
-            vec![(1.0, 0, 0), (1.5, 1, 0)]
-        );
+        assert_eq!(unit_wipe(1.0, 2.0, &[0, 1]), vec![(1.0, 0), (1.5, 1)]);
         // Zero-length unit lights all at once, never before its start.
-        assert!(unit_wipe_columns(5.0, 4.0, 0, 3, 2)
+        assert!(unit_wipe(5.0, 4.0, &[0, 1, 2])
             .iter()
-            .all(|&(at, _, _)| at == 5.0));
+            .all(|&(at, _)| at == 5.0));
+    }
+
+    #[test]
+    fn a_smooth_font_wipes_each_tile_column_once() {
+        // Syllables can share a tile column; it goes to the first.
+        let layout = layout_line("beautiful day", 2, CdgFont::DejaVuSansBold);
+        let mut taken = Vec::new();
+        let units = [(0, 4), (4, 2), (6, 3), (10, 3)];
+        let cols: Vec<Vec<usize>> = units
+            .iter()
+            .map(|&(o, n)| layout.unit_cols(o, n, &mut taken))
+            .collect();
+        let all: Vec<usize> = cols.iter().flatten().copied().collect();
+        let mut sorted = all.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(all, sorted, "left to right, each once: {cols:?}");
+        assert!(cols.iter().all(|c| !c.is_empty()));
+        assert_eq!(layout.rows(), 2);
     }
 
     #[test]
     fn short_line_uses_preferred_scale() {
-        let layout = layout_line_scaled("Hello world", 2);
-        assert_eq!(layout.scale, 2);
+        let layout = layout_line("Hello world", 2, CdgFont::Classic);
+        assert_eq!(layout.rows(), 2);
         assert_eq!(layout.text, "Hello world");
     }
 
@@ -2021,16 +2119,16 @@ mod tests {
         // 25 chars * scale 2 = 50 > 48 safe columns, so this must fall back.
         let text = "This line is exactly too long";
         assert!(text.chars().count() * 2 > SAFE_COLS as usize);
-        let layout = layout_line_scaled(text, 2);
-        assert_eq!(layout.scale, 1);
+        let layout = layout_line(text, 2, CdgFont::Classic);
+        assert_eq!(layout.rows(), 1);
         assert_eq!(layout.text, text);
     }
 
     #[test]
     fn extremely_long_line_still_clips_safely_even_at_scale_1() {
         let text = "a".repeat(200);
-        let layout = layout_line_scaled(&text, 2);
-        assert_eq!(layout.scale, 1);
+        let layout = layout_line(&text, 2, CdgFont::Classic);
+        assert_eq!(layout.rows(), 1);
         assert_eq!(layout.text.chars().count(), SAFE_COLS as usize);
     }
 
@@ -2185,6 +2283,7 @@ mod tests {
             &settings,
             None,
             CdgLayout::Classic,
+            CdgFont::Classic,
         )
     }
 
@@ -2283,6 +2382,7 @@ mod tests {
             &settings,
             None,
             layout,
+            CdgFont::Classic,
         )
     }
 
@@ -2477,7 +2577,7 @@ mod tests {
     fn a_line_that_fits_is_not_wrapped() {
         let text = format!("{} {}", "a".repeat(23), "b".repeat(24)); // 48
         let line = TimedLine::new(text, 1.0, 5.0, Singer::Default);
-        let out = wrap_for_cdg(&line);
+        let out = wrap_for_cdg(&line, CdgFont::Classic);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, line.text);
         assert_eq!(out[0].word_overrides, line.word_overrides, "left untouched");
@@ -2491,7 +2591,7 @@ mod tests {
         l.word_overrides = vec![None, None, Some(2.0)];
         l.word_end_overrides = vec![None, None, Some(2.6)];
         let line = TimedLine::from_line(&l, 1.0, 9.0);
-        let pieces = wrap_for_cdg(&line);
+        let pieces = wrap_for_cdg(&line, CdgFont::Classic);
         assert_eq!(pieces.len(), 2);
         for p in &pieces {
             assert!(crate::lyrics::normalize_text(&p.text).chars().count() <= SAFE_COLS as usize);
@@ -2515,7 +2615,7 @@ mod tests {
     #[test]
     fn a_very_long_line_wraps_more_than_once_and_one_huge_word_cannot() {
         let line = TimedLine::new("word ".repeat(25), 0.0, 10.0, Singer::Default); // 124
-        let pieces = wrap_for_cdg(&line);
+        let pieces = wrap_for_cdg(&line, CdgFont::Classic);
         assert_eq!(pieces.len(), 4);
         assert!(pieces
             .iter()
@@ -2523,7 +2623,7 @@ mod tests {
         assert_eq!(unit_times(&pieces), unit_times(std::slice::from_ref(&line)));
 
         let huge = TimedLine::new("x".repeat(60), 0.0, 5.0, Singer::Default);
-        let out = wrap_for_cdg(&huge);
+        let out = wrap_for_cdg(&huge, CdgFont::Classic);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, huge.text);
     }

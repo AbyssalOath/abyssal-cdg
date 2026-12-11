@@ -147,7 +147,7 @@ function search(q) {
 
 // ---- the saved song list (IndexedDB) ----------------------------------------
 
-const library = { ver: null, songs: [], byNum: new Map() };
+const library = { ver: null, songs: [], byNum: new Map(), groups: { byKey: new Map(), letters: new Map() } };
 function db() {
   return new Promise((resolve, reject) => {
     const r = indexedDB.open("abyssal-songs", 1);
@@ -189,6 +189,7 @@ function setLibrary(ver, tsv) {
   library.ver = ver;
   library.songs = songs;
   library.byNum = byNum;
+  library.groups = groupArtists(songs);
   renderResults();
 }
 async function gunzip(bytes) {
@@ -346,6 +347,8 @@ async function onApp(m) {
       renderLine();
       renderStatus();
       renderAsk();
+      syncPhoto();
+      renderPhoto();
       break;
     case "you":
       state.you = m;
@@ -353,6 +356,8 @@ async function onApp(m) {
       renderMine();
       renderLine();
       renderResults();
+      syncPhoto();
+      renderPhoto();
       break;
     case "ack":
       onAck(m);
@@ -418,6 +423,9 @@ const WHY_TEXT = {
   "name-taken": "Someone else has your name now. Ask the KJ.",
   "asks-off": "The KJ isn't taking requests for other songs right now.",
   "empty-ask": "Type an artist or a title.",
+  "photos-off": "The KJ isn't taking photos right now.",
+  "photo-blocked": "The KJ took your photo off.",
+  "bad-photo": "That photo didn't work. Try another one.",
 };
 function onAck(m) {
   const i = saved.outbox.findIndex((x) => x.r === m.r);
@@ -433,6 +441,10 @@ function onAck(m) {
   if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
   else if (req.t === "queue") toast("Added to your songs.");
   else if (req.t === "ask") toast("Sent to the KJ. Thanks!");
+  else if (req.t === "photo" && !req.quiet) toast(req.jpeg ? "Photo added." : "Photo removed.");
+  // A photo the app can't use (or the KJ removed) isn't offered again.
+  if (req.t === "photo" && !m.ok && req.jpeg && (m.why === "bad-photo" || m.why === "photo-blocked")) setSavedPhoto("");
+  renderPhoto();
   renderMine();
   renderResults();
 }
@@ -511,15 +523,22 @@ function renderResults() {
   lastQuery = q;
   list.replaceChildren();
   const status = $("lib-status");
+  const browsing = !q.trim();
+  $("browse").hidden = !browsing || !library.songs.length;
+  list.hidden = browsing;
   if (!library.songs.length) {
     status.textContent = library.ver
       ? "No songs yet: the host is still setting up."
       : state.connected ? "Getting the song list…" : "The song list arrives once you're connected.";
     return;
   }
+  if (browsing) {
+    status.textContent = count(library.songs.length, "song") + " by " +
+      count(library.groups.byKey.size, "artist") + ". Search, or pick a letter.";
+    return renderBrowse();
+  }
   const hits = search(q);
-  if (!q.trim()) status.textContent = library.songs.length.toLocaleString() + " songs. Type to search.";
-  else if (!hits.length) status.textContent = "No songs match.";
+  if (!hits.length) status.textContent = "No songs match.";
   else status.textContent = hits.length >= 150 ? "Showing the first 150. Type more to narrow it down." : "";
   const mine = mineNumbers();
   for (const s of hits) {
@@ -530,6 +549,110 @@ function renderResults() {
     list.append(li);
   }
 }
+
+function count(n, what) {
+  return n.toLocaleString() + " " + what + (n === 1 ? "" : "s");
+}
+
+// ---- browsing by artist ------------------------------------------------------
+
+// Artists grouped the way search folds names (so "TOTO" and "Toto" are one)
+// and sorted like the songbook ("The Who" under W), by first letter. One
+// letter's artists are shown at a time, which keeps the page quick on an
+// old phone with a 50,000-song list.
+const LETTERS = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ", "#"];
+function letterOf(sa) {
+  const c = sa.charAt(0);
+  return c >= "a" && c <= "z" ? c.toUpperCase() : "#";
+}
+function groupArtists(songs) {
+  const byKey = new Map();
+  for (const s of songs) {
+    let a = byKey.get(s.sa);
+    if (!a) {
+      a = { key: s.sa, name: s.a.trim() || "Unknown artist", songs: [] };
+      byKey.set(s.sa, a);
+    }
+    a.songs.push(s);
+  }
+  const artists = [...byKey.values()].sort((x, y) => x.key.localeCompare(y.key) || x.name.localeCompare(y.name));
+  const letters = new Map();
+  for (const a of artists) {
+    a.songs.sort((x, y) => x.st.localeCompare(y.st) || x.n - y.n);
+    const l = letterOf(a.key);
+    if (!letters.has(l)) letters.set(l, []);
+    letters.get(l).push(a);
+  }
+  return { byKey, letters };
+}
+
+// Where the guest is: a letter, and maybe one artist. Opening an artist
+// adds a history entry, so the phone's Back button returns to the list.
+const browse = { letter: null, artist: null, scroll: 0 };
+function renderBrowse() {
+  const groups = library.groups;
+  const artist = browse.artist !== null ? groups.byKey.get(browse.artist) : null;
+  if (!artist) browse.artist = null; // gone after the list changed
+  $("letters").hidden = !!artist;
+  $("artist-head").hidden = !artist;
+  const list = $("browse-list");
+  list.replaceChildren();
+  if (artist) {
+    $("artist-name").textContent = artist.name;
+    $("artist-count").textContent = count(artist.songs.length, "song");
+    const mine = mineNumbers();
+    for (const s of artist.songs) {
+      const li = songRow(s.n, s.t, s.d);
+      li.classList.add("song");
+      if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
+      li.addEventListener("click", () => openSheet(s));
+      list.append(li);
+    }
+    return;
+  }
+  if (!groups.letters.has(browse.letter)) browse.letter = LETTERS.find((l) => groups.letters.has(l)) || null;
+  const bar = $("letters");
+  bar.replaceChildren();
+  for (const l of LETTERS) {
+    const b = el("button", l === browse.letter ? "active" : "", l);
+    b.type = "button";
+    b.disabled = !groups.letters.has(l);
+    b.setAttribute("aria-pressed", String(l === browse.letter));
+    b.setAttribute("aria-label", l === "#" ? "Artists starting with a number or symbol" : "Artists starting with " + l);
+    b.addEventListener("click", () => {
+      browse.letter = l;
+      renderBrowse();
+    });
+    bar.append(b);
+  }
+  for (const a of groups.letters.get(browse.letter) || []) {
+    const li = el("li", "artist");
+    const w = el("div", "what");
+    w.append(el("div", "t", a.name));
+    li.append(w, el("span", "count", String(a.songs.length)), el("span", "go", "›"));
+    li.addEventListener("click", () => openArtist(a.key));
+    list.append(li);
+  }
+}
+function openArtist(key) {
+  browse.scroll = window.scrollY;
+  browse.artist = key;
+  history.pushState({ artist: key }, "");
+  renderBrowse();
+  window.scrollTo(0, 0);
+}
+function closeArtist() {
+  browse.artist = null;
+  renderBrowse();
+  window.scrollTo(0, browse.scroll);
+}
+$("artist-back").addEventListener("click", () => {
+  if (history.state && history.state.artist !== undefined) history.back(); // -> popstate
+  else closeArtist();
+});
+window.addEventListener("popstate", () => {
+  if (browse.artist !== null) closeArtist();
+});
 
 let searchTimer = null;
 $("search").addEventListener("input", () => {
@@ -604,6 +727,120 @@ function renderLine() {
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
 }
+
+// ---- your photo ---------------------------------------------------------------
+
+// Kept on this phone for every room (so it's there next time), and sent
+// when joining if the KJ's app doesn't have it. The phone crops and
+// shrinks it first: a small square JPEG, drawn again on a canvas, so the
+// photo's location and other details never leave the phone.
+const PHOTO_KEY = "abyssal:photo";
+const PHOTO_MAX = 7500; // bytes; the app takes up to 8 KB
+function savedPhoto() {
+  try { return localStorage.getItem(PHOTO_KEY) || ""; } catch { return ""; }
+}
+function setSavedPhoto(b64) {
+  try { b64 ? localStorage.setItem(PHOTO_KEY, b64) : localStorage.removeItem(PHOTO_KEY); } catch {}
+}
+// Read as a data: address (the page's security policy allows those for
+// pictures, not blob: ones).
+function loadImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("can't read"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("can't open"));
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+async function shrinkPhoto(file) {
+  const img = await loadImage(file); // browsers turn it the right way up
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const side = Math.min(w, h);
+  if (side < 32) throw new Error("too small");
+  const canvas = document.createElement("canvas");
+  for (const px of [160, 128, 96]) {
+    canvas.width = canvas.height = px;
+    const g = canvas.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, px, px);
+    for (const q of [0.85, 0.75, 0.65, 0.5, 0.4]) {
+      const url = canvas.toDataURL("image/jpeg", q);
+      const b64 = url.slice(url.indexOf(",") + 1);
+      if (url.startsWith("data:image/jpeg") && b64.length * 0.75 <= PHOTO_MAX) return b64;
+    }
+  }
+  throw new Error("too big");
+}
+function sendPhoto(jpeg, quiet) {
+  saved.outbox = saved.outbox.filter((m) => m.t !== "photo");
+  const msg = { t: "photo", jpeg };
+  if (quiet) msg.quiet = true;
+  request(msg);
+  if (!canRequest() && !quiet) toast("Not connected right now: it'll be sent when we're back.");
+}
+async function usePhotoFile(file) {
+  if (!file) return;
+  let b64;
+  try { b64 = await shrinkPhoto(file); } catch {
+    return toast("That photo couldn't be used. Try another one.");
+  }
+  setSavedPhoto(b64);
+  sendPhoto(b64, false);
+  renderPhoto();
+}
+// The KJ's app doesn't have the photo this phone keeps (a new room, or
+// it was sent while offline): send it, once per visit.
+function syncPhoto() {
+  const you = state.you, rot = state.rotation;
+  if (!you || !rot || !rot.photos) return;
+  if (you.photo === "blocked") {
+    if (savedPhoto()) { setSavedPhoto(""); toast("The KJ took your photo off."); }
+    return;
+  }
+  if (you.photo === "set" || state.photoSynced) return;
+  const p = savedPhoto();
+  if (p && !saved.outbox.some((m) => m.t === "photo")) {
+    state.photoSynced = true;
+    sendPhoto(p, true);
+  }
+}
+function renderPhoto() {
+  const you = state.you, rot = state.rotation;
+  const on = !!(rot && rot.photos && state.joined && !state.pending);
+  $("photo-box").hidden = !on;
+  if (!on) return;
+  const blocked = you && you.photo === "blocked";
+  const p = blocked ? "" : savedPhoto();
+  const sending = saved.outbox.some((m) => m.t === "photo" && m.jpeg);
+  const img = $("photo-img");
+  img.hidden = !p;
+  if (p) img.src = "data:image/jpeg;base64," + p;
+  else img.removeAttribute("src");
+  $("photo-add").hidden = blocked;
+  $("photo-add").textContent = p ? "Change" : "Add a photo";
+  $("photo-remove").hidden = blocked || !p;
+  $("photo-status").textContent = blocked
+    ? "The KJ took your photo off."
+    : sending ? "Sending your photo…"
+    : p ? "Your photo shows on the screen when you're up."
+    : "Add a photo for the screen when you're up (optional).";
+}
+$("photo-add").addEventListener("click", () => $("photo-file").click());
+$("photo-file").addEventListener("change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  usePhotoFile(f);
+});
+$("photo-remove").addEventListener("click", () => {
+  setSavedPhoto("");
+  sendPhoto("", false);
+  renderPhoto();
+});
 
 // ---- asking for a song that isn't in the list --------------------------------
 

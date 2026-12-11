@@ -35,6 +35,15 @@
     <div id="tab-songs" class="tab">
       <input id="search" type="search" placeholder="Search artist, title or song number" enterkeyhint="search" autocomplete="off" spellcheck="false">
       <p id="lib-status" class="hint"></p>
+      <div id="browse" hidden>
+        <div id="letters" class="letters"></div>
+        <div id="artist-head" class="artist-head" hidden>
+          <button id="artist-back" type="button" class="plain">‹ All artists</button>
+          <h2 id="artist-name"></h2>
+          <p id="artist-count" class="hint"></p>
+        </div>
+        <ul id="browse-list" class="list"></ul>
+      </div>
       <ul id="results" class="list"></ul>
       <div id="ask-box" class="ask" hidden>
         <p class="hint">Can't find your song?</p>
@@ -43,6 +52,17 @@
       </div>
     </div>
     <div id="tab-mine" class="tab" hidden>
+      <div id="photo-box" class="photo-box" hidden>
+        <img id="photo-img" alt="Your photo" width="64" height="64" hidden>
+        <div class="photo-text">
+          <p id="photo-status" class="hint"></p>
+          <div class="photo-buttons">
+            <button id="photo-add" type="button">Add a photo</button>
+            <button id="photo-remove" type="button" class="plain" hidden>Remove</button>
+          </div>
+          <input id="photo-file" type="file" accept="image/*" hidden>
+        </div>
+      </div>
       <h2 id="mine-title">My songs</h2>
       <ul id="mine" class="list"></ul>
       <p id="mine-empty" class="hint">No songs yet. Find one under Songs.</p>

@@ -21,14 +21,16 @@
 
 use super::e2e::{self, Codec, Dir, RoomCrypto};
 use super::local::{self, LocalServer};
+use super::photos::{self, Photo, Regulars};
 use super::protocol::{
-    clean_name, to_one, FromPhone, InLine, MySong, NowSinging, ToPhone, ToRelay, Why, VERSION,
+    clean_name, to_one, FromPhone, InLine, MySong, NowSinging, PhotoState, ToPhone, ToRelay, Why,
+    VERSION,
 };
 use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
 use super::rotation::{Show, ShowError, SingerId};
 use super::worker::LibraryIndex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -113,6 +115,13 @@ pub struct Guest {
     pub singer: Option<SingerId>,
     #[serde(flatten)]
     pub state: GuestState,
+    /// The host removed their photo: they can't send another.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub photo_blocked: bool,
+    /// They joined with a regular's name (see `photos.rs`): letting them
+    /// in gives them that regular's photo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regular: Option<u64>,
 }
 
 /// The rules' saved state: guests and the next guest number.
@@ -172,6 +181,9 @@ pub struct Rules {
     pub accepting: bool,
     /// Guests can ask for songs that aren't in the library.
     pub asks: bool,
+    /// Guests can add a photo, shown in the rotation and on the singer
+    /// screen.
+    pub photos: bool,
 }
 
 /// A song a guest asked for (not in the library), for the host's list.
@@ -188,6 +200,10 @@ pub struct NewAsk {
 /// once, then one a minute.
 const ASK_BURST: f64 = 3.0;
 const ASK_EVERY: Duration = Duration::from_secs(60);
+/// Photos a guest can send: a few at once (trying a few), then one every
+/// half minute.
+const PHOTO_BURST: f64 = 3.0;
+const PHOTO_EVERY: Duration = Duration::from_secs(30);
 
 /// Who a message is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -268,6 +284,13 @@ pub struct RoomLogic {
     /// Song requests that came in, for the host's list (see
     /// [`RoomLogic::take_asks`]).
     asked: Vec<NewAsk>,
+    /// Guests' photos (saved by [`Phones`] in `host-photos/`).
+    pub photos: HashMap<GuestId, Photo>,
+    photo_buckets: HashMap<GuestId, Bucket>,
+    /// Guests whose photo file needs writing or deleting.
+    dirty_photos: BTreeSet<GuestId>,
+    /// Guests kept from earlier rooms.
+    pub regulars: Regulars,
 }
 
 fn ack(r: &str, res: Result<(), Why>) -> ToPhone {
@@ -292,6 +315,10 @@ impl RoomLogic {
             ask_link: None,
             ask_buckets: HashMap::new(),
             asked: Vec::new(),
+            photos: HashMap::new(),
+            photo_buckets: HashMap::new(),
+            dirty_photos: BTreeSet::new(),
+            regulars: Regulars::default(),
         }
     }
 
@@ -340,6 +367,16 @@ impl RoomLogic {
         self.guests.list.retain(|g| {
             here.contains(&g.id) && matches!(g.state, GuestState::In | GuestState::Pending { .. })
         });
+        let gone: Vec<GuestId> = self
+            .photos
+            .keys()
+            .filter(|id| self.guests.get(**id).is_none())
+            .copied()
+            .collect();
+        for id in gone {
+            self.photos.remove(&id);
+            self.dirty_photos.insert(id);
+        }
         for g in &mut self.guests.list {
             g.singer = None;
             if let GuestState::Pending { claims } = &mut g.state {
@@ -453,7 +490,8 @@ impl RoomLogic {
                 | FromPhone::Remove { r, .. }
                 | FromPhone::Move { r, .. }
                 | FromPhone::Away { r, .. }
-                | FromPhone::Ask { r, .. } => reply(ack(r, Err(Why::Slow))),
+                | FromPhone::Ask { r, .. }
+                | FromPhone::Photo { r, .. } => reply(ack(r, Err(Why::Slow))),
                 _ => Vec::new(),
             };
         }
@@ -554,7 +592,53 @@ impl RoomLogic {
                 note,
                 anonymous,
             } => self.ask(conn, &r, artist, title, note, anonymous, rules, now),
+            FromPhone::Photo { r, jpeg } => {
+                if r.is_empty() || r.len() > 64 {
+                    return Vec::new();
+                }
+                let res = self.photo(conn, &jpeg, rules, now);
+                reply(ack(&r, res))
+            }
         }
+    }
+
+    /// A guest's photo (or, empty, taking theirs off). Never adds them to
+    /// the rotation; sending the same photo again is harmless, so retries
+    /// need no bookkeeping.
+    fn photo(&mut self, conn: &str, jpeg: &str, rules: Rules, now: Instant) -> Result<(), Why> {
+        let gid = self
+            .conns
+            .get(conn)
+            .and_then(|c| c.guest)
+            .ok_or(Why::NotJoined)?;
+        let g = self.guests.get(gid).ok_or(Why::NotJoined)?;
+        match g.state {
+            GuestState::In => {}
+            GuestState::Pending { .. } => return Err(Why::Pending),
+            GuestState::Kicked => return Err(Why::Kicked),
+            GuestState::Declined => return Err(Why::Declined),
+        }
+        if !rules.photos {
+            return Err(Why::PhotosOff);
+        }
+        if g.photo_blocked {
+            return Err(Why::PhotoBlocked);
+        }
+        let bucket = self
+            .photo_buckets
+            .entry(gid)
+            .or_insert_with(|| Bucket::full(PHOTO_BURST, now));
+        if !bucket.take(PHOTO_BURST, 1.0 / PHOTO_EVERY.as_secs_f64(), now) {
+            return Err(Why::Slow);
+        }
+        if jpeg.is_empty() {
+            self.photos.remove(&gid);
+        } else {
+            let p = photos::clean(jpeg).map_err(|_| Why::BadPhoto)?;
+            self.photos.insert(gid, p);
+        }
+        self.dirty_photos.insert(gid);
+        Ok(())
     }
 
     /// A request for a song that isn't in the library: from an admitted
@@ -763,9 +847,13 @@ impl RoomLogic {
         // hand, or a guest they kicked): only the host can link a phone to
         // them, or anyone could take over someone's songs.
         let existing = show.singer_named(&name);
+        // A regular's name: only the host can give someone a regular's
+        // photo, so with one to give they wait to be let in.
+        let regular = self.regulars.named(&name).map(|r| r.id);
+        let regular_photo = regular.is_some_and(|id| self.regulars.photo(id).is_some());
         let state = if let Some(sid) = existing {
             GuestState::Pending { claims: Some(sid) }
-        } else if rules.approve_new {
+        } else if rules.approve_new || regular_photo {
             GuestState::Pending { claims: None }
         } else {
             GuestState::In
@@ -788,6 +876,8 @@ impl RoomLogic {
             name: name.clone(),
             singer,
             state,
+            photo_blocked: false,
+            regular,
         });
         self.conns.get_mut(conn).expect("checked").guest = Some(gid);
         let mut out = vec![Out::Send(
@@ -854,6 +944,13 @@ impl RoomLogic {
                 })
                 .unwrap_or_default(),
             limit: show.options.max_queued,
+            photo: if g.photo_blocked {
+                PhotoState::Blocked
+            } else if self.photos.contains_key(&g.id) {
+                PhotoState::Set
+            } else {
+                PhotoState::None
+            },
         }
     }
 
@@ -887,6 +984,7 @@ impl RoomLogic {
             paused: !rules.accepting,
             ask: rules.asks && self.ask_link.is_none(),
             ask_link: self.ask_link.clone().filter(|_| rules.asks),
+            photos: rules.photos,
         }
     }
 
@@ -945,6 +1043,13 @@ impl RoomLogic {
         let g = self.guests.get_mut(gid).expect("found");
         g.singer = Some(sid);
         g.state = GuestState::In;
+        let (regular, blocked) = (g.regular, g.photo_blocked);
+        if let Some(p) = regular.and_then(|r| self.regulars.photo(r)) {
+            if !blocked && !self.photos.contains_key(&gid) {
+                self.photos.insert(gid, p.clone());
+                self.dirty_photos.insert(gid);
+            }
+        }
         Ok(self.rewelcome(gid, show))
     }
 
@@ -986,6 +1091,9 @@ impl RoomLogic {
             return Vec::new();
         };
         g.state = state;
+        if self.photos.remove(&gid).is_some() {
+            self.dirty_photos.insert(gid);
+        }
         let mut out = Vec::new();
         for c in self.conns_of(gid) {
             out.push(Out::Send(To::Conn(c.clone()), ToPhone::Bye { why }));
@@ -1050,6 +1158,51 @@ impl RoomLogic {
         g.state = GuestState::In;
         g.name = name;
         Ok(self.rewelcome(gid, show))
+    }
+
+    /// Takes a guest's photo off (the screen is public) and stops them
+    /// sending another. Their phone is told with the next refresh.
+    pub fn remove_photo(&mut self, gid: GuestId) {
+        if let Some(g) = self.guests.get_mut(gid) {
+            g.photo_blocked = true;
+        }
+        if self.photos.remove(&gid).is_some() {
+            self.dirty_photos.insert(gid);
+        }
+    }
+
+    /// Lets a guest whose photo was removed send one again.
+    pub fn allow_photo(&mut self, gid: GuestId) {
+        if let Some(g) = self.guests.get_mut(gid) {
+            g.photo_blocked = false;
+        }
+    }
+
+    /// The photo of the guest whose phone is this singer, if any.
+    pub fn photo_of_singer(&self, singer: SingerId) -> Option<&Photo> {
+        let g = self.guests.for_singer(singer)?;
+        self.photos.get(&g.id)
+    }
+
+    /// Keeps the guests here now as regulars (with their photos), for
+    /// "Close the room" with "Keep guests as regulars".
+    pub fn keep_regulars(&mut self, today: &str) {
+        for g in &self.guests.list {
+            if g.state == GuestState::In {
+                self.regulars
+                    .keep(&g.name, self.photos.get(&g.id), g.photo_blocked, today);
+            }
+        }
+    }
+
+    /// Forgets every guest and their photos (the files go with
+    /// [`Phones`]'s next save).
+    fn forget_guests(&mut self) {
+        self.guests = Guests::default();
+        self.dirty_photos.extend(self.photos.keys().copied());
+        self.photos.clear();
+        self.photo_buckets.clear();
+        self.reset_connections();
     }
 
     /// The room is closing: every phone is told and disconnected.
@@ -1160,7 +1313,18 @@ impl Phones {
             saved: file.clone(),
             room: file.room.clone(),
             relay_room: file.relay_room.clone(),
-            logic: RoomLogic::new(file.guests, room_name),
+            logic: {
+                let mut logic = RoomLogic::new(file.guests, room_name);
+                if let Some(dir) = data_dir {
+                    for g in &logic.guests.list {
+                        if let Some(p) = photos::load(dir, photos::Key::Guest(g.id)) {
+                            logic.photos.insert(g.id, p);
+                        }
+                    }
+                }
+                logic.regulars = Regulars::load(data_dir);
+                logic
+            },
             link: None,
             crypto: None,
             lan_ip: None,
@@ -1300,8 +1464,28 @@ impl Phones {
     }
 
     fn forget_guests(&mut self) {
-        self.logic.guests = Guests::default();
-        self.logic.reset_connections();
+        self.logic.forget_guests();
+        self.logic.dirty_photos.clear();
+        if let Some(dir) = &self.data_dir {
+            photos::remove_guest_files(dir);
+        }
+    }
+
+    /// Writes photo files and the regulars that changed.
+    fn save_photos(&mut self) {
+        let Some(dir) = self.data_dir.clone() else {
+            self.logic.dirty_photos.clear();
+            return;
+        };
+        for gid in std::mem::take(&mut self.logic.dirty_photos) {
+            let p = self.logic.photos.get(&gid);
+            if let Err(e) = photos::store(&dir, photos::Key::Guest(gid), p) {
+                self.note = Some(format!("Couldn't save a guest's photo ({e})."));
+            }
+        }
+        if let Some(problem) = self.logic.regulars.save(Some(&dir)) {
+            self.note = Some(problem);
+        }
     }
 
     /// Tells every phone the room closed, and drops the link.
@@ -1326,6 +1510,13 @@ impl Phones {
         self.relay_room = None;
         self.forget_guests();
         self.save();
+        self.save_photos();
+    }
+
+    /// [`Phones::close`], keeping the guests here as regulars first.
+    pub fn close_keeping_regulars(&mut self) {
+        self.logic.keep_regulars(&photos::today());
+        self.close();
     }
 
     /// Keeps the link to the relay running while a room is open.
@@ -1393,6 +1584,7 @@ impl Phones {
 
     /// Call every frame: handles what phones sent and sends what changed.
     pub fn tick(&mut self, show: &mut Show, index: &LibraryIndex, rules: Rules) {
+        self.save_photos();
         self.ensure_link();
         let Some(link) = &self.link else { return };
         let now = Instant::now();
@@ -1520,6 +1712,7 @@ mod tests {
         approve_new: false,
         accepting: true,
         asks: true,
+        photos: true,
     };
 
     struct T {
@@ -1630,6 +1823,193 @@ mod tests {
                 if c == "c1" && songs.len() == 1 && songs[0].title == "Africa")));
         // Nothing changed: nothing sent.
         assert!(t.logic.refresh(&t.show, t.rules).is_empty());
+    }
+
+    fn photo_msg(r: &str, w: u32) -> String {
+        format!(
+            r#"{{"t":"photo","r":"{r}","jpeg":"{}"}}"#,
+            crate::host::photos::tests::phone_photo(w, w)
+        )
+    }
+
+    fn photo_state(out: &[Out]) -> Option<PhotoState> {
+        out.iter().rev().find_map(|o| match o {
+            Out::Send(_, ToPhone::You { photo, .. }) => Some(*photo),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn guests_add_photos_and_the_host_can_take_them_off() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        let ann = t.singer("Ann");
+        let gid = t.logic.guests.list[0].id;
+        assert!(t.logic.refresh(&t.show, t.rules).iter().any(|o| matches!(
+            o,
+            Out::Send(To::All, ToPhone::Rotation { photos: true, .. })
+        )));
+        assert_eq!(
+            acks(&t.send("a", &photo_msg("p1", 120))),
+            vec![(true, None)]
+        );
+        assert!(t.logic.photo_of_singer(ann).is_some());
+        assert_eq!(
+            photo_state(&t.logic.refresh(&t.show, t.rules)),
+            Some(PhotoState::Set)
+        );
+        // Not a photo.
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"photo","r":"p2","jpeg":"aGVsbG8="}"#)),
+            vec![(false, Some(Why::BadPhoto))]
+        );
+        assert!(t.logic.photo_of_singer(ann).is_some(), "the old one stays");
+        // The host takes it off: the phone is told, and can't send another.
+        t.logic.remove_photo(gid);
+        assert!(t.logic.photo_of_singer(ann).is_none());
+        assert_eq!(
+            photo_state(&t.logic.refresh(&t.show, t.rules)),
+            Some(PhotoState::Blocked)
+        );
+        t.now += PHOTO_EVERY;
+        assert_eq!(
+            acks(&t.send("a", &photo_msg("p3", 120))),
+            vec![(false, Some(Why::PhotoBlocked))]
+        );
+        t.logic.allow_photo(gid);
+        assert_eq!(
+            acks(&t.send("a", &photo_msg("p4", 120))),
+            vec![(true, None)]
+        );
+        // The guest takes it off themselves.
+        t.now += PHOTO_EVERY;
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"photo","r":"p5","jpeg":""}"#)),
+            vec![(true, None)]
+        );
+        assert!(t.logic.photo_of_singer(ann).is_none());
+        // Too many too fast.
+        let mut slow = false;
+        for i in 0..5 {
+            slow |= acks(&t.send("a", &photo_msg(&format!("s{i}"), 64)))[0].1 == Some(Why::Slow);
+        }
+        assert!(slow);
+        // Photos off: none taken, and phones aren't offered it.
+        t.rules.photos = false;
+        t.now += PHOTO_EVERY * 4;
+        assert_eq!(
+            acks(&t.send("a", &photo_msg("p6", 120))),
+            vec![(false, Some(Why::PhotosOff))]
+        );
+        assert!(t.logic.refresh(&t.show, t.rules).iter().any(|o| matches!(
+            o,
+            Out::Send(To::All, ToPhone::Rotation { photos: false, .. })
+        )));
+        // A photo never puts anyone in the rotation, and a guest still
+        // waiting can't send one yet.
+        t.rules = Rules {
+            approve_new: true,
+            ..OPEN
+        };
+        t.join("b", "Bo");
+        assert_eq!(
+            acks(&t.send("b", &photo_msg("b1", 120))),
+            vec![(false, Some(Why::Pending))]
+        );
+        assert!(t.show.singer_named("Bo").is_none());
+    }
+
+    #[test]
+    fn a_removed_or_forgotten_guests_photo_goes_with_them() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bo");
+        t.send("a", &photo_msg("p1", 100));
+        t.send("b", &photo_msg("p1", 100));
+        assert_eq!(t.logic.photos.len(), 2);
+        let ann = t.logic.guests.list[0].id;
+        t.logic.kick(ann);
+        assert_eq!(t.logic.photos.len(), 1);
+        // A new night forgets guests who've gone, and their photos.
+        t.logic.left("b");
+        t.logic.new_night();
+        assert!(t.logic.photos.is_empty());
+        assert!(
+            t.logic.dirty_photos.len() >= 2,
+            "their files are deleted too"
+        );
+    }
+
+    #[test]
+    fn regulars_get_their_photo_back_once_the_host_lets_them_in() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bo");
+        t.join("k", "Kim");
+        t.send("a", &photo_msg("p1", 100));
+        t.send("k", &photo_msg("p1", 100));
+        t.logic.remove_photo(t.logic.guests.list[2].id);
+        t.logic.keep_regulars("2026-12-11");
+        t.logic.forget_guests();
+        assert!(t.logic.photos.is_empty());
+        assert_eq!(t.logic.regulars.list().len(), 3);
+        assert!(t
+            .logic
+            .regulars
+            .photo(t.logic.regulars.named("Kim").unwrap().id)
+            .is_none());
+
+        // Next time, with approval off: Bo (no photo) walks in; someone
+        // calling themselves Ann waits, so the host sees it's her first.
+        let mut next = T::new();
+        next.logic.regulars = std::mem::take(&mut t.logic.regulars);
+        next.join("b2", "Bo");
+        assert!(next.show.singer_named("Bo").is_some());
+        next.join("a2", "ann");
+        let g = next.logic.guests.list.last().unwrap().clone();
+        assert!(matches!(g.state, GuestState::Pending { .. }));
+        assert!(g.regular.is_some());
+        assert!(!next.logic.photos.contains_key(&g.id));
+        next.logic.approve(g.id, &mut next.show).unwrap();
+        assert!(next.logic.photo_of_singer(next.singer("ann")).is_some());
+    }
+
+    #[test]
+    fn closing_the_room_keeps_regulars_on_disk_and_deletes_guests_photos() {
+        let d = crate::host::library::tests::TempDir::new("phones-photos");
+        let mut p = Phones::load(Some(&d.0), "Night");
+        let mut show = Show::default();
+        p.logic.joined("a", Instant::now());
+        p.logic.handle(
+            "a",
+            serde_json::from_str(r#"{"t":"hello","v":1,"name":"Ann"}"#).unwrap(),
+            &mut show,
+            &index(),
+            OPEN,
+            Instant::now(),
+        );
+        p.logic.handle(
+            "a",
+            serde_json::from_str(&photo_msg("p1", 100)).unwrap(),
+            &mut show,
+            &index(),
+            OPEN,
+            Instant::now(),
+        );
+        p.save();
+        p.save_photos();
+        let photos = d.0.join(crate::host::photos::PHOTOS_DIR);
+        assert!(photos.join("guest-1.jpg").exists());
+        // A restart keeps the guest's photo.
+        drop(p);
+        let mut p = Phones::load(Some(&d.0), "Night");
+        assert_eq!(p.logic.photos.len(), 1);
+        p.close_keeping_regulars();
+        assert!(!photos.join("guest-1.jpg").exists());
+        let p = Phones::load(Some(&d.0), "Night");
+        assert!(p.logic.photos.is_empty());
+        let ann = p.logic.regulars.named("Ann").unwrap();
+        assert!(p.logic.regulars.photo(ann.id).is_some());
     }
 
     #[test]
@@ -2293,6 +2673,7 @@ mod tests {
             approve_new: false,
             accepting: true,
             asks: true,
+            photos: true,
         };
         let t = Instant::now();
         let mut asks = Vec::new();
@@ -2320,6 +2701,7 @@ mod tests {
             serde_json::to_string_pretty(&serde_json::json!({
                 "singers": summary,
                 "guests": p.logic.guests.list.iter().map(|g| &g.name).collect::<Vec<_>>(),
+                "photos": p.logic.guests.list.iter().filter(|g| p.logic.photos.contains_key(&g.id)).map(|g| &g.name).collect::<Vec<_>>(),
                 "asks": asks,
             }))
             .unwrap(),

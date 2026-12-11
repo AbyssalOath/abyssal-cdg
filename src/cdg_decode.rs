@@ -493,6 +493,7 @@ mod tests {
                 &TimingSettings::default(),
                 outro,
                 crate::export::CdgLayout::Classic,
+                crate::export::CdgFont::Classic,
             ))
         };
         let outro = Outro {

@@ -76,6 +76,9 @@ pub struct PhonePrefs {
     pub ask_link_caption: String,
     /// How the QR codes look on the singer screen.
     pub qr: QrLook,
+    /// Guests can add a photo from their phone (shown in the rotation and
+    /// on the singer screen when they're up).
+    pub photos: bool,
 }
 
 /// Size, brightness and place of the QR codes on the singer screen.
@@ -151,6 +154,7 @@ impl Default for PhonePrefs {
             ask_link_on_screen: true,
             ask_link_caption: DEFAULT_ASK_CAPTION.to_string(),
             qr: QrLook::default(),
+            photos: true,
         }
     }
 }
@@ -329,7 +333,7 @@ impl HostSettings {
 
 /// "Turn off and remove Host data": deletes host mode's own files (song
 /// numbers, name fixes, library folder list, the night, phone keys, the
-/// song requests list) and returns the settings to
+/// song requests list, guests' photos and the regulars) and returns the settings to
 /// keep - off, with the prompt marked as shown so it doesn't pop up again.
 /// Never touches the user's song files.
 pub fn remove_data(dir: Option<&Path>) -> HostSettings {
@@ -342,6 +346,7 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::phones::PHONES_FILENAME)));
         let _ = std::fs::remove_file(dir.join(super::asks::ASKS_FILENAME));
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::asks::ASKS_FILENAME)));
+        super::photos::remove_all(dir);
     }
     let kept = HostSettings {
         enabled: false,

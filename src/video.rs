@@ -35,7 +35,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 static DEJAVU_REGULAR: &[u8] = include_bytes!("../assets/fonts/dejavu/DejaVuSans.ttf");
-static DEJAVU_BOLD: &[u8] = include_bytes!("../assets/fonts/dejavu/DejaVuSans-Bold.ttf");
+pub(crate) static DEJAVU_BOLD: &[u8] = include_bytes!("../assets/fonts/dejavu/DejaVuSans-Bold.ttf");
 
 /// Shown under the title card (see `render_frame`) unless the user turns it
 /// off - see [`crate::project::ProjectFile::show_credit`]. Never forced: the

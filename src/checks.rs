@@ -4,7 +4,6 @@
 //! data, so every check is unit-testable without the UI.
 
 use crate::cdg::SAFE_COLS;
-use crate::font;
 use crate::lyrics::{self, LyricLine, TimedLine, TimingSettings};
 
 /// A line sung for less than this gets its whole word wipe crammed into a
@@ -45,6 +44,9 @@ pub struct Targets {
     pub cdg: bool,
     /// Any export that uses lyric timing (`.cdg`, video, LRC, UltraStar).
     pub timed: bool,
+    /// The `.cdg` text's font: what fits on a row and which characters can
+    /// be drawn depend on it.
+    pub cdg_font: crate::export::CdgFont,
 }
 
 /// Runs every check relevant to `targets`, warnings first.
@@ -58,8 +60,12 @@ pub fn run(
 ) -> Vec<Issue> {
     let mut issues = Vec::new();
     if targets.cdg {
-        cdg_line_length(lines, &mut issues);
-        cdg_unsupported_chars(lines, title, artist, &mut issues);
+        if targets.cdg_font.is_classic() {
+            cdg_line_length(lines, false, &mut issues);
+        } else {
+            cdg_line_length_smooth(lines, targets.cdg_font, &mut issues);
+        }
+        cdg_unsupported_chars(lines, title, artist, targets.cdg_font, &mut issues);
     }
     if targets.timed {
         let (main, main_idx) = lyrics::resolve_timing_indexed(lines, duration, settings);
@@ -102,9 +108,13 @@ fn line_list(indices: &[usize]) -> String {
 /// row(s) automatically (`export::wrap_for_cdg`), so that's only a note -
 /// splitting it by hand just picks where it breaks. A backing line (one
 /// row of its own, nowhere to wrap to) or a single word that long (no
-/// place to break it) really does get cut off.
-fn cdg_line_length(lines: &[LyricLine], issues: &mut Vec<Issue>) {
+/// place to break it) really does get cut off. `backing_only` checks only
+/// the backing lines (for a smooth font, see [`cdg_line_length_smooth`]).
+fn cdg_line_length(lines: &[LyricLine], backing_only: bool, issues: &mut Vec<Issue>) {
     for (i, line) in lines.iter().enumerate() {
+        if backing_only && !line.is_backing {
+            continue;
+        }
         let text = lyrics::normalize_text(&line.text);
         let len = text.chars().count();
         if len <= SAFE_COLS as usize {
@@ -151,12 +161,69 @@ fn cdg_line_length(lines: &[LyricLine], issues: &mut Vec<Issue>) {
     }
 }
 
-fn cdg_unsupported_chars(lines: &[LyricLine], title: &str, artist: &str, issues: &mut Vec<Issue>) {
+/// [`cdg_line_length`] for a smooth `.cdg` font, where what fits a row is
+/// a width, not a character count: a main line that doesn't fit at the
+/// smallest size (`cdg_text::MIN_BAND_PX`) wraps; a backing line keeps the
+/// pixel font's one-row limit.
+fn cdg_line_length_smooth(
+    lines: &[LyricLine],
+    font: crate::export::CdgFont,
+    issues: &mut Vec<Issue>,
+) {
+    cdg_line_length(lines, true, issues);
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_backing {
+            continue;
+        }
+        let text = lyrics::normalize_text(&line.text);
+        if crate::cdg_text::fits(font, &text, 2) {
+            continue;
+        }
+        let wraps = line
+            .text
+            .split_whitespace()
+            .all(|w| crate::cdg_text::fits(font, &lyrics::normalize_text(w), 2))
+            && lyrics::best_split_word(&line.text).is_some();
+        let (severity, message) = if wraps {
+            (
+                Severity::Note,
+                format!(
+                    "Line {} is too long for one .cdg row even in smaller text, so the .cdg \
+                     wraps it onto two rows near the middle. Split it yourself to choose \
+                     where it breaks.",
+                    i + 1
+                ),
+            )
+        } else {
+            (
+                Severity::Warning,
+                format!(
+                    "Line {} has a word too long for a .cdg row, so its end gets cut off.",
+                    i + 1
+                ),
+            )
+        };
+        issues.push(Issue {
+            severity,
+            message,
+            line: Some(i),
+            fix: lyrics::best_split_word(&line.text).map(|_| Fix::SplitLine(i)),
+        });
+    }
+}
+
+fn cdg_unsupported_chars(
+    lines: &[LyricLine],
+    title: &str,
+    artist: &str,
+    font: crate::export::CdgFont,
+    issues: &mut Vec<Issue>,
+) {
     const MAX_LISTED_CHARS: usize = 12;
     let mut chars: Vec<char> = Vec::new();
     let mut first_line = None;
     let mut collect = |text: &str, line: Option<usize>| {
-        for ch in font::cdg_unsupported_chars(text) {
+        for ch in crate::cdg_text::unsupported_chars(font, text) {
             if !chars.contains(&ch) {
                 chars.push(ch);
             }
@@ -187,8 +254,13 @@ fn cdg_unsupported_chars(lines: &[LyricLine], title: &str, artist: &str, issues:
     issues.push(Issue {
         severity: Severity::Warning,
         message: format!(
-            "The .cdg's built-in font can't draw: {listed}{where_}. They'll show as blank \
-             spaces in the .cdg (the video export uses a real font and isn't affected)."
+            "The .cdg's {} can't draw: {listed}{where_}. They'll show as blank \
+             spaces in the .cdg (the video export uses a real font and isn't affected).",
+            if font.is_classic() {
+                "built-in font".to_string()
+            } else {
+                format!("font ({})", font.label())
+            }
         ),
         line: first_line,
         fix: None,
@@ -321,6 +393,7 @@ mod tests {
         Targets {
             cdg: true,
             timed: true,
+            ..Default::default()
         }
     }
 
@@ -358,9 +431,46 @@ mod tests {
             Targets {
                 cdg: false,
                 timed: true,
+                ..Default::default()
             },
         );
         assert!(issues.iter().all(|i| i.fix.is_none()));
+    }
+
+    #[test]
+    fn a_smooth_font_measures_lines_by_width_and_draws_more_letters() {
+        let smooth = Targets {
+            cdg: true,
+            timed: false,
+            cdg_font: crate::export::CdgFont::DejaVuSansBold,
+        };
+        let run_smooth =
+            |lines: &[LyricLine]| run(lines, "", "", &TimingSettings::default(), None, smooth);
+        // 42 characters: too many for the pixel font's 2x, but the smooth
+        // font fits it on one row by shrinking a little - nothing to say.
+        let fits = timed("We kept the radio on till the morning came", 1.0, 5.0);
+        assert!(run_smooth(std::slice::from_ref(&fits)).is_empty());
+        // Far too long: it wraps.
+        let long = timed(&"word ".repeat(30), 1.0, 5.0);
+        let issues = run_smooth(&[long]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].severity, Severity::Note);
+        assert_eq!(issues[0].fix, Some(Fix::SplitLine(0)));
+        // A backing line keeps the one-row limit, with the right number.
+        let mut backing = timed(&"word ".repeat(12), 6.0, 9.0);
+        backing.is_backing = true;
+        let issues = run_smooth(&[fits.clone(), backing]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].line, Some(1));
+        assert!(
+            issues[0].message.starts_with("Line 2 "),
+            "{}",
+            issues[0].message
+        );
+        // Cyrillic is fine; CJK isn't in the bundled font.
+        assert!(run_smooth(&[timed("Привет мой друг", 1.0, 3.0)]).is_empty());
+        let issues = run_smooth(&[timed("愛してる", 1.0, 3.0)]);
+        assert!(issues[0].message.contains("DejaVu Sans Bold"), "{issues:?}");
     }
 
     #[test]

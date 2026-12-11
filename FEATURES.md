@@ -356,6 +356,20 @@ carrying over whatever the previous project had selected.
   half a letter at 2x size, one letter at normal size - the same timing
   as the video's smooth wipe, just in coarser steps.
 
+  **Text** (Export… → under CD+Graphics, saved with the project):
+  - **Classic pixel font** - the default: the blocky letters of most
+    karaoke discs, one letter per CD+G tile.
+  - **Smooth: DejaVu Sans Bold** - a real font, drawn into the `.cdg`'s
+    pixels. The line being sung is bigger and clearer, and a long line
+    shrinks a little to fit (wrapping only when it would get too small)
+    instead of dropping to small text. Letters beyond Latin (Cyrillic,
+    Greek) draw too. The `.cdg` format has no spare colors for smoothed
+    edges, so each pixel is text or background; in the small rows (the
+    next-line preview, backing vocals, artist, singer legend) the pixel
+    font reads better, so they keep it unless they have letters it can't
+    draw. Words never share a 6-pixel column, so the wipe never lights the
+    next word early. Only fonts that stay readable this small are offered.
+
   **Screen layout** (Export… → under CD+Graphics, saved with the project):
   - **2 lines (current + next)** - the default: the line being sung, with
     a dim preview of the next one underneath.
@@ -989,13 +1003,14 @@ it and moves playback to just before it.
   [HOST_MODE.md](HOST_MODE.md#known-limitations).
 - In the `.cdg`, text wider than 48 characters gets clipped - the
   export dialog's checklist flags these lines and can split them for you.
-- The `.cdg` font is a fixed bitmap font covering ASCII and Latin-1
+- The `.cdg`'s classic pixel font covers ASCII and Latin-1
   (é, ñ, ü, ç, ß, ¿, ...). Curly quotes, long dashes and ellipses (as
   pasted from most lyrics sites) draw as their plain equivalents, and
   other accented Latin letters (ő, š, ł, ...) as their base letter -
   your lyric text itself is never changed. Anything else (non-Latin
   scripts, emoji) still renders blank in the `.cdg`; the export dialog
-  lists any such characters before you export. The video export uses a
+  lists any such characters before you export. The smooth font draws
+  Latin, Greek and Cyrillic, but not Chinese, Japanese, Korean or emoji. The video export uses a
   real font and isn't affected - and if your chosen lyric font is missing
   a curly quote or accented letter, the same plain stand-in is drawn
   instead of leaving a gap.

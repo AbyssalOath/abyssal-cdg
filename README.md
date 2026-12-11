@@ -113,14 +113,16 @@ once you know your way around.
 - Background music between singers, from music folders or by pausing and
   resuming Spotify, Apple Music or a browser.
 - A printable PDF songbook, or a searchable web page for the tables.
-- Song requests from guests' phones: they scan a QR code, search your
-  songs and get in line, end-to-end encrypted, through a free relay on
+- Song requests from guests' phones: they scan a QR code, search or
+  browse your songs by artist and get in line, end-to-end encrypted, through a free relay on
   your own Cloudflare account that the app sets up for you. With no
   internet, the app serves phones on its own Wi-Fi instead: unencrypted
   there, but only phones with the room's link get in, other websites
   can't reach it, and it prefers your home network's address. Guests can
   also ask for songs you don't have yet, kept in a list for you (or sent
-  to your own request page).
+  to your own request page), and add a photo for the screen when they're
+  up. Keep your regulars between nights, photos included (on your
+  computer only).
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
 **[HOST_MODE.md](HOST_MODE.md)**), and the newest

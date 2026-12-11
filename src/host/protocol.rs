@@ -58,6 +58,14 @@ pub enum FromPhone {
         #[serde(default)]
         anonymous: bool,
     },
+    /// My photo: a small square JPEG, base64 (standard alphabet). Empty
+    /// takes my photo off. Added in 0.3.7; the phone only sends it when
+    /// [`ToPhone::Rotation`] says `photos`.
+    Photo {
+        r: ReqId,
+        #[serde(default)]
+        jpeg: String,
+    },
     /// Send me the song list, unless mine (`have`) is current. `gzip`: the
     /// phone can unpack gzip.
     Library {
@@ -102,6 +110,28 @@ pub enum Why {
     AsksOff,
     /// A song request with neither an artist nor a title.
     EmptyAsk,
+    /// The host isn't taking guests' photos.
+    PhotosOff,
+    /// The host removed this guest's photo: they can't send another.
+    PhotoBlocked,
+    /// Not a photo this app can use (or too big).
+    BadPhoto,
+}
+
+/// A guest's photo, as their phone is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PhotoState {
+    #[default]
+    None,
+    /// The host has it.
+    Set,
+    /// The host removed it: the phone forgets it and doesn't offer another.
+    Blocked,
+}
+
+fn is_none_photo(p: &PhotoState) -> bool {
+    *p == PhotoState::None
 }
 
 /// One of a guest's own songs.
@@ -160,6 +190,9 @@ pub enum ToPhone {
         /// `http(s)` address). Added in 0.3.6.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask_link: Option<String>,
+        /// Guests can add a photo ([`FromPhone::Photo`]). Added in 0.3.7.
+        #[serde(default, skip_serializing_if = "is_false")]
+        photos: bool,
     },
     /// This guest's own state.
     You {
@@ -169,6 +202,9 @@ pub enum ToPhone {
         songs: Vec<MySong>,
         /// Most songs they can have queued, if the host set a limit.
         limit: Option<u32>,
+        /// Their photo. Added in 0.3.7.
+        #[serde(default, skip_serializing_if = "is_none_photo")]
+        photo: PhotoState,
     },
     /// The answer to a request.
     Ack {

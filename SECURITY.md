@@ -110,7 +110,7 @@ what a "vulnerability" can mean here.
   never built from file or track names), only when the user picks "My music app".
 - **Host mode phone requests**, when the host opens a phone room (`host/phones.rs`,
   `host/relay.rs`, `host/local.rs`, `host/e2e.rs`, `host/protocol.rs`,
-  `host/cloudflare.rs`, and the relay and phone page in `relay/`). Guests' phones
+  `host/cloudflare.rs`, `host/photos.rs`, and the relay and phone page in `relay/`). Guests' phones
   reach the desktop through a relay (a Cloudflare Worker) over the internet, or, in
   local-only mode, through a small server in the app itself on the local network.
   The design and what's in scope:
@@ -136,13 +136,22 @@ what a "vulnerability" can mean here.
     1,000). The host's own request page is the only link the desktop sends phones:
     it must be an `http`/`https` address with no spaces or HTML characters, is
     checked again on the phone, and opens in a new tab with `noopener`.
+  - *Guests' photos.* A photo from a phone is untrusted input: the desktop takes
+    only a JPEG of at most 8 KB and at most 1024 pixels a side, decodes it with
+    memory limits (`host/photos.rs`) and keeps only its own freshly encoded
+    160-pixel copy, so nothing else the file held (metadata, extra data) is kept
+    or shown. Only admitted guests can send one, at most a few at a time, and
+    the host can remove any photo and stop that guest sending another. Photos
+    are stored in the Host data folder and deleted with the guest, unless the
+    host keeps them as regulars. A photo that makes the decoder crash or hang,
+    or that gets shown or saved without that re-encoding, is in scope.
   - *The song requests export.* Guests type the songs in the **📝 Requests** list,
     and the host can export it as `.csv`. Fields starting with `=`, `+`, `-`, `@`,
     a tab or a carriage return get a leading `'`, so a spreadsheet shows them as text
     rather than running a formula. A guest's text that runs as a formula when the
     export is opened is in scope.
   - *Abuse limits.* Per-guest rate limits on the desktop (messages, song requests,
-    requests for songs not in the library, song-list downloads), size, guest-count and per-IP limits on the relay, and
+    requests for songs not in the library, photos, song-list downloads), size, guest-count and per-IP limits on the relay, and
     deduplication of retried requests. A way for one phone to make the desktop
     unusable during a show is in scope.
   - *Accepted by design, not vulnerabilities:* **anyone holding the QR code or link

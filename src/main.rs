@@ -10,6 +10,7 @@ mod audio;
 mod cdg;
 mod cdg_decode;
 mod cdg_import;
+mod cdg_text;
 mod checks;
 mod codex;
 mod ctc;
@@ -1234,6 +1235,9 @@ struct KaraokeApp {
     /// The `.cdg` screen layout - classic 2-line or a 3/4-line page
     /// (saved with the project).
     cdg_layout: export::CdgLayout,
+    /// The `.cdg` text's font - the classic pixel font or a smooth one
+    /// (saved with the project).
+    cdg_font: export::CdgFont,
     /// Whether the video export/preview shows a small credit line under
     /// the title card (see `video.rs`'s `CREDIT_TEXT`) - on by default,
     /// but never forced: this is the user's own toggle, not a watermark
@@ -1752,6 +1756,7 @@ struct ExportInputs {
     outro: lyrics::OutroSettings,
     lead_in: lyrics::LeadInSettings,
     cdg_layout: export::CdgLayout,
+    cdg_font: export::CdgFont,
     show_credit_line: bool,
     background: Option<video::Background>,
     background_fit: video::BackgroundFit,
@@ -1792,6 +1797,7 @@ impl ExportInputs {
             outro: p.outro,
             lead_in: p.lead_in,
             cdg_layout: p.cdg_layout,
+            cdg_font: p.cdg_font,
             show_credit_line: p.show_credit_line,
             background: p.background,
             background_fit: p.background_fit,
@@ -1917,6 +1923,7 @@ pub(crate) fn render_for_host(
         &inputs.timing_settings,
         outro.as_ref(),
         inputs.cdg_layout,
+        inputs.cdg_font,
     );
     Ok(host::player::RenderedSong {
         cdg,
@@ -1980,6 +1987,7 @@ fn lyric_file_inputs(lyrics: &Path, audio: &Path) -> Result<ExportInputs, String
         outro: lyrics::OutroSettings::default(),
         lead_in: lyrics::LeadInSettings::default(),
         cdg_layout: export::CdgLayout::default(),
+        cdg_font: export::CdgFont::default(),
         show_credit_line: true,
         background: None,
         background_fit: video::BackgroundFit::default(),
@@ -2100,6 +2108,7 @@ fn run_export(
     let timing_settings = inputs.timing_settings;
     let cdg_palette = inputs.colors.palette();
     let cdg_layout = inputs.cdg_layout;
+    let cdg_font = inputs.cdg_font;
     let video_palette = inputs.colors.video_palette();
     let title = (!inputs.title.trim().is_empty()).then(|| inputs.title.trim().to_string());
     let artist = (!inputs.artist.trim().is_empty()).then(|| inputs.artist.trim().to_string());
@@ -2180,6 +2189,7 @@ fn run_export(
             &timing_settings,
             outro.as_ref(),
             cdg_layout,
+            cdg_font,
         );
         let r = std::fs::write(&cdg_path, &bytes)
             .map(|()| cdg_path.clone())
@@ -2798,6 +2808,7 @@ impl KaraokeApp {
             keep_sections: Vec::new(),
             keep_mark_start: None,
             cdg_layout: export::CdgLayout::default(),
+            cdg_font: export::CdgFont::default(),
             show_credit_line: true,
             background: None,
             background_fit: video::BackgroundFit::default(),
@@ -3048,6 +3059,7 @@ impl KaraokeApp {
             outro: self.outro.clone(),
             lead_in: self.lead_in,
             cdg_layout: self.cdg_layout,
+            cdg_font: self.cdg_font,
             show_credit_line: self.show_credit_line,
             background: self.background.clone(),
             background_fit: self.background_fit,
@@ -3207,6 +3219,7 @@ impl KaraokeApp {
         lyrics::normalize_keep_sections(&mut self.keep_sections);
         self.keep_mark_start = None;
         self.cdg_layout = project.cdg_layout;
+        self.cdg_font = project.cdg_font;
         self.show_credit_line = project.show_credit_line;
         self.background = project.background;
         self.background_fit = project.background_fit;
@@ -5579,6 +5592,23 @@ impl KaraokeApp {
                              it's sung. Saved with the project; the preview's .cdg \
                              (exact) mode shows it.",
                         );
+                        ui.horizontal(|ui| {
+                            ui.label("Text:");
+                            for font in export::CdgFont::ALL {
+                                ui.radio_value(&mut self.cdg_font, font, font.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Classic pixel font: the blocky letters of most karaoke discs, \
+                             one letter per CD+G tile. Smooth: a real font, so the line \
+                             being sung is bigger and clearer and long lines shrink a \
+                             little instead of dropping to small text. Small rows (the \
+                             next-line preview, backing vocals) stay in the pixel font, \
+                             which reads better that small, unless they have letters it \
+                             can't draw (Cyrillic, Greek). Saved with the project; the \
+                             preview's .cdg (exact) mode shows it.",
+                        );
                         ui.checkbox(
                             &mut self.export_cdg_zip,
                             "Also package as an MP3+G .zip (.cdg + .mp3)",
@@ -6595,6 +6625,7 @@ impl KaraokeApp {
             outro: self.outro.clone(),
             lead_in: self.lead_in,
             cdg_layout: self.cdg_layout,
+            cdg_font: self.cdg_font,
             show_credit_line: self.show_credit_line,
             background: self.background.clone(),
             background_fit: self.background_fit,
@@ -6665,6 +6696,7 @@ impl KaraokeApp {
         let targets = checks::Targets {
             cdg: self.export_cdg,
             timed: self.any_timed_export(),
+            cdg_font: self.cdg_font,
         };
         if !targets.cdg && !targets.timed {
             return;
@@ -7325,6 +7357,7 @@ impl KaraokeApp {
         format!("{:?}", self.timing_settings).hash(&mut h);
         format!("{:?}", self.outro).hash(&mut h);
         self.cdg_layout.hash(&mut h);
+        self.cdg_font.hash(&mut h);
         self.title.trim().hash(&mut h);
         self.artist.trim().hash(&mut h);
         self.audio
@@ -7378,6 +7411,7 @@ impl KaraokeApp {
                 title.is_some() || artist.is_some(),
             );
             let cdg_layout = self.cdg_layout;
+            let cdg_font = self.cdg_font;
             let (tx, rx) = std::sync::mpsc::channel();
             let repaint = ctx.clone();
             std::thread::spawn(move || {
@@ -7391,6 +7425,7 @@ impl KaraokeApp {
                     &settings,
                     outro.as_ref(),
                     cdg_layout,
+                    cdg_font,
                 );
                 let _ = tx.send(cdg_decode::CdgPlayback::new(bytes));
                 repaint.request_repaint();

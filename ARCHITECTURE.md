@@ -106,10 +106,15 @@ font.rs      Renders characters into CDG's 6x12 tile format (and 2x/3x/... scale
              5 pixels so a blank column separates letters, and falling back (Latin-1 set, hand-drawn
              glyphs, plain stand-ins for curly quotes/dashes/accents) for
              characters the basic set lacks.
+cdg_text.rs  The `.cdg`'s optional smooth font (`CdgFont`): rasterizes a line with
+             ab_glyph into 1-bit 6x12 tiles (the palette has no spare colors),
+             as big as its band allows, words never sharing a tile column (the
+             wipe's step). Used for 2-row bands; 1-row rows keep font.rs unless
+             it can't draw their letters.
 fonts.rs     System font listing and loading (via `font-kit`) for the optional
              custom lyric font. Applies to the video export (video.rs) and the
-             live preview only - the `.cdg` export always uses font.rs's 6x12
-             bitmap font, which a scalable system font can't be shrunk into.
+             live preview only - the `.cdg` uses font.rs's pixel font or one of
+             cdg_text.rs's few bundled fonts checked to stay readable that small.
 zipfile.rs   A minimal PKZIP writer (on flate2/crc32fast) for the MP3+G `.zip`
              export.
 export.rs    The ".cdg renderer": lays out lines/words/countdown dots on the CDG
@@ -281,6 +286,9 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   asks.rs      Songs guests asked for that aren't in the library
                (`host-requests.json`), and their CSV export.
   asks_ui.rs   The Song requests window and its top-bar button.
+  photos.rs    Guests' photos (checked and re-encoded with size limits,
+               saved in `host-photos/`) and regulars (`host-regulars.json`),
+               kept when the host closes a room.
 ```
 
 ## Data flow

@@ -41,6 +41,7 @@ pub mod night;
 pub mod pdf;
 pub mod phones;
 pub mod phones_ui;
+pub mod photos;
 pub mod player;
 pub mod protocol;
 pub mod qr;

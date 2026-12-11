@@ -351,6 +351,16 @@ even when no phone room is open. Unticking **Guests can ask for a song
 that isn't in the library** turns all of this off, your page's code
 included.
 
+**Guests' photos.** With **Guests can add a photo** ticked (it is to begin
+with), guests can add a photo from their phone's camera or photos, under
+**My songs**. It shows next to their name in your rotation, and big on
+the singer screen with "Up next" when they're called up. The phone
+crops it square and shrinks it before sending, which also leaves out
+where it was taken and any other details the camera saved; the app
+then checks it and saves its own small copy. The phone remembers the
+photo and sends it again next time. The singer screen is public, so
+you can take any photo off (see below).
+
 ### During the night
 
 Press **📱 Phones** at the top of the Host screen and **Open the room**.
@@ -364,10 +374,14 @@ On their phone, a guest:
   for me to let them in**);
 - searches your whole song list by artist, title or song number, even
   with a weak signal: the list is kept on the phone;
+- or browses it like a songbook: a letter, then an artist (sorted the
+  same way, so "The Beatles" are under B), then their songs. The phone's
+  Back button goes back to the artists;
 - adds songs, reorders or removes their own, and can say they're
   taking a break;
 - sees the line-up (names only) and how many singers are before them;
-- can show you a big **Show the KJ** card with their name and next song.
+- can show you a big **Show the KJ** card with their name and next song;
+- can add a photo for the screen (if you allow it).
 
 In the **📱 Phones** window:
 
@@ -380,13 +394,27 @@ In the **📱 Phones** window:
 - **Guests**, with a green dot for phones connected right now. Each
   guest's **…** menu (or right-click) has **Rename…**, **Away**, **This is
   really…** (link the phone to a singer you added by hand; their songs
-  merge) and **Remove from the room** (disconnects the phone for good;
-  their singer and songs stay in the rotation).
+  merge), **Remove their photo** (it comes off the rotation and the
+  singer screen, and they can't add another unless you choose **Let them
+  add a photo again**) and **Remove from the room** (disconnects the
+  phone for good; their singer and songs stay in the rotation, their
+  photo is deleted). Point at a guest's photo to see it bigger.
 - **✔ Let everyone in** appears when two or more guests are waiting.
 - **Taking song requests**: untick it to pause requests (for example at
   last call). Guests can still look through songs.
 - **Close the room…** disconnects every phone and the QR code stops
-  working. Opening the room again makes a new code.
+  working. Opening the room again makes a new code. You choose:
+  - **Keep guests as regulars**: their names and photos are kept. Next
+    time, when someone joins with a regular's name, the window says so
+    ("a regular's name"), and letting them in gives them back their
+    photo. Because anyone can type a name, a regular with a photo always
+    waits for you to let them in, even with **New guests wait for me to
+    let them in** unticked.
+  - **Forget guests and their photos**: tonight's guests and their
+    photos are deleted. Regulars from earlier nights stay.
+
+  **Regulars** in the window lists them, with **Forget** for one and
+  **Forget all regulars**.
 
 The **📱 Phones** button shows a light (green: phones can connect;
 amber: connecting to the relay; red: something needs you, with the
@@ -461,6 +489,12 @@ you let them in again.
 - **Anyone with the code can join**, including someone who photographs
   it or gets sent the link. That's what **New guests wait for me to let
   them in**, **Remove from the room** and **Close the room** are for.
+- **Photos stay on your computer.** A guest's photo is deleted when
+  they're removed, when a new night forgets guests who have gone, and
+  when you close the room, unless you keep them as regulars. Photos are
+  encrypted on the way like everything else (in local-only mode,
+  nothing is, photos included). A guest can only send small photos, a
+  few at a time.
 - Guests are limited in how fast they can ask for things (a guest can
   send three requests for songs you don't have at once, then one a
   minute), and names and requests are cleaned of invisible and control
@@ -541,6 +575,8 @@ editor's preferences:
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
+| `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |
+| `host-regulars.json` | Your regulars: the names you kept when closing a room, and when they were last there. |
 | `host-requests.json` | Songs guests asked for that aren't in your library (**📝 Requests**). |
 
 **Turn off and remove Host data…** deletes all of these, closes the phone
@@ -589,8 +625,8 @@ app answers phones on your Wi-Fi itself.
   check, and rename one of the files if both should be listed.
 - **Projects and lyrics files play as their CD+G export**, not their
   video export: no background picture, and the CD+G's own limits apply
-  (a small bitmap font for Latin letters only, lines over 48 characters
-  clipped). A better font for CD+G lyrics is planned. Every line has to be timed and the audio file has to be
+  (in the project's own `.cdg` font: the classic pixel font, for Latin
+  letters only, or the smooth font chosen in its Export settings). Every line has to be timed and the audio file has to be
   where the project says.
 - **A video or zip can't be opened in the editor** unless there's an
   Abyssal project for it: there's no timing in it to import.

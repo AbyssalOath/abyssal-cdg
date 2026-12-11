@@ -147,3 +147,23 @@ nav button.active { color: var(--accent); font-weight: 700; }
 a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-height: 46px;
   border-radius: 12px; border: 1px solid var(--accent); color: var(--accent); background: var(--panel); }
 #ask-form label.toggle { margin-bottom: 4px; }
+
+.letters { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 6px; margin: 4px 0 8px; }
+.letters button { min-height: 42px; padding: 4px 0; font-weight: 700; }
+.letters button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.letters button:disabled { opacity: .3; }
+.artist-head { margin: 0 0 4px; }
+.artist-head button { padding-left: 0; min-height: 40px; }
+.artist-head h2 { margin: 2px 0 0; overflow-wrap: anywhere; }
+.artist-head p { margin: 2px 0 0; }
+.list li.artist { cursor: pointer; }
+.list li.artist .count { color: var(--weak); font-size: 14px; font-variant-numeric: tabular-nums; }
+.list li.artist .go { color: var(--weak); font-size: 22px; line-height: 1; }
+
+.photo-box { display: flex; gap: 14px; align-items: center; margin: 4px 0 14px; padding: 12px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+.photo-box img { width: 64px; height: 64px; border-radius: 50%; object-fit: cover; flex: none; border: 2px solid var(--accent); }
+.photo-text { flex: 1; min-width: 0; }
+.photo-text p { margin: 0 0 8px; }
+.photo-buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+.photo-buttons button { min-height: 40px; padding: 8px 14px; }

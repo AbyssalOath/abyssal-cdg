@@ -23,6 +23,8 @@ pub enum Screen<'a> {
     /// A song is loading or about to start.
     UpNext {
         singer: &'a str,
+        /// Their photo, if they added one from their phone.
+        photo: Option<&'a TextureHandle>,
         title: &'a str,
         artist: &'a str,
         /// Seconds until it starts by itself.
@@ -36,6 +38,8 @@ pub enum Screen<'a> {
 }
 
 const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
+/// A singer's photo on the "Up next" screen, as a share of the height.
+const PHOTO_SIDE: f32 = 0.28;
 
 /// One QR code guests can scan, with what it's for.
 #[derive(Clone, Copy)]
@@ -120,10 +124,36 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
         }
         Screen::UpNext {
             singer,
+            photo,
             title,
             artist,
             countdown,
         } => {
+            // With a photo, it goes on top and the text moves down.
+            let c = match photo {
+                Some(tex) => {
+                    let side = h * PHOTO_SIDE;
+                    let r = Rect::from_center_size(
+                        c - egui::vec2(0.0, h * 0.27),
+                        egui::vec2(side, side),
+                    );
+                    let round = side * 0.12;
+                    painter.add(
+                        egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(
+                            tex.id(),
+                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        ),
+                    );
+                    painter.rect_stroke(
+                        r,
+                        round,
+                        egui::Stroke::new((h * 0.006).max(1.0), ACCENT),
+                        egui::StrokeKind::Outside,
+                    );
+                    c + egui::vec2(0.0, h * 0.12)
+                }
+                None => c,
+            };
             painter.text(
                 c - egui::vec2(0.0, h * 0.2),
                 Align2::CENTER_CENTER,
@@ -212,14 +242,31 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
         }
     }
     if !codes.cards.is_empty() && !matches!(screen, Screen::Picture { .. }) {
-        draw_cards(painter, rect, codes);
+        // A photo sits at the top in the middle: codes in a top corner
+        // keep clear of it.
+        let photo_top = matches!(screen, Screen::UpNext { photo: Some(_), .. })
+            && matches!(codes.corner, Corner::TopLeft | Corner::TopRight);
+        let clear = if photo_top {
+            h * (PHOTO_SIDE / 2.0 + 0.02)
+        } else {
+            0.0
+        };
+        draw_cards(painter, rect, codes, clear);
     }
 }
 
 /// Where each card goes: a row in the chosen corner, in reading order,
 /// shrunk if the row would reach past the middle of the screen (where the
-/// names are). Returns the codes' rects (inside their cards) and the side.
-pub fn card_layout(rect: Rect, n: usize, size_pct: u8, corner: Corner) -> (Vec<Rect>, f32) {
+/// names are), or into `clear`: that far either side of the middle stays
+/// empty too (a singer's photo above their name). Returns the codes' rects
+/// (inside their cards) and the side.
+pub fn card_layout(
+    rect: Rect,
+    n: usize,
+    size_pct: u8,
+    corner: Corner,
+    clear: f32,
+) -> (Vec<Rect>, f32) {
     let h = rect.height();
     let margin = h * 0.03;
     let mut side = (h * size_pct as f32 / 100.0).max(24.0);
@@ -227,7 +274,7 @@ pub fn card_layout(rect: Rect, n: usize, size_pct: u8, corner: Corner) -> (Vec<R
     let caption_of = |h: f32| (h * 0.032).max(5.0) * 1.5;
     let row_width =
         |side: f32| n as f32 * (side + pad_of(side) * 2.0) + (n.saturating_sub(1)) as f32 * margin;
-    let room = rect.width() * 0.45 - margin;
+    let room = (rect.width() * 0.45).min(rect.width() * 0.5 - clear - margin) - margin;
     if row_width(side) > room {
         // Each card is `side` plus 12% padding; the gaps between them don't
         // shrink.
@@ -256,10 +303,10 @@ pub fn card_layout(rect: Rect, n: usize, size_pct: u8, corner: Corner) -> (Vec<R
     (cards, side)
 }
 
-fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes) {
+fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes, clear: f32) {
     let h = rect.height();
     let font = FontId::proportional((h * 0.032).max(5.0));
-    let (cards, side) = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner);
+    let (cards, side) = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, clear);
     let pad = side * 0.06;
     // Dimming the white card dims the code's light squares with it; the
     // dark ones stay black, so it still reads.
@@ -338,11 +385,39 @@ mod tests {
         );
         let up = Screen::UpNext {
             singer: "Alex",
+            photo: None,
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
         };
         assert_eq!(shapes_for(&up), 5);
+        // With a photo: the same text, all of it still on the screen.
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "t",
+            egui::ColorImage::filled([4, 4], Color32::RED),
+            Default::default(),
+        );
+        let up = Screen::UpNext {
+            singer: "Alex",
+            photo: Some(&tex),
+            title: "Africa",
+            artist: "Toto",
+            countdown: Some(5),
+        };
+        assert_eq!(shapes_for(&up), 5);
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui.painter(), screen, &up, &Codes::none());
+        });
+        out.textures_delta.clear();
+        for s in &out.shapes {
+            let r = s.shape.visual_bounding_rect();
+            assert!(
+                screen.expand(4.0).contains_rect(r),
+                "{r:?} is off the screen"
+            );
+        }
         let pic = Screen::Picture {
             tex: None,
             error: Some("No picture"),
@@ -353,16 +428,87 @@ mod tests {
     #[test]
     fn codes_go_in_their_corner_and_never_reach_the_middle() {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
-        let (one, side) = card_layout(screen, 1, 22, Corner::BottomRight);
+        let (one, side) = card_layout(screen, 1, 22, Corner::BottomRight, 0.0);
         assert!((side - 1080.0 * 0.22).abs() < 0.5);
         assert!(one[0].right() < 1920.0 && one[0].bottom() < 1080.0);
         assert!(one[0].left() > 960.0);
-        let (tl, _) = card_layout(screen, 2, 22, Corner::TopLeft);
+        let (tl, _) = card_layout(screen, 2, 22, Corner::TopLeft, 0.0);
         assert!(tl[0].left() < tl[1].left(), "reading order");
         assert!(tl[0].top() < 100.0 && tl[1].right() < 960.0);
         // Three big codes: shrunk to stay out of the middle.
-        let (three, side) = card_layout(screen, 3, 35, Corner::BottomLeft);
+        let (three, side) = card_layout(screen, 3, 35, Corner::BottomLeft, 0.0);
         assert!(side < 1080.0 * 0.35);
         assert!(three[2].right() <= 1920.0 * 0.45 + 1.0);
+        // Keeping a photo's width clear in the middle.
+        let clear = 1080.0 * 0.16;
+        for corner in [Corner::TopLeft, Corner::TopRight] {
+            let (three, _) = card_layout(screen, 3, 35, corner, clear);
+            for c in three {
+                assert!(
+                    c.right() <= 960.0 - clear || c.left() >= 960.0 + clear,
+                    "{c:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn codes_in_a_top_corner_never_cover_the_singers_photo() {
+        let ctx = egui::Context::default();
+        let photo = ctx.load_texture(
+            "p",
+            egui::ColorImage::filled([4, 4], Color32::RED),
+            Default::default(),
+        );
+        let qr = ctx.load_texture(
+            "q",
+            egui::ColorImage::filled([4, 4], Color32::BLACK),
+            Default::default(),
+        );
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let up = Screen::UpNext {
+            singer: "Bo",
+            photo: Some(&photo),
+            title: "Africa",
+            artist: "Toto",
+            countdown: None,
+        };
+        for corner in [Corner::TopRight, Corner::TopLeft] {
+            let codes = Codes {
+                cards: vec![
+                    Card {
+                        qr: &qr,
+                        caption: "a"
+                    };
+                    3
+                ],
+                room_open: true,
+                size_pct: 35,
+                brightness_pct: 100,
+                corner,
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), screen, &up, &codes);
+            });
+            out.textures_delta.clear();
+            let rect_of = |id: egui::TextureId| {
+                out.shapes.iter().filter_map(move |s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill_texture_id() == id => Some(r.rect),
+                    egui::Shape::Mesh(m) if m.texture_id == id => Some(Rect::from_points(
+                        &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
+                    )),
+                    _ => None,
+                })
+            };
+            let p = rect_of(photo.id()).next().expect("the photo is drawn");
+            let codes: Vec<Rect> = rect_of(qr.id()).collect();
+            assert_eq!(codes.len(), 3);
+            for c in codes {
+                assert!(
+                    !c.intersects(p),
+                    "{corner:?}: code {c:?} covers the photo {p:?}"
+                );
+            }
+        }
     }
 }

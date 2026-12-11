@@ -121,6 +121,10 @@ pub struct ProjectFile {
     /// every project saved before it existed.
     #[serde(default)]
     pub cdg_layout: crate::export::CdgLayout,
+    /// The `.cdg` text's font - the classic pixel font (via
+    /// `#[serde(default)]`) for every project saved before it existed.
+    #[serde(default)]
+    pub cdg_font: crate::export::CdgFont,
     /// Whether the video export/preview shows a small credit line under
     /// the title card - on (via `default_true`, not the usual bare
     /// `#[serde(default)]`, which for a `bool` would silently mean *off*)
@@ -324,6 +328,7 @@ mod tests {
                 secs: 7.5,
             },
             cdg_layout: crate::export::CdgLayout::Page4,
+            cdg_font: crate::export::CdgFont::DejaVuSansBold,
             video_style: VideoStyle {
                 orientation: crate::video::Orientation::Portrait,
                 lyric_size_pct: 130,
@@ -499,6 +504,7 @@ mod tests {
             outro: crate::lyrics::OutroSettings::default(),
             lead_in: crate::lyrics::LeadInSettings::default(),
             cdg_layout: crate::export::CdgLayout::default(),
+            cdg_font: crate::export::CdgFont::default(),
             show_credit_line: true,
             background: None,
             background_fit: BackgroundFit::default(),

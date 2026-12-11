@@ -7,6 +7,55 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-11
+
+Clearer CD+G lyrics in a real font if you want them, and three things
+for guests' phones: browsing the songbook by artist, a photo for the
+screen, and regulars kept between nights.
+
+### Added
+
+- **A smooth font for `.cdg` lyrics.** Export… → CD+Graphics → **Text**
+  now offers **Smooth: DejaVu Sans Bold** next to the **Classic pixel
+  font** (still the default; existing projects export exactly as before).
+  The line being sung is drawn in a real font, as big as its rows allow:
+  bigger and clearer on a TV, and a long line shrinks a little to fit
+  instead of dropping to small text, wrapping only when it would get too
+  small. Accented letters stay full size, and Greek and Cyrillic draw.
+  The next-line preview, backing vocals, artist and singer legend keep
+  the pixel font, which reads better that small, unless they have letters
+  it can't draw. Saved per project; the preview's **.cdg (exact)** mode
+  and Host mode play it too.
+- **Guests can browse the songbook on their phone** (Host mode): with the
+  search box empty, the Songs tab shows letters A-Z; pick one for its
+  artists, then an artist for their songs. Artists are sorted like the
+  songbook ("The Beatles" under B), and the phone's Back button goes
+  back to the artists. Search works as before. If your phones use a relay
+  on your Cloudflare account, press **Update the relay** in the 📱 Phones
+  window after updating Abyssal so they get the new page.
+- **Guests' photos** (Host mode): guests can add a photo from their phone
+  under **My songs**. It shows next to their name in your rotation, and
+  big on the singer screen with "Up next" when they're called up. The
+  phone crops and shrinks it first, which leaves out where it was taken;
+  the app checks it and keeps its own small copy, on your computer only.
+  Take any photo off from the guest's **…** menu in 📱 Phones, or turn
+  photos off with **Guests can add a photo** in Host settings > Phones.
+- **Regulars** (Host mode): **Close the room…** now asks whether to
+  **Keep guests as regulars** or **Forget guests and their photos**.
+  When a regular joins again, 📱 Phones shows it's a regular's name, and
+  letting them in gives them back their photo. **Regulars** in the
+  window lists them, to forget any of them.
+
+### Fixed
+
+- **The close-room and rename dialogs in 📱 Phones could open behind
+  the window**, hiding their buttons.
+
+- **The singer legend on the `.cdg` title card lost letters** in songs
+  with three or more voices ("Default ale male" for "Default Male
+  Female"): the colors were worked out for two spaces between names,
+  which the layout turned into one.
+
 ## [0.3.6] - 2026-12-11
 
 Changes from the first real test of Host mode: the night runs itself
