@@ -428,7 +428,7 @@ const WHY_TEXT = {
   "photos-off": "The KJ isn't taking photos right now.",
   "photo-blocked": "The KJ took your photo off.",
   "bad-photo": "That photo didn't work. Try another one.",
-  "too-many-stars": "That's as many stars as you can have. Take a star off another song first.",
+  "too-many-stars": "That's as many favorites as you can have. Take another song off them first.",
 };
 function onAck(m) {
   const i = saved.outbox.findIndex((x) => x.r === m.r);
@@ -547,7 +547,7 @@ function renderResults() {
   }
   if (browsing) {
     status.textContent = count(library.songs.length, "song") + " by " +
-      count(library.groups.byKey.size, "artist") + ". Search, or pick a letter.";
+      count(library.groups.byKey.size, "artist") + ". Search, scroll the artists, or pick a letter.";
     return renderBrowse();
   }
   const hits = search(q);
@@ -602,7 +602,9 @@ function groupArtists(songs) {
 
 // Where the guest is: a letter, and maybe one artist. Opening an artist
 // adds a history entry, so the phone's Back button returns to the list.
-const browse = { letter: null, artist: null, scroll: 0 };
+// letter null: every artist, A to Z, added to the page as it scrolls.
+const browse = { letter: null, artist: null, scroll: 0, shown: 0 };
+const BROWSE_CHUNK = 200;
 // The starred list, shown like an artist's songs (no artist's key can be
 // this: keys are folded to letters and digits).
 const STARRED = "★";
@@ -617,14 +619,14 @@ function renderBrowse() {
   const starred = starredSongs();
   const open = $("starred-open");
   open.hidden = inList || !canStar() || !starred.length;
-  open.replaceChildren(starIcon(true), "My starred songs (" + starred.length + ")");
+  open.replaceChildren(starIcon(true), "My favorite songs (" + starred.length + ")");
   const list = $("browse-list");
   list.replaceChildren();
   if (starredView) {
-    $("artist-name").replaceChildren(starIcon(true), "My starred songs");
+    $("artist-name").replaceChildren(starIcon(true), "My favorite songs");
     $("artist-count").textContent = starred.length
       ? count(starred.length, "song")
-      : "None yet. Tap a song, then Star this song.";
+      : "None yet. Tap a song, then Add to my favorites.";
     const mine = mineNumbers();
     const stars = new Set(starredList());
     for (const s of starred) {
@@ -650,9 +652,19 @@ function renderBrowse() {
     }
     return;
   }
-  if (!groups.letters.has(browse.letter)) browse.letter = LETTERS.find((l) => groups.letters.has(l)) || null;
+  if (browse.letter !== null && !groups.letters.has(browse.letter)) browse.letter = null;
   const bar = $("letters");
   bar.replaceChildren();
+  const all = el("button", browse.letter === null ? "active all" : "all", "All");
+  all.type = "button";
+  all.setAttribute("aria-pressed", String(browse.letter === null));
+  all.setAttribute("aria-label", "All artists");
+  all.addEventListener("click", () => {
+    browse.letter = null;
+    browse.shown = 0;
+    renderBrowse();
+  });
+  bar.append(all);
   for (const l of LETTERS) {
     const b = el("button", l === browse.letter ? "active" : "", l);
     b.type = "button";
@@ -661,18 +673,57 @@ function renderBrowse() {
     b.setAttribute("aria-label", l === "#" ? "Artists starting with a number or symbol" : "Artists starting with " + l);
     b.addEventListener("click", () => {
       browse.letter = l;
+      browse.shown = 0;
       renderBrowse();
     });
     bar.append(b);
   }
-  for (const a of groups.letters.get(browse.letter) || []) {
-    const li = el("li", "artist");
-    const w = el("div", "what");
-    w.append(el("div", "t", a.name));
-    li.append(w, el("span", "count", String(a.songs.length)), el("span", "go", "›"));
-    li.addEventListener("click", () => openArtist(a.key));
-    list.append(li);
+  if (browse.letter !== null) {
+    for (const a of groups.letters.get(browse.letter) || []) list.append(artistRow(a));
+    return;
   }
+  // Every artist, under their letters. A big songbook has thousands, so
+  // they're added a few hundred at a time as the list scrolls.
+  const rows = [];
+  for (const l of LETTERS) {
+    const artists = groups.letters.get(l);
+    if (!artists) continue;
+    rows.push(l);
+    for (const a of artists) rows.push(a);
+  }
+  let at = 0;
+  const more = el("li", "more");
+  const addRows = (n) => {
+    const end = Math.min(rows.length, at + n);
+    const frag = document.createDocumentFragment();
+    for (; at < end; at++) {
+      const r = rows[at];
+      frag.append(typeof r === "string" ? el("li", "letter-head", r === "#" ? "#  (numbers and symbols)" : r) : artistRow(r));
+    }
+    browse.shown = at;
+    more.before(frag);
+    if (at >= rows.length) {
+      more.remove();
+      if (watcher) watcher.disconnect();
+    }
+  };
+  list.append(more);
+  const watcher = "IntersectionObserver" in window
+    ? new IntersectionObserver((seen) => { if (seen.some((e) => e.isIntersecting)) addRows(BROWSE_CHUNK); }, { rootMargin: "800px" })
+    : null;
+  addRows(Math.max(BROWSE_CHUNK, browse.shown));
+  if (at < rows.length) {
+    if (watcher) watcher.observe(more);
+    else addRows(rows.length);
+  }
+}
+function artistRow(a) {
+  const li = el("li", "artist");
+  const w = el("div", "what");
+  w.append(el("div", "t", a.name));
+  li.append(w, el("span", "count", String(a.songs.length)), el("span", "go", "›"));
+  li.addEventListener("click", () => openArtist(a.key));
+  return li;
 }
 function openArtist(key) {
   browse.scroll = window.scrollY;
@@ -740,6 +791,9 @@ function renderMine() {
 
 $("away").addEventListener("change", (e) => request({ t: "away", on: e.target.checked }));
 
+function aboutMins(m) {
+  return m == null ? "" : "~" + Math.max(1, m) + " min";
+}
 function renderLine() {
   const r = state.rotation;
   const me = state.you && state.you.singer;
@@ -753,23 +807,36 @@ function renderLine() {
   line.replaceChildren();
   const up = (r && r.up) || [];
   let place = -1;
+  // Each turn: who, their song (unless the KJ keeps songs private) and
+  // about how long until it starts (from an app that can tell).
   up.forEach((p, i) => {
     const li = el("li");
-    li.append(el("span", "num", String(i + 1)), el("div", "what t", p.name));
-    if (p.id === me) { li.classList.add("you"); li.append(el("span", "tag mine", "You")); place = i; }
+    const w = el("div", "what");
+    w.append(el("div", "t", p.name));
+    if (p.title) w.append(el("div", "a", p.artist ? p.title + " — " + p.artist : p.title));
+    li.append(el("span", "num", String(i + 1)), w);
+    if (p.id === me) {
+      li.classList.add("you");
+      li.append(el("span", "tag mine", "You"));
+      if (place < 0) place = i;
+    }
+    const when = i === 0 ? "Next" : aboutMins(p.mins);
+    if (when) li.append(el("span", "when", when));
     line.append(li);
   });
   $("line-empty").hidden = up.length > 0;
   let text = "";
+  const mins = place > 0 ? up[place].mins : null;
   if (r && r.now && me && r.now.name === state.name) text = "You're singing now!";
   else if (place === 0) text = "You're up next!";
-  else if (place > 0) text = "You're up in " + place + (place === 1 ? " singer." : " singers.");
+  else if (place > 0 && mins != null) text = "You're up in about " + mins + (mins === 1 ? " minute" : " minutes") + " (number " + (place + 1) + " in line).";
+  else if (place > 0) text = "You're number " + (place + 1) + " in line.";
   else if (state.you && state.you.away) text = "You're on a break. Untick it under My songs when you're back.";
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
 }
 
-// ---- starred songs ------------------------------------------------------------
+// ---- favorite songs (called stars in the messages) ------------------------------------------------------------
 
 // The KJ's app keeps each guest's stars (so they're there on another phone,
 // and for regulars next time). Shown as the app last said, with changes
@@ -803,7 +870,7 @@ function starIcon(filled, label) {
   return i;
 }
 function markSong(li, s, mine, stars) {
-  if (stars.has(s.n)) li.querySelector(".what .t").prepend(starIcon(true, "Starred"));
+  if (stars.has(s.n)) li.querySelector(".what .t").prepend(starIcon(true, "Favorite"));
   if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
 }
 
@@ -987,7 +1054,7 @@ function renderSheetStar() {
   b.hidden = !sheetSong || !canStar();
   if (b.hidden) return;
   const on = starredList().includes(sheetSong.n);
-  b.replaceChildren(starIcon(on), on ? "Starred (tap to take the star off)" : "Star this song");
+  b.replaceChildren(starIcon(on), on ? "In my favorites (tap to take it off)" : "Add to my favorites");
   b.classList.toggle("on", on);
   b.setAttribute("aria-pressed", String(on));
 }

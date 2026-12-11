@@ -449,7 +449,7 @@ impl PhonesWindow {
                     if claims.is_some() {
                         ui.label(RichText::new("(a singer you added has this name: letting them in links this phone to them)").small().weak());
                     } else if regular {
-                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo and starred songs)").small().weak())
+                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo and favorite songs)").small().weak())
                             .on_hover_text("Check it's really them: anyone can type a name.");
                     }
                     if ui.button("✔ Let in").clicked() {
@@ -687,9 +687,11 @@ impl PhonesWindow {
                                 }
                                 if *stars > 0 {
                                     ui.label(
-                                        RichText::new(format!("{stars} starred")).small().weak(),
+                                        RichText::new(format!("{stars} favorites")).small().weak(),
                                     )
-                                    .on_hover_text("Songs they starred on their phone");
+                                    .on_hover_text(
+                                        "Songs they added to their favorites on their phone",
+                                    );
                                 }
                                 if ui
                                     .small_button("Forget")
@@ -861,6 +863,18 @@ impl PhonesWindow {
             );
 
         ui.add_space(8.0);
+        ui.strong("Line-up on phones");
+        ui.checkbox(
+            &mut prefs.lineup_songs,
+            "Show what everyone is singing, not only who",
+        )
+        .on_hover_text(
+            "Each guest's Line-up tab lists who's up, in order, with about how long until \
+             each turn. Ticked, it also shows each turn's song. Guests always see their own \
+             songs under My songs.",
+        );
+
+        ui.add_space(8.0);
         ui.strong("Songs you don't have");
         ui.checkbox(
             &mut prefs.asks,
@@ -951,10 +965,15 @@ impl PhonesWindow {
             });
             ui.end_row();
         });
+        ui.checkbox(&mut q.during_songs, "Keep them on screen during songs")
+            .on_hover_text(
+                "So guests can join while someone sings. Make them smaller or dimmer, or pick a \
+                 corner, so they don't cover the lyrics. Unticked, they only show between songs.",
+            );
         ui.label(
             RichText::new(
                 "The corner is for the room's code; the Wi-Fi and request-page codes take the \
-                 next corners round. Codes only show between songs, never over a song's lyrics.",
+                 next corners round.",
             )
             .small()
             .weak(),

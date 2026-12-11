@@ -27,7 +27,7 @@ use super::protocol::{
     VERSION,
 };
 use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
-use super::rotation::{Show, ShowError, SingerId};
+use super::rotation::{EntryId, Show, ShowError, SingerId};
 use super::worker::LibraryIndex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -187,7 +187,27 @@ pub struct Rules {
     /// Guests can add a photo, shown in the rotation and on the singer
     /// screen.
     pub photos: bool,
+    /// The phones' Line-up shows what everyone is singing (otherwise just
+    /// their names).
+    pub lineup_songs: bool,
 }
+
+/// How long songs take, for the waits in the phones' Line-up. The night
+/// sets it every frame (see `Night::line_timing`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    /// Seconds until the first turn in line starts: what's left of the
+    /// song singing now (and the pause after it), or of the countdown.
+    /// `None` when that's up to the host (no waits are given then).
+    pub first_in: Option<u32>,
+    /// How long each song in line takes, in seconds, by entry.
+    pub secs: HashMap<EntryId, u32>,
+    /// The pause between songs.
+    pub gap: u32,
+}
+
+/// A song's length when nothing better is known.
+pub const DEFAULT_SONG_SECS: u32 = 4 * 60;
 
 /// A song a guest asked for (not in the library), for the host's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +305,8 @@ pub struct RoomLogic {
     /// The host's own song request page (checked with
     /// `protocol::web_link`), which phones open instead of asking here.
     pub ask_link: Option<String>,
+    /// For the Line-up's waits.
+    pub timing: Timing,
     ask_buckets: HashMap<GuestId, Bucket>,
     /// Song requests that came in, for the host's list (see
     /// [`RoomLogic::take_asks`]).
@@ -318,6 +340,7 @@ impl RoomLogic {
             library: None,
             room_name: room_name.to_string(),
             ask_link: None,
+            timing: Timing::default(),
             ask_buckets: HashMap::new(),
             asked: Vec::new(),
             photos: HashMap::new(),
@@ -1018,17 +1041,33 @@ impl RoomLogic {
             artist: c.entry.song.artist.clone(),
             title: c.entry.song.title.clone(),
         });
+        // Every turn coming up, each with its song and when it should
+        // start: the songs before it, one after another.
+        let timing = &self.timing;
+        let mut at = timing.first_in;
         let mut up: Vec<InLine> = Vec::new();
-        for t in show.upcoming() {
-            if up.last().is_some_and(|l| l.id == t.singer) || up.iter().any(|l| l.id == t.singer) {
+        for t in show.line_up() {
+            let (Some(s), Some(e)) = (show.singer(t.singer), show.entry(t.entry)) else {
                 continue;
-            }
-            if let Some(s) = show.singer(t.singer) {
-                up.push(InLine {
-                    id: s.id,
-                    name: s.name.clone(),
-                });
-            }
+            };
+            let (artist, title) = if rules.lineup_songs {
+                (e.song.artist.clone(), e.song.title.clone())
+            } else {
+                Default::default()
+            };
+            up.push(InLine {
+                id: s.id,
+                name: s.name.clone(),
+                artist,
+                title,
+                mins: at.map(|secs| secs.div_ceil(60)),
+            });
+            let len = timing
+                .secs
+                .get(&t.entry)
+                .copied()
+                .unwrap_or(DEFAULT_SONG_SECS);
+            at = at.map(|a| a + len + timing.gap);
             if up.len() >= MAX_IN_LINE {
                 break;
             }
@@ -1778,6 +1817,7 @@ mod tests {
         accepting: true,
         asks: true,
         photos: true,
+        lineup_songs: true,
     };
 
     struct T {
@@ -1888,6 +1928,60 @@ mod tests {
                 if c == "c1" && songs.len() == 1 && songs[0].title == "Africa")));
         // Nothing changed: nothing sent.
         assert!(t.logic.refresh(&t.show, t.rules).is_empty());
+    }
+
+    fn line_of(out: &[Out]) -> Vec<InLine> {
+        out.iter()
+            .find_map(|o| match o {
+                Out::Send(To::All, ToPhone::Rotation { up, .. }) => Some(up.clone()),
+                _ => None,
+            })
+            .expect("a rotation")
+    }
+
+    #[test]
+    fn the_line_up_shows_every_turn_with_its_song_and_wait() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bo");
+        for (c, r, n) in [("a", "1", 1), ("a", "2", 2), ("b", "3", 3)] {
+            let out = t.send(c, &format!(r#"{{"t":"queue","r":"{r}","song":{n}}}"#));
+            assert_eq!(acks(&out), vec![(true, None)]);
+        }
+        // Nothing to go by yet (the host starts the first singer): songs,
+        // but no waits.
+        let up = line_of(&t.logic.refresh(&t.show, t.rules));
+        let got: Vec<(&str, &str, Option<u32>)> = up
+            .iter()
+            .map(|l| (l.name.as_str(), l.title.as_str(), l.mins))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("Ann", "Bohemian Rhapsody", None),
+                ("Bo", "Dancing Queen", None),
+                ("Ann", "Africa", None),
+            ]
+        );
+        // Ann's song starts in 30 s; Bohemian Rhapsody takes 6 minutes,
+        // Dancing Queen is unknown (4 minutes), with 10 s between songs.
+        let first = t.show.line_up()[0].entry;
+        t.logic.timing = Timing {
+            first_in: Some(30),
+            secs: [(first, 360)].into_iter().collect(),
+            gap: 10,
+        };
+        let mins: Vec<Option<u32>> = line_of(&t.logic.refresh(&t.show, t.rules))
+            .iter()
+            .map(|l| l.mins)
+            .collect();
+        // 30 s -> 1 min; 30+360+10 = 400 s -> 7; 400+240+10 = 650 s -> 11.
+        assert_eq!(mins, vec![Some(1), Some(7), Some(11)]);
+        // The host can keep songs private: names only.
+        t.rules.lineup_songs = false;
+        let up = line_of(&t.logic.refresh(&t.show, t.rules));
+        assert!(up.iter().all(|l| l.title.is_empty() && l.artist.is_empty()));
+        assert_eq!(up.len(), 3);
     }
 
     fn photo_msg(r: &str, w: u32) -> String {
@@ -2804,9 +2898,15 @@ mod tests {
             accepting: true,
             asks: true,
             photos: true,
+            lineup_songs: true,
         };
         let t = Instant::now();
         let mut asks = Vec::new();
+        // The walk-up's song has 5 minutes left; songs take 4 by default.
+        p.logic.timing = Timing {
+            first_in: Some(300),
+            ..Timing::default()
+        };
         while t.elapsed() < Duration::from_secs(secs) {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);

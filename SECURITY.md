@@ -151,7 +151,7 @@ what a "vulnerability" can mean here.
     rather than running a formula. A guest's text that runs as a formula when the
     export is opened is in scope.
   - *Abuse limits.* Per-guest rate limits on the desktop (messages, song requests,
-    requests for songs not in the library, photos, song-list downloads, at most 300 starred songs each), size, guest-count and per-IP limits on the relay, and
+    requests for songs not in the library, photos, song-list downloads, at most 300 favorite songs each), size, guest-count and per-IP limits on the relay, and
     deduplication of retried requests. A way for one phone to make the desktop
     unusable during a show is in scope.
   - *Accepted by design, not vulnerabilities:* **anyone holding the QR code or link

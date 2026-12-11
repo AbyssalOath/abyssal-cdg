@@ -57,8 +57,8 @@ pub enum Corner {
     TopLeft,
 }
 
-/// The codes guests scan between songs (never over a song's picture), in
-/// reading order, and how they look.
+/// The codes guests scan (between songs, and during them if the host
+/// wants), the first going in `corner`, and how they look.
 pub struct Codes<'a> {
     pub cards: Vec<Card<'a>>,
     /// A phone room is open (the idle screen then says to scan).
@@ -69,6 +69,8 @@ pub struct Codes<'a> {
     pub brightness_pct: u8,
     /// The first code's corner; the others take the next ones round.
     pub corner: Corner,
+    /// Show them over a song's picture too.
+    pub during_songs: bool,
 }
 
 impl Codes<'_> {
@@ -80,6 +82,7 @@ impl Codes<'_> {
             size_pct: 22,
             brightness_pct: 100,
             corner: Corner::BottomRight,
+            during_songs: true,
         }
     }
 }
@@ -242,7 +245,8 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
             }
         }
     }
-    if !codes.cards.is_empty() && !matches!(screen, Screen::Picture { .. }) {
+    if !codes.cards.is_empty() && (codes.during_songs || !matches!(screen, Screen::Picture { .. }))
+    {
         // A photo sits at the top in the middle: codes in a top corner
         // keep clear of it.
         let photo = matches!(screen, Screen::UpNext { photo: Some(_), .. });
@@ -529,6 +533,7 @@ mod tests {
                 size_pct: 35,
                 brightness_pct: 100,
                 corner,
+                during_songs: true,
             };
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 draw(ui.painter(), screen, &up, &codes);
@@ -552,6 +557,55 @@ mod tests {
                     "{corner:?}: code {c:?} covers the photo {p:?}"
                 );
             }
+        }
+    }
+
+    /// The codes stay up while a song plays (so guests can join any time),
+    /// unless the host turns that off.
+    #[test]
+    fn codes_show_during_songs_unless_turned_off() {
+        let ctx = egui::Context::default();
+        let qr = ctx.load_texture(
+            "q",
+            egui::ColorImage::filled([4, 4], Color32::BLACK),
+            Default::default(),
+        );
+        let song = ctx.load_texture(
+            "s",
+            egui::ColorImage::filled([4, 4], Color32::BLUE),
+            Default::default(),
+        );
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let playing = Screen::Picture {
+            tex: Some(&song),
+            error: None,
+        };
+        for during in [true, false] {
+            let codes = Codes {
+                cards: vec![
+                    Card {
+                        qr: &qr,
+                        caption: "Pick songs",
+                    };
+                    2
+                ],
+                during_songs: during,
+                ..Codes::none()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), screen, &playing, &codes);
+            });
+            out.textures_delta.clear();
+            let drawn = out
+                .shapes
+                .iter()
+                .filter(|s| match &s.shape {
+                    egui::Shape::Rect(r) => r.fill_texture_id() == qr.id(),
+                    egui::Shape::Mesh(m) => m.texture_id == qr.id(),
+                    _ => false,
+                })
+                .count();
+            assert_eq!(drawn, if during { 2 } else { 0 }, "during songs: {during}");
         }
     }
 }

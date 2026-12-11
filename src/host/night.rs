@@ -46,6 +46,9 @@ fn find_song<'a>(index: &'a LibraryIndex, id: &Path) -> Option<&'a Song> {
     index.songs.iter().find(|s| s.id == id)
 }
 
+/// CD+G plays 300 packets of 24 bytes a second.
+const CDG_BYTES_PER_SEC: u64 = 300 * 24;
+
 pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0) as u64;
     format!("{}:{:02}", t / 60, t % 60)
@@ -84,6 +87,10 @@ pub struct Night {
     tex: Option<egui::TextureHandle>,
     /// Start the next singer at this time (auto-advance).
     countdown: Option<Instant>,
+    /// Songs' lengths as they played (seconds), and `.cdg` songs' from
+    /// their size, for the phones' Line-up.
+    played_secs: HashMap<PathBuf, u32>,
+    cdg_secs: HashMap<PathBuf, Option<u32>>,
     /// The operator is holding whoever is up next (`Some(entry)`, or
     /// `Some(None)` when nobody is): they pressed Wait, stopped a song, a
     /// song couldn't play, or the app just opened. Auto-advance doesn't
@@ -191,6 +198,8 @@ impl Night {
             prefs,
             tex: None,
             countdown: None,
+            played_secs: HashMap::new(),
+            cdg_secs: HashMap::new(),
             // Opening the app with people queued doesn't start a song by
             // itself: the operator starts the night.
             hold: Some(up_next),
@@ -239,6 +248,7 @@ impl Night {
             accepting: self.phone_prefs.accepting,
             asks: self.phone_prefs.asks,
             photos: self.phone_prefs.photos,
+            lineup_songs: self.phone_prefs.lineup_songs,
         }
     }
 
@@ -313,6 +323,9 @@ impl Night {
         let rules = self.phone_rules();
         self.phones.update_lan(&self.phone_prefs.local_address);
         self.phones.logic.ask_link = self.phone_prefs.ask_link();
+        if self.phones.is_open() {
+            self.phones.logic.timing = self.line_timing(index);
+        }
         self.phones.tick(&mut self.show, index, rules);
         let now_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -344,6 +357,62 @@ impl Night {
             self.qr = None;
             self.wifi_qr = None;
         }
+    }
+
+    /// How long the songs in line take, for the phones' Line-up: each
+    /// song's length as it played before, else a `.cdg`'s (from its size:
+    /// CD+G plays 7,200 bytes a second), else the night's average.
+    fn line_timing(&mut self, index: &LibraryIndex) -> super::phones::Timing {
+        use super::phones::{Timing, DEFAULT_SONG_SECS};
+        let gap = self.show.options.gap_secs;
+        let first_in = if self.show.current().is_some() {
+            let len = self.player.duration();
+            let left = if len > 0.0 {
+                let speed = self.player.adjust().tempo.max(1) as f64 / 100.0;
+                ((len - self.player.position()).max(0.0) / speed) as u32
+            } else {
+                // Still loading (or waiting for the music to fade).
+                let id = self.show.current().expect("checked").entry.song.id.clone();
+                self.song_secs(index, &id).unwrap_or(DEFAULT_SONG_SECS)
+            };
+            Some(left + gap)
+        } else {
+            self.countdown
+                .map(|at| at.saturating_duration_since(Instant::now()).as_secs() as u32)
+        };
+        let average = if self.played_secs.is_empty() {
+            DEFAULT_SONG_SECS
+        } else {
+            (self.played_secs.values().map(|&s| s as u64).sum::<u64>()
+                / self.played_secs.len() as u64) as u32
+        };
+        let mut secs = std::collections::HashMap::new();
+        for t in self.show.line_up().into_iter().take(100) {
+            let Some(id) = self.show.entry(t.entry).map(|e| e.song.id.clone()) else {
+                continue;
+            };
+            secs.insert(t.entry, self.song_secs(index, &id).unwrap_or(average));
+        }
+        Timing {
+            first_in,
+            secs,
+            gap,
+        }
+    }
+
+    /// A song's length, if known: as it played tonight, else for a `.cdg`
+    /// from its size (looked up once).
+    fn song_secs(&mut self, index: &LibraryIndex, id: &Path) -> Option<u32> {
+        if let Some(&s) = self.played_secs.get(id) {
+            return Some(s);
+        }
+        *self.cdg_secs.entry(id.to_path_buf()).or_insert_with(|| {
+            let f = &find_song(index, id)?.files;
+            // A video plays instead of the .cdg, if there is one.
+            let cdg = f.cdg.as_ref().filter(|_| f.video.is_none())?;
+            let size = std::fs::metadata(cdg).ok()?.len();
+            (size >= CDG_BYTES_PER_SEC).then_some((size / CDG_BYTES_PER_SEC) as u32)
+        })
     }
 
     /// The host's request page as a QR code, when it's set and meant for
@@ -466,6 +535,22 @@ impl Night {
         }
     }
 
+    /// The song played to the end. With auto-advance, if someone's already
+    /// up, their song starts straight away (or after the pause the host
+    /// set): the countdown is only for starting again after a break.
+    fn song_ended(&mut self, index: &LibraryIndex) {
+        self.playing = None;
+        self.player.stop();
+        self.tex = None;
+        self.show.finish_current(true);
+        if self.show.options.auto_advance_secs.is_some() && self.show.next().is_some() {
+            match self.show.options.gap_secs {
+                0 => self.start_next(index),
+                gap => self.countdown = Some(Instant::now() + Duration::from_secs(gap as u64)),
+            }
+        }
+    }
+
     /// Holds whoever is up next (see `hold`).
     fn hold_next(&mut self) {
         self.hold = Some(self.show.next().map(|t| t.entry));
@@ -555,7 +640,14 @@ impl Night {
     pub fn background(&mut self, ctx: &egui::Context, index: &LibraryIndex, host_visible: bool) {
         for ev in self.player.poll() {
             match ev {
-                PlayerEvent::Started(_) => self.tex = None,
+                PlayerEvent::Started(id) => {
+                    self.tex = None;
+                    // Its real length, for the phones' Line-up.
+                    let len = self.player.duration();
+                    if len >= 1.0 {
+                        self.played_secs.insert(id, len as u32);
+                    }
+                }
                 PlayerEvent::Failed(id, e) => {
                     if self.playing.as_ref() == Some(&id) {
                         self.playing = None;
@@ -574,16 +666,7 @@ impl Night {
                 }
                 PlayerEvent::Ended(id) => {
                     if self.playing.as_ref() == Some(&id) {
-                        self.playing = None;
-                        self.player.stop();
-                        self.tex = None;
-                        self.show.finish_current(true);
-                        if let Some(secs) = self.show.options.auto_advance_secs {
-                            if self.show.next().is_some() {
-                                self.countdown =
-                                    Some(Instant::now() + Duration::from_secs(secs as u64));
-                            }
-                        }
+                        self.song_ended(index);
                     }
                 }
             }
@@ -1054,6 +1137,7 @@ impl Night {
             size_pct: look.size_pct,
             brightness_pct: look.brightness_pct,
             corner: screen_corner(look.corner, std::time::SystemTime::now()),
+            during_songs: look.during_songs,
         }
     }
 
@@ -1204,9 +1288,15 @@ impl Night {
         let o = &mut self.show.options;
         let mut on = o.auto_advance_secs.is_some();
         let hover = format!(
-            "On: when a song ends, or someone is up while nothing plays, the next singer starts \
-             by themselves after {} seconds (the singer screen counts down). Off: you start each \
-             singer. The delay is in ⚙ Rotation.",
+            "On: when a song ends and someone's up, their song starts straight away{}. When \
+             someone is up while nothing plays (the start of the night, or after the line ran \
+             out), the singer screen counts down {} seconds first. Off: you start each singer, \
+             for a break or an announcement. Both times are in ⚙ Rotation.",
+            if o.gap_secs > 0 {
+                format!(" (after {} seconds)", o.gap_secs)
+            } else {
+                String::new()
+            },
             o.auto_advance_delay
         );
         if ui
@@ -1796,11 +1886,15 @@ impl Night {
         });
         ui.horizontal(|ui| {
             let mut auto = o.auto_advance_secs.is_some();
-            ui.checkbox(&mut auto, "Start the next singer by itself after")
-                .on_hover_text(
-                    "When a song ends, or someone is up while nothing plays, the singer screen \
-                     shows who's up and counts down. Also the ⏭ Auto switch on the Host screen.",
-                );
+            ui.checkbox(
+                &mut auto,
+                "Start the next singer by itself: after a break, count down",
+            )
+            .on_hover_text(
+                "When someone is up while nothing plays (the first singer of the night, or \
+                     the first after the line ran out), the singer screen shows who's up and \
+                     counts down this long. Also the ⏭ Auto switch on the Host screen.",
+            );
             let mut n = o.auto_advance_delay;
             ui.add_enabled(
                 auto,
@@ -1808,6 +1902,22 @@ impl Night {
             );
             o.auto_advance_delay = n;
             o.auto_advance_secs = auto.then_some(n);
+        });
+        ui.add_enabled_ui(o.auto_advance_secs.is_some(), |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(24.0);
+                ui.label("Between songs, when someone's up: wait");
+                ui.add(
+                    egui::DragValue::new(&mut o.gap_secs)
+                        .range(0..=120)
+                        .suffix(" s"),
+                )
+                .on_hover_text(
+                    "0: the next singer's song starts as soon as the last one ends, with no \
+                         break, as long as people are in line. Music plays only when the line \
+                         runs out.",
+                );
+            });
         });
         ui.checkbox(
             &mut o.warn_repeats,
@@ -2493,6 +2603,49 @@ mod tests {
         off.background(&ctx, &idx, true);
         assert!(off.countdown.is_none());
         assert_eq!(off.show.options.auto_advance_delay, 30, "delay kept");
+    }
+
+    /// When a song ends and someone's up, auto-advance starts them straight
+    /// away (no countdown), or after the pause the host set; with Auto
+    /// off, it waits for the host.
+    #[test]
+    fn the_next_singer_starts_straight_after_a_song() {
+        let d = TempDir::new("night-gap");
+        let a_file = d.file("A - One.mp4", b"x");
+        let b_file = d.file("B - Two.mp4", b"x");
+        let idx = index_with(&[("A", "One", &a_file), ("B", "Two", &b_file)]);
+        let setup = |gap: u32, auto: bool| {
+            let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+            n.show.options.gap_secs = gap;
+            if !auto {
+                n.show.options.auto_advance_secs = None;
+            }
+            let a = n.show.add_singer("Ann").unwrap();
+            let b = n.show.add_singer("Bo").unwrap();
+            n.queue_by_id(a, &a_file, &idx);
+            n.queue_by_id(b, &b_file, &idx);
+            n.start_next(&idx);
+            n
+        };
+        let mut n = setup(0, true);
+        n.song_ended(&idx);
+        let now = n.show.current().map(|c| c.singer);
+        assert_eq!(now, n.show.singer_named("Bo"), "Bo straight on");
+        assert!(n.countdown.is_none());
+        // Bo's done and nobody's up: nothing starts (music can play).
+        n.song_ended(&idx);
+        assert!(n.show.current().is_none() && n.countdown.is_none());
+
+        let mut n = setup(8, true);
+        n.song_ended(&idx);
+        assert!(n.show.current().is_none());
+        let at = n.countdown.expect("the pause");
+        assert!(at <= Instant::now() + Duration::from_secs(8));
+        assert!(at > Instant::now() + Duration::from_secs(5));
+
+        let mut n = setup(0, false);
+        n.song_ended(&idx);
+        assert!(n.show.current().is_none() && n.countdown.is_none());
     }
 
     #[test]

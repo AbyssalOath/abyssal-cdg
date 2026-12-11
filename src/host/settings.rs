@@ -79,6 +79,8 @@ pub struct PhonePrefs {
     /// Guests can add a photo from their phone (shown in the rotation and
     /// on the singer screen when they're up).
     pub photos: bool,
+    /// The phones' Line-up shows what everyone is singing, not only who.
+    pub lineup_songs: bool,
 }
 
 /// Size, brightness and place of the QR codes on the singer screen.
@@ -91,6 +93,9 @@ pub struct QrLook {
     /// too dim and phones can't read it).
     pub brightness_pct: u8,
     pub corner: QrCorner,
+    /// Keep showing them while a song plays (over its picture), so guests
+    /// can join any time. Added in 0.3.9.
+    pub during_songs: bool,
 }
 
 pub const QR_SIZE_RANGE: std::ops::RangeInclusive<u8> = 10..=35;
@@ -102,6 +107,7 @@ impl Default for QrLook {
             size_pct: 22,
             brightness_pct: 100,
             corner: QrCorner::BottomRight,
+            during_songs: true,
         }
     }
 }
@@ -118,6 +124,7 @@ impl QrLook {
                 .brightness_pct
                 .clamp(*QR_BRIGHTNESS_RANGE.start(), *QR_BRIGHTNESS_RANGE.end()),
             corner: self.corner,
+            during_songs: self.during_songs,
         }
     }
 }
@@ -155,6 +162,7 @@ impl Default for PhonePrefs {
             ask_link_caption: DEFAULT_ASK_CAPTION.to_string(),
             qr: QrLook::default(),
             photos: true,
+            lineup_songs: true,
         }
     }
 }

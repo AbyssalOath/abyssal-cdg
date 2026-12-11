@@ -3480,7 +3480,13 @@ repeatable: no sleeping, no "roughly 2 seconds later".
 `auto_advance_secs: Option<u32>`, the countdown to the next singer
 (`None` = off). It's `Some(30)` by default, and `auto_advance_delay`
 remembers the number of seconds while it's off, so the **⏭ Auto**
-switch can turn it back on with the same delay.
+switch can turn it back on with the same delay. That countdown is for
+starting after a break; `gap_secs` is the pause when a song ends and
+someone is already up (0: straight on; see `Night::song_ended`).
+
+`line_up()` is `upcoming()` and then, in the round-robin styles, more
+rounds the same way round until every queued song is placed: the
+phones' Line-up shows each turn, not just the next round.
 
 **Gotcha:** a singer joins the cycle when they queue their first song,
 not when their name is added. Someone who takes ten minutes to choose
@@ -3591,7 +3597,8 @@ operator's window, so what the operator sees is what the room sees.
 `codes` is a `Codes`: the QR code `Card`s to show (each a texture and a
 caption: the Wi-Fi code, the phone room's, the host's own request
 page), plus their size, brightness and `Corner`. They're drawn on the
-`UpNext` and `Idle` screens, never over a song's picture.
+`UpNext` and `Idle` screens, and over a song's `Picture` too when
+`during_songs` is set (the host's **Keep them on screen during songs**).
 `card_layout(rect, n, size_pct, corner, clear)` works out where the
 cards go: one per corner, the first card in `corner` and the others in
 the next corners round (`CORNERS`: bottom right, bottom left, top left,
@@ -3632,6 +3639,8 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
    message for the operator.
 2. Run the auto-advance countdown, if one is set: start it when someone
    is next and nothing is playing, unless the next singer is on hold.
+   (When a song ends with someone up, `song_ended` starts them straight
+   away, or after `gap_secs`.)
 3. Preload the next song.
 4. Upload the newest picture as a texture.
 5. `music_tick` - fade the background music out for a song and back in
@@ -3934,7 +3943,19 @@ numbers they starred, newest first, at most `MAX_STARS`).
 only, a song that's in the library, and it never adds them to the
 rotation), and `ToPhone::You` sends the list back. `ToPhone::Rotation`'s
 `stars: true` tells the phone page this app keeps stars, so a newer page
-never sends them to an older app. A
+never sends them to an older app. (On the phone they're called
+favorites.)
+
+**The Line-up.** `ToPhone::Rotation`'s `up` has one `InLine` per turn
+in `Show::line_up()` order, each with its song (unless
+`Rules::lineup_songs` is off) and `mins`, about how many minutes until
+it starts. `RoomLogic::timing` (a `Timing`, set each frame by
+`Night::line_timing`) gives what's left of the song playing now, each
+song's length and the pause between songs; minutes are rounded up, so
+the rotation is sent again about once a minute, not every second. A
+song's length is how long it played before, else a `.cdg`'s size
+divided by 7,200 bytes a second, else the night's average
+(`DEFAULT_SONG_SECS` before anything has played). A
 guest and a singer are different things: a phone becomes a singer when
 it's let in, a singer the host added by hand has no phone, and "This is
 really..." (`RoomLogic::link`) joins the two.
@@ -4163,7 +4184,11 @@ relay/README.md describes it for people running their own.
   one artist's songs, never the whole list, so it stays quick on an old
   phone with a big songbook. Opening an artist calls `history.pushState`,
   so the phone's Back button (`popstate`) returns to the letters instead
-  of leaving the page. **My starred songs** is shown the same way, as if
+  of leaving the page. With no letter picked (`browse.letter` null),
+  every artist is listed under letter headings, added
+  `BROWSE_CHUNK` rows at a time as an `IntersectionObserver` sees the
+  end of the list, so a songbook of thousands of artists still opens
+  fast. **My favorite songs** is shown the same way, as if
   it were an artist (`STARRED`, a key no folded artist name can be).
 - **Stars** - `starredList` is the app's list (`you.stars`) with star
   changes still in the outbox applied on top, so a tap shows at once and

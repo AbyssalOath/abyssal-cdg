@@ -234,16 +234,20 @@ Choose one in **⚙ Rotation**. The default is the first.
 Also in ⚙ Rotation:
 
 - **Songs per turn** (1 or 2) and **Most songs a singer can queue**.
-- **Start the next singer by itself after** a countdown (5 to 300
-  seconds, 30 to begin with). When a song ends, or when someone queues a
-  song while nothing is playing, the singer screen shows who's up and
-  counts down. It's on for a new night; a night saved by 0.3.5 or
-  earlier keeps the setting it had.
+- **Start the next singer by itself**. While people are in line, each
+  song starts as soon as the last one ends, with no break. When someone
+  is up while nothing plays (the first singer of the night, or the first
+  after the line ran out and the music came on), the singer screen shows
+  who's up and counts down first (5 to 300 seconds, 30 to begin with).
+  It's on for a new night; a new night keeps what the last one had, and
+  a night saved by 0.3.5 or earlier keeps the setting it had.
+- **Between songs, when someone's up: wait** a few seconds (0 to 120, 0
+  to begin with), if singers need a moment to get to the microphone.
 - **Warn when a song was already sung tonight.**
 - **A duet counts as a song for both singers** (for Fair play).
 
-**⏭ Auto**, next to **▶ Start next singer**, turns that countdown on and
-off without opening the settings: off to hold the room for an
+**⏭ Auto**, next to **▶ Start next singer**, turns that on and off
+without opening the settings: off to hold the room for an
 announcement or a break, on again when you're ready. **Wait** stops a
 countdown that has started, for that singer only: the countdown comes
 back by itself when someone else is next. After **⏹ Stop**, **↩ Put
@@ -277,11 +281,10 @@ and the countdown, if you use one. You keep the controls on your own
 screen. CD+G songs are scaled up to the screen without smudging their
 pixels, so the lyrics stay crisp on a big TV.
 
-Between songs, QR codes can show in a corner: the phone room's, a Wi-Fi
-code and your own song request page (see
-[Song requests from phones](#song-requests-from-phones)). They never
-cover a song's lyrics. **QR codes on the singer screen**, in **⚙ Host
-settings → 📱 Phones**, sets their look:
+QR codes can show in the corners, so guests can join any time: the
+phone room's, a Wi-Fi code and your own song request page (see
+[Song requests from phones](#song-requests-from-phones)). **QR codes on
+the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
 
 - **Size** of each code: from 10% to 35% of the screen's height (22% to
   begin with). A code never takes more than about half the screen's
@@ -295,6 +298,10 @@ settings → 📱 Phones**, sets their look:
   corner, the next one round: with the room's code bottom right, the
   Wi-Fi code goes bottom left and your request page's top left. With
   Moving, they all move round together.
+- **Keep them on screen during songs** (ticked to begin with): over the
+  song's picture too. On a `.cdg` song, a small code fits in the black
+  bars beside the lyrics on a widescreen TV. Unticked, codes show only
+  between songs.
 
 **🔈 Playback** settings (in ⚙ Host settings):
 
@@ -369,7 +376,7 @@ you can take any photo off (see below).
 Press **📱 Phones** at the top of the Host screen and **Open the room**.
 The window shows the QR code (also **📋 Copy the link**, for a group chat
 or a poster). With **Show it on the singer screen** ticked, the code also
-appears in a corner of the TV between songs.
+appears in a corner of the TV.
 
 On their phone, a guest:
 
@@ -377,15 +384,21 @@ On their phone, a guest:
   for me to let them in**);
 - searches your whole song list by artist, title or song number, even
   with a weak signal: the list is kept on the phone;
-- or browses it like a songbook: a letter, then an artist (sorted the
-  same way, so "The Beatles" are under B), then their songs. The phone's
-  Back button goes back to the artists;
-- can star songs they like to sing (**Star this song** on a song), and
-  find them again under **My starred songs** above the letters. Your
-  app keeps their stars, so they're there on another phone too;
+- or browses it like a songbook: every artist, A to Z, to scroll
+  through, or one letter's (sorted the same way, so "The Beatles" are
+  under B), then an artist's songs. The phone's Back button goes back to
+  the artists;
+- can add songs they like to sing to their favorites (**Add to my
+  favorites** on a song), and find them again under **My favorite
+  songs** above the letters. Your app keeps them, so they're there on
+  another phone too;
 - adds songs, reorders or removes their own, and can say they're
   taking a break;
-- sees the line-up (names only) and how many singers are before them;
+- sees the line-up: each turn coming up, with the singer's song (unless
+  you untick **Show what everyone is singing, not only who**) and about
+  how long until it starts, worked out from the songs' lengths (a
+  `.cdg`'s from its size; others as they played, or the night's
+  average);
 - can show you a big **Show the KJ** card with their name and next song;
 - can add a photo for the screen (if you allow it).
 
@@ -410,7 +423,7 @@ In the **📱 Phones** window:
   last call). Guests can still look through songs.
 - **Close the room…** disconnects every phone and the QR code stops
   working. Opening the room again makes a new code. You choose:
-  - **Keep guests as regulars**: their names, photos and starred songs
+  - **Keep guests as regulars**: their names, photos and favorite songs
     are kept. Next time, when someone joins with a regular's name, the
     window says so ("a regular's name"), and letting them in gives them
     back their photo and stars. Because anyone can type a name, a regular
@@ -490,8 +503,8 @@ you let them in again.
   it can't read, and it stores nothing: no names, no songs, no logs of
   them. (Local-only mode is the exception; see above.)
 - Guests see your song list (artist, title, song number, disc ID: never file names
-  or folders), the line-up's names, and their own songs. Never anyone
-  else's songs.
+  or folders), the line-up (names and, unless you turn it off, the songs
+  coming up), and their own songs.
 - **Anyone with the code can join**, including someone who photographs
   it or gets sent the link. That's what **New guests wait for me to let
   them in**, **Remove from the room** and **Close the room** are for.
@@ -582,7 +595,7 @@ editor's preferences:
 | `show.json` | Tonight's singers, queues and history. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |
-| `host-regulars.json` | Your regulars: the names you kept when closing a room, their starred songs (by song number), and when they were last there. |
+| `host-regulars.json` | Your regulars: the names you kept when closing a room, their favorite songs (by song number), and when they were last there. |
 | `host-requests.json` | Songs guests asked for that aren't in your library (**📝 Requests**). |
 
 **Turn off and remove Host data…** deletes all of these, closes the phone

@@ -153,8 +153,19 @@ pub struct MySong {
 /// never see other people's songs).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InLine {
+    /// The singer.
     pub id: u32,
     pub name: String,
+    /// The song they'll sing, unless the host keeps songs private. Added
+    /// in 0.3.9.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// About how many minutes until it starts, when the app can tell.
+    /// Added in 0.3.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mins: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,7 +195,9 @@ pub enum ToPhone {
     /// The rotation, the same for every guest.
     Rotation {
         now: Option<NowSinging>,
-        /// Who's up, in order (the singer singing now isn't in it).
+        /// The turns coming up, in order: the next one first, and a singer
+        /// once for each song they have in line (before 0.3.9, each singer
+        /// once). The song singing now isn't in it.
         up: Vec<InLine>,
         /// The host has paused song requests.
         paused: bool,

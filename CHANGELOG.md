@@ -7,6 +7,34 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-11
+
+No break between singers while people are in line, a Line-up that shows
+every turn with its song and wait, QR codes that stay up during songs,
+and browsing every artist on phones.
+
+### Changed
+
+- **No break between singers** (Host mode): with auto-advance on, when a
+  song ends and someone is up, their song starts straight away. The
+  countdown (30 seconds to begin with) is now only for the first singer
+  of the night, or the first after the line ran out, while the music
+  plays. **Between songs, when someone's up: wait** in ⚙ Rotation adds a
+  pause if you want one (0 to begin with).
+- **The phones' Line-up shows every turn**: each singer once for each
+  song they have in line, with the song and about how long until it
+  starts. **Show what everyone is singing, not only who** in ⚙ Host
+  settings → 📱 Phones turns the songs off (names and times only).
+- **QR codes stay on screen during songs**, so guests can join while
+  someone sings. Make them smaller, dimmer or move them so they don't
+  cover the lyrics, or untick **Keep them on screen during songs** to
+  show them only between songs.
+- **Browsing on phones starts with every artist**, A to Z under their
+  letters, to scroll through. **All** and the letters switch between
+  everyone and one letter.
+- **Starred songs are now "My favorite songs"** on phones (**Add to my
+  favorites** on a song).
+
 ## [0.3.8] - 2026-12-11
 
 QR codes on the singer screen spread out, one to a corner.

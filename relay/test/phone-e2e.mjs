@@ -130,9 +130,17 @@ try {
   // Browsing by artist: letters, then an artist's songs. "The Beatles"
   // sorts under B, like the songbook.
   assert.ok(await zoe.visible("browse"));
-  assert.equal(await zoe.eval(`document.querySelector('#letters button.active').textContent`), "A");
-  // "ABBA" plus "Artist 0" to "Artist 96", ABBA first.
-  assert.equal(await zoe.eval(`document.querySelectorAll('#browse-list li').length`), 98);
+  // At first, every artist, under their letters.
+  assert.equal(await zoe.eval(`document.querySelector('#letters button.active').textContent`), "All");
+  assert.equal(await zoe.eval(`document.querySelectorAll('#browse-list li.artist').length`), 102);
+  assert.equal(await zoe.eval(`document.querySelector('#browse-list li').textContent`), "A");
+  assert.match(await zoe.eval(`document.querySelector('#browse-list li.artist').textContent`), /^ABBA1›$/);
+  assert.equal(await zoe.eval(`[...document.querySelectorAll('#browse-list li.letter-head')].map((h) => h.textContent).join()`), "A,B,Q,T");
+  assert.match(await zoe.text("browse-list"), /›BThe Beatles1›/);
+  await zoe.shot("1-all-artists.png");
+  // A letter: just its artists. "ABBA" plus "Artist 0" to "Artist 96".
+  await zoe.eval(`[...document.querySelectorAll('#letters button')].find((b) => b.textContent === 'A').click()`);
+  await waitFor(async () => (await zoe.eval(`document.querySelectorAll('#browse-list li').length`)) === 98, "the A artists");
   assert.match(await zoe.eval(`document.querySelector('#browse-list li').textContent`), /^ABBA1›$/);
   assert.equal(await zoe.eval(`document.querySelector('#letters button[aria-label$=" Z"]').disabled`), true);
   await zoe.eval(`[...document.querySelectorAll('#letters button')].find((b) => b.textContent === 'B').click()`);
@@ -150,13 +158,13 @@ try {
   await waitFor(() => zoe.visible("sheet"), "the song sheet from browsing");
   assert.equal(await zoe.text("sheet-title"), "Hey Jude");
   // Star it: the KJ's app keeps it.
-  assert.equal(await zoe.text("sheet-star"), "Star this song");
+  assert.equal(await zoe.text("sheet-star"), "Add to my favorites");
   assert.equal(await zoe.visible("starred-open"), false);
   await zoe.click("#sheet-star");
-  assert.match(await zoe.text("sheet-star"), /^Starred/);
+  assert.match(await zoe.text("sheet-star"), /^In my favorites/);
   await waitFor(async () => (await zoe.eval(`JSON.stringify(state.you.stars || [])`)) === "[5]", "the star confirmed by the app");
   await new Promise((r) => setTimeout(r, 300));
-  assert.match(await zoe.text("sheet-star"), /^Starred/, "still starred once the app has answered");
+  assert.match(await zoe.text("sheet-star"), /^In my favorites/, "still on once the app has answered");
   await zoe.shot("1c-star.png");
   await zoe.click("#sheet-cancel");
   assert.equal(await zoe.eval(`document.querySelectorAll('#browse-list .what .t .ic-star').length`), 1);
@@ -170,7 +178,7 @@ try {
   await zoe.click("#artist-back");
   await waitFor(() => zoe.visible("letters"), "the letters again");
   // The starred songs, from above the letters.
-  assert.equal(await zoe.text("starred-open"), "My starred songs (1)");
+  assert.equal(await zoe.text("starred-open"), "My favorite songs (1)");
   await zoe.click("#starred-open");
   await waitFor(() => zoe.visible("artist-head"), "the starred songs");
   assert.match(await zoe.text("browse-list"), /Hey Jude.*The Beatles/);
@@ -225,6 +233,11 @@ try {
   await zoe.click('#tabs button[data-tab="line"]');
   await waitFor(async () => (await zoe.text("now")).includes("Walk Up"), "someone singing");
   await waitFor(async () => (await zoe.text("place")) === "You're up next!", "my place");
+  // Each of Zoë's turns, with its song.
+  assert.equal(await zoe.eval(`document.querySelectorAll('#line li').length`), await zoe.eval(`state.you.songs.length`));
+  assert.match(await zoe.text("line"), /Zoë\s*Hey Jude — The Beatles[\s\S]*Next/);
+  // 5 minutes left of the walk-up's song, then 4 for Hey Jude.
+  assert.match(await zoe.text("line"), /Halo — Beyoncé\s*You\s*~9 min/);
   await zoe.shot("5-line.png");
 
   // Show the KJ.

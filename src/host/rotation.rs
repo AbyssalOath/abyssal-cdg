@@ -179,6 +179,12 @@ pub struct Options {
     /// off so the quick on/off switch doesn't forget it.
     #[serde(default = "default_delay")]
     pub auto_advance_delay: u32,
+    /// With auto-advance on, the pause between one song ending and the
+    /// next singer's starting, when someone is already up (0: straight
+    /// on). The countdown above is for the first singer of the night, or
+    /// the first after a break with nobody up. Added in 0.3.9.
+    #[serde(default)]
+    pub gap_secs: u32,
     /// Warn when a song was already sung tonight.
     #[serde(default = "yes")]
     pub warn_repeats: bool,
@@ -208,6 +214,7 @@ impl Default for Options {
             max_queued: None,
             auto_advance_secs: Some(DEFAULT_AUTO_ADVANCE_SECS),
             auto_advance_delay: DEFAULT_AUTO_ADVANCE_SECS,
+            gap_secs: 0,
             warn_repeats: true,
             duet_counts_for_both: false,
         }
@@ -514,6 +521,39 @@ impl Show {
             }
         }
         out
+    }
+
+    /// Every queued song in the order it should come up: [`Show::upcoming`]
+    /// (the next round), then, in round-robin styles, further rounds the
+    /// same way round until everyone's songs are placed. Away singers'
+    /// songs aren't in it. For the phones' Line-up.
+    pub fn line_up(&self) -> Vec<Turn> {
+        let mut out = self.upcoming();
+        if !matches!(self.style, Style::RoundRobinFairEntry | Style::RoundRobin) {
+            return out;
+        }
+        let per_turn = self.options.songs_per_turn.clamp(1, 2);
+        let mut used: Vec<EntryId> = out.iter().map(|t| t.entry).collect();
+        loop {
+            let before = out.len();
+            for sid in self.cycle_from_after() {
+                let Some(s) = self.singer(sid).filter(|s| !s.away) else {
+                    continue;
+                };
+                for _ in 0..per_turn {
+                    if let Some(e) = s.queue.iter().find(|e| !used.contains(&e.id)) {
+                        out.push(Turn {
+                            singer: sid,
+                            entry: e.id,
+                        });
+                        used.push(e.id);
+                    }
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
     }
 
     /// What starts when the operator presses "Start next" (`None` in
@@ -1058,6 +1098,32 @@ mod tests {
         let who = sh.start_next().map(|c| c.singer).expect("someone is up");
         sh.finish_current(true);
         sh.singer(who).unwrap().name.clone()
+    }
+
+    #[test]
+    fn the_line_up_goes_round_until_every_song_is_placed() {
+        let (mut sh, ids) = show_with(Style::RoundRobin, &["A", "B", "C"], 2);
+        add(&mut sh, "D", 3);
+        assert_eq!(upcoming(&sh), ["A", "B", "C", "D"]);
+        assert_eq!(
+            names(&sh, &sh.line_up()),
+            ["A", "B", "C", "D", "A", "B", "C", "D", "D"]
+        );
+        // Each song once, in each singer's own order.
+        let line = sh.line_up();
+        let mut seen: Vec<EntryId> = line.iter().map(|t| t.entry).collect();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), 9);
+        // Two songs a turn.
+        sh.options.songs_per_turn = 2;
+        assert_eq!(
+            names(&sh, &sh.line_up()),
+            ["A", "A", "B", "B", "C", "C", "D", "D", "D"]
+        );
+        // Someone on a break isn't in it.
+        sh.singers.iter_mut().find(|s| s.id == ids[1]).unwrap().away = true;
+        assert!(!names(&sh, &sh.line_up()).contains(&"B".to_string()));
     }
 
     #[test]

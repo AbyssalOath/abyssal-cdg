@@ -157,6 +157,10 @@ a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-he
 .artist-head h2 { margin: 2px 0 0; overflow-wrap: anywhere; }
 .artist-head p { margin: 2px 0 0; }
 .list li.artist { cursor: pointer; }
+.letters button.all { grid-column: span 2; }
+.list li.letter-head { font-weight: 700; color: var(--accent); padding-top: 16px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.list li.more { min-height: 1px; padding: 0; border: 0; }
+.when { color: var(--weak); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .list li.artist .count { color: var(--weak); font-size: 14px; font-variant-numeric: tabular-nums; }
 .list li.artist .go { color: var(--weak); font-size: 22px; line-height: 1; }
 
