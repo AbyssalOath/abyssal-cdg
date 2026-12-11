@@ -1057,7 +1057,9 @@ mod tests {
 
     #[test]
     fn plays_in_the_singers_key_and_changes_tempo_mid_song() {
-        let _sound = crate::test_support::sound_output_lock();
+        let Some(_sound) = crate::test_support::sound_output_lock() else {
+            return;
+        };
         let d = TempDir::new("pl-key");
         let cdg = d.file("A - B.cdg", &tiny_cdg());
         let wav = d.file("A - B.wav", &tone_wav(6.0));
@@ -1297,7 +1299,9 @@ mod tests {
 
     #[test]
     fn music_tracks_load_off_the_ui_thread() {
-        let _sound = crate::test_support::sound_output_lock();
+        let Some(_sound) = crate::test_support::sound_output_lock() else {
+            return;
+        };
         let mut p = Player::default();
         p.music_play(fixture("tone-440hz-1s.mp3"), 0.0);
         assert!(p.music_active() && p.music_title().is_none());
