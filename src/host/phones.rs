@@ -170,7 +170,24 @@ pub struct Rules {
     pub approve_new: bool,
     /// Song requests are open (the host can pause them).
     pub accepting: bool,
+    /// Guests can ask for songs that aren't in the library.
+    pub asks: bool,
 }
+
+/// A song a guest asked for (not in the library), for the host's list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewAsk {
+    pub artist: String,
+    pub title: String,
+    pub note: String,
+    /// The guest's name, unless they asked to stay anonymous.
+    pub from: Option<String>,
+}
+
+/// Song requests (for songs not in the library) a guest can send: a few at
+/// once, then one a minute.
+const ASK_BURST: f64 = 3.0;
+const ASK_EVERY: Duration = Duration::from_secs(60);
 
 /// Who a message is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,6 +261,13 @@ pub struct RoomLogic {
     library: Option<PhoneLibrary>,
     /// The room's name, shown on phones.
     pub room_name: String,
+    /// The host's own song request page (checked with
+    /// `protocol::web_link`), which phones open instead of asking here.
+    pub ask_link: Option<String>,
+    ask_buckets: HashMap<GuestId, Bucket>,
+    /// Song requests that came in, for the host's list (see
+    /// [`RoomLogic::take_asks`]).
+    asked: Vec<NewAsk>,
 }
 
 fn ack(r: &str, res: Result<(), Why>) -> ToPhone {
@@ -265,6 +289,9 @@ impl RoomLogic {
             sent_you: HashMap::new(),
             library: None,
             room_name: room_name.to_string(),
+            ask_link: None,
+            ask_buckets: HashMap::new(),
+            asked: Vec::new(),
         }
     }
 
@@ -425,7 +452,8 @@ impl RoomLogic {
                 FromPhone::Queue { r, .. }
                 | FromPhone::Remove { r, .. }
                 | FromPhone::Move { r, .. }
-                | FromPhone::Away { r, .. } => reply(ack(r, Err(Why::Slow))),
+                | FromPhone::Away { r, .. }
+                | FromPhone::Ask { r, .. } => reply(ack(r, Err(Why::Slow))),
                 _ => Vec::new(),
             };
         }
@@ -519,7 +547,93 @@ impl RoomLogic {
                 |_, _, sid, show| show.set_away(sid, on).map_err(|_| Why::NotYours),
                 show,
             ),
+            FromPhone::Ask {
+                r,
+                artist,
+                title,
+                note,
+                anonymous,
+            } => self.ask(conn, &r, artist, title, note, anonymous, rules, now),
         }
+    }
+
+    /// A request for a song that isn't in the library: from an admitted
+    /// guest, cleaned like a name, rate limited, never recorded twice.
+    #[allow(clippy::too_many_arguments)]
+    fn ask(
+        &mut self,
+        conn: &str,
+        r: &str,
+        artist: String,
+        title: String,
+        note: String,
+        anonymous: bool,
+        rules: Rules,
+        now: Instant,
+    ) -> Vec<Out> {
+        let to = To::Conn(conn.to_string());
+        if r.is_empty() || r.len() > 64 {
+            return Vec::new();
+        }
+        let Some(gid) = self.conns.get(conn).and_then(|c| c.guest) else {
+            return vec![Out::Send(to, ack(r, Err(Why::NotJoined)))];
+        };
+        if let Some((_, ok, why)) = self
+            .seen
+            .get(&gid)
+            .and_then(|q| q.iter().find(|(id, _, _)| id == r))
+        {
+            let res = if *ok {
+                Ok(())
+            } else {
+                Err(why.unwrap_or(Why::EmptyAsk))
+            };
+            return vec![Out::Send(to, ack(r, res))];
+        }
+        let res = (|| {
+            let g = self.guests.get(gid).ok_or(Why::NotJoined)?;
+            match g.state {
+                GuestState::In => {}
+                GuestState::Pending { .. } => return Err(Why::Pending),
+                GuestState::Kicked => return Err(Why::Kicked),
+                GuestState::Declined => return Err(Why::Declined),
+            }
+            if !rules.asks || self.ask_link.is_some() {
+                return Err(Why::AsksOff);
+            }
+            use super::asks::{MAX_NOTE_CHARS, MAX_SONG_CHARS};
+            let artist = super::protocol::clean_text(&artist, MAX_SONG_CHARS);
+            let title = super::protocol::clean_text(&title, MAX_SONG_CHARS);
+            if artist.is_empty() && title.is_empty() {
+                return Err(Why::EmptyAsk);
+            }
+            let from = (!anonymous).then(|| g.name.clone());
+            let bucket = self
+                .ask_buckets
+                .entry(gid)
+                .or_insert_with(|| Bucket::full(ASK_BURST, now));
+            if !bucket.take(ASK_BURST, 1.0 / ASK_EVERY.as_secs_f64(), now) {
+                return Err(Why::Slow);
+            }
+            self.asked.push(NewAsk {
+                artist,
+                title,
+                note: super::protocol::clean_text(&note, MAX_NOTE_CHARS),
+                from,
+            });
+            Ok(())
+        })();
+        let q = self.seen.entry(gid).or_default();
+        q.push_back((r.to_string(), res.is_ok(), res.err()));
+        while q.len() > REMEMBER_REQUESTS {
+            q.pop_front();
+        }
+        vec![Out::Send(to, ack(r, res))]
+    }
+
+    /// The song requests that came in since last time.
+    pub fn take_asks(&mut self) -> Vec<NewAsk> {
+        std::mem::take(&mut self.asked)
     }
 
     /// A request that changes the show: only from an admitted guest, never
@@ -743,7 +857,7 @@ impl RoomLogic {
         }
     }
 
-    fn rotation(show: &Show, rules: Rules) -> ToPhone {
+    fn rotation(&self, show: &Show, rules: Rules) -> ToPhone {
         let now = show.current().map(|c| NowSinging {
             name: show
                 .singer(c.singer)
@@ -771,6 +885,8 @@ impl RoomLogic {
             now,
             up,
             paused: !rules.accepting,
+            ask: rules.asks && self.ask_link.is_none(),
+            ask_link: self.ask_link.clone().filter(|_| rules.asks),
         }
     }
 
@@ -782,7 +898,7 @@ impl RoomLogic {
             self.sent_rotation = None;
             return out;
         }
-        let rot = Self::rotation(show, rules);
+        let rot = self.rotation(show, rules);
         if self.sent_rotation.as_ref() != Some(&rot) {
             out.push(Out::Send(To::All, rot.clone()));
             self.sent_rotation = Some(rot);
@@ -1403,6 +1519,7 @@ mod tests {
     const OPEN: Rules = Rules {
         approve_new: false,
         accepting: true,
+        asks: true,
     };
 
     struct T {
@@ -1682,6 +1799,102 @@ mod tests {
             o,
             Out::Send(To::All, ToPhone::Rotation { paused: true, .. })
         )));
+    }
+
+    #[test]
+    fn guests_ask_for_songs_that_arent_in_the_library() {
+        let mut t = T::new();
+        // Phones learn they can ask (and nothing else) from the rotation.
+        t.join("a", "Ann");
+        let rot = t.logic.refresh(&t.show, t.rules);
+        assert!(rot.iter().any(|o| matches!(
+            o,
+            Out::Send(
+                To::All,
+                ToPhone::Rotation {
+                    ask: true,
+                    ask_link: None,
+                    ..
+                }
+            )
+        )));
+        // A request, cleaned, with the guest's name.
+        let out = t.send(
+            "a",
+            r#"{"t":"ask","r":"k1","artist":"  Toto\u202e ","title":"Rosanna","note":"live\nplease"}"#,
+        );
+        assert_eq!(acks(&out), vec![(true, None)]);
+        // The same request again (a retry): answered, not recorded twice.
+        let again = t.send(
+            "a",
+            r#"{"t":"ask","r":"k1","artist":"Toto","title":"Rosanna"}"#,
+        );
+        assert_eq!(acks(&again), vec![(true, None)]);
+        // Anonymous, and empty.
+        t.send(
+            "a",
+            r#"{"t":"ask","r":"k2","title":"Hold the Line","anonymous":true}"#,
+        );
+        let empty = t.send("a", r#"{"t":"ask","r":"k3","artist":" ","title":"\u200b"}"#);
+        assert_eq!(acks(&empty), vec![(false, Some(Why::EmptyAsk))]);
+        let asked = t.logic.take_asks();
+        assert_eq!(
+            asked,
+            vec![
+                NewAsk {
+                    artist: "Toto".into(),
+                    title: "Rosanna".into(),
+                    note: "live please".into(),
+                    from: Some("Ann".into()),
+                },
+                NewAsk {
+                    artist: String::new(),
+                    title: "Hold the Line".into(),
+                    note: String::new(),
+                    from: None,
+                },
+            ]
+        );
+        assert!(t.logic.take_asks().is_empty());
+        // Long text is cut short.
+        let long = "x".repeat(500);
+        t.now += Duration::from_secs(120);
+        t.send(
+            "a",
+            &format!(r#"{{"t":"ask","r":"k4","artist":"{long}","note":"{long}"}}"#),
+        );
+        let a = t.logic.take_asks().remove(0);
+        assert_eq!(a.artist.chars().count(), super::super::asks::MAX_SONG_CHARS);
+        assert_eq!(a.note.chars().count(), super::super::asks::MAX_NOTE_CHARS);
+        // A few at once, then one a minute.
+        let mut ok = 0;
+        for i in 0..6 {
+            let out = t.send("a", &format!(r#"{{"t":"ask","r":"f{i}","title":"S{i}"}}"#));
+            if acks(&out)[0].0 {
+                ok += 1;
+            } else {
+                assert_eq!(acks(&out)[0].1, Some(Why::Slow));
+            }
+        }
+        assert_eq!(ok, 2, "3 in the burst, one used above");
+        // Not before being let in.
+        t.rules.approve_new = true;
+        t.join("b", "Bo");
+        let out = t.send("b", r#"{"t":"ask","r":"p1","title":"X"}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::Pending))]);
+        // Turned off, or the host has their own page: phones are told, and
+        // asking here is refused.
+        t.rules.asks = false;
+        let out = t.send("a", r#"{"t":"ask","r":"o1","title":"X"}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::AsksOff))]);
+        t.rules.asks = true;
+        t.logic.ask_link = Some("https://example.com/req".into());
+        let rot = t.logic.refresh(&t.show, t.rules);
+        assert!(rot.iter().any(|o| matches!(o,
+            Out::Send(To::All, ToPhone::Rotation { ask: false, ask_link: Some(l), .. })
+                if l == "https://example.com/req")));
+        let out = t.send("a", r#"{"t":"ask","r":"o2","title":"X"}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::AsksOff))]);
     }
 
     #[test]
@@ -2079,11 +2292,16 @@ mod tests {
         let rules = Rules {
             approve_new: false,
             accepting: true,
+            asks: true,
         };
         let t = Instant::now();
+        let mut asks = Vec::new();
         while t.elapsed() < Duration::from_secs(secs) {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);
+            asks.extend(p.logic.take_asks().into_iter().map(|a| {
+                serde_json::json!({"artist": a.artist, "title": a.title, "note": a.note, "from": a.from})
+            }));
             std::thread::sleep(Duration::from_millis(20));
         }
         let summary: Vec<serde_json::Value> = show
@@ -2102,6 +2320,7 @@ mod tests {
             serde_json::to_string_pretty(&serde_json::json!({
                 "singers": summary,
                 "guests": p.logic.guests.list.iter().map(|g| &g.name).collect::<Vec<_>>(),
+                "asks": asks,
             }))
             .unwrap(),
         )

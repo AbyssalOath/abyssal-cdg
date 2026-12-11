@@ -37,19 +37,51 @@ pub enum Screen<'a> {
 
 const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
 
-/// The codes guests scan between songs.
+/// One QR code guests can scan, with what it's for.
 #[derive(Clone, Copy)]
-pub struct JoinCodes<'a> {
-    /// The phone room.
-    pub room: &'a TextureHandle,
-    /// "Join the Wi-Fi", if the host set one up.
-    pub wifi: Option<&'a TextureHandle>,
+pub struct Card<'a> {
+    pub qr: &'a TextureHandle,
+    pub caption: &'a str,
+}
+
+/// A corner of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+/// The codes guests scan between songs (never over a song's picture), in
+/// reading order, and how they look.
+pub struct Codes<'a> {
+    pub cards: Vec<Card<'a>>,
+    /// A phone room is open (the idle screen then says to scan).
+    pub room_open: bool,
+    /// Each code's size, in percent of the screen's height.
+    pub size_pct: u8,
+    /// The white card's brightness, in percent.
+    pub brightness_pct: u8,
+    pub corner: Corner,
+}
+
+impl Codes<'_> {
+    #[cfg(test)]
+    pub fn none() -> Codes<'static> {
+        Codes {
+            cards: Vec::new(),
+            room_open: false,
+            size_pct: 22,
+            brightness_pct: 100,
+            corner: Corner::BottomRight,
+        }
+    }
 }
 
 /// Draws the screen into `rect`. Text sizes follow the rect's height, so it
-/// reads the same on the TV and in the little preview. `join`: the phone
-/// room's QR code (and the Wi-Fi's), if a room is open.
-pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, join: Option<JoinCodes>) {
+/// reads the same on the TV and in the little preview.
+pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes) {
     // Nothing spills outside the screen (the operator's preview is small).
     let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, 0.0, Color32::BLACK);
@@ -142,7 +174,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, join: Option<J
                 painter.text(
                     c,
                     Align2::CENTER_CENTER,
-                    if join.is_some() {
+                    if codes.room_open {
                         "Scan the code to pick a song!"
                     } else {
                         "Ask the host to put your name down!"
@@ -179,58 +211,87 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, join: Option<J
             }
         }
     }
-    if let Some(codes) = join {
-        if !matches!(screen, Screen::Picture { .. }) {
-            let font = FontId::proportional((h * 0.032).max(5.0));
-            match codes.wifi {
-                Some(wifi) => {
-                    draw_code_card(painter, rect, 1, wifi, "1. Join the Wi-Fi", &font);
-                    draw_code_card(painter, rect, 0, codes.room, "2. Pick songs", &font);
-                }
-                None => draw_code_card(painter, rect, 0, codes.room, "Scan to pick songs", &font),
-            }
-        }
+    if !codes.cards.is_empty() && !matches!(screen, Screen::Picture { .. }) {
+        draw_cards(painter, rect, codes);
     }
 }
 
-/// A QR code on a white card in the bottom-right corner (`slot` 0), or
-/// the next one to its left (`slot` 1), with a line saying what it's for.
-fn draw_code_card(
-    painter: &egui::Painter,
-    rect: Rect,
-    slot: usize,
-    qr: &TextureHandle,
-    caption: &str,
-    font: &FontId,
-) {
+/// Where each card goes: a row in the chosen corner, in reading order,
+/// shrunk if the row would reach past the middle of the screen (where the
+/// names are). Returns the codes' rects (inside their cards) and the side.
+pub fn card_layout(rect: Rect, n: usize, size_pct: u8, corner: Corner) -> (Vec<Rect>, f32) {
     let h = rect.height();
-    let side = (h * 0.26).max(24.0);
+    let margin = h * 0.03;
+    let mut side = (h * size_pct as f32 / 100.0).max(24.0);
+    let pad_of = |side: f32| side * 0.06;
+    let caption_of = |h: f32| (h * 0.032).max(5.0) * 1.5;
+    let row_width =
+        |side: f32| n as f32 * (side + pad_of(side) * 2.0) + (n.saturating_sub(1)) as f32 * margin;
+    let room = rect.width() * 0.45 - margin;
+    if row_width(side) > room {
+        // Each card is `side` plus 12% padding; the gaps between them don't
+        // shrink.
+        let gaps = n.saturating_sub(1) as f32 * margin;
+        side = ((room - gaps) / (n as f32 * 1.12)).max(24.0);
+    }
+    let pad = pad_of(side);
+    let card_w = side + pad * 2.0;
+    let card_h = side + pad * 2.0 + caption_of(h);
+    let x0 = match corner {
+        Corner::BottomRight | Corner::TopRight => rect.right() - margin - row_width(side),
+        Corner::BottomLeft | Corner::TopLeft => rect.left() + margin,
+    };
+    let y = match corner {
+        Corner::BottomRight | Corner::BottomLeft => rect.bottom() - margin - card_h,
+        Corner::TopRight | Corner::TopLeft => rect.top() + margin,
+    };
+    let cards = (0..n)
+        .map(|i| {
+            Rect::from_min_size(
+                egui::pos2(x0 + i as f32 * (card_w + margin), y),
+                egui::vec2(card_w, card_h),
+            )
+        })
+        .collect();
+    (cards, side)
+}
+
+fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes) {
+    let h = rect.height();
+    let font = FontId::proportional((h * 0.032).max(5.0));
+    let (cards, side) = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner);
     let pad = side * 0.06;
-    let caption_h = font.size * 1.5;
-    let width = side + pad * 2.0;
-    let card = Rect::from_min_size(
-        rect.right_bottom()
-            - egui::vec2(
-                (width + h * 0.03) * (slot as f32 + 1.0),
-                side + pad * 2.0 + caption_h + h * 0.03,
-            ),
-        egui::vec2(width, side + pad * 2.0 + caption_h),
-    );
-    painter.rect_filled(card, pad, Color32::WHITE);
-    let code = Rect::from_min_size(card.min + egui::vec2(pad, pad), egui::vec2(side, side));
-    painter.image(
-        qr.id(),
-        code,
-        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
-    painter.text(
-        egui::pos2(card.center().x, code.bottom() + caption_h * 0.45),
-        Align2::CENTER_CENTER,
-        caption,
-        font.clone(),
-        Color32::BLACK,
-    );
+    // Dimming the white card dims the code's light squares with it; the
+    // dark ones stay black, so it still reads.
+    let level = (255.0 * codes.brightness_pct.min(100) as f32 / 100.0).round() as u8;
+    let paper = Color32::from_gray(level);
+    for (card, c) in cards.into_iter().zip(&codes.cards) {
+        painter.rect_filled(card, pad, paper);
+        let code = Rect::from_min_size(card.min + egui::vec2(pad, pad), egui::vec2(side, side));
+        painter.image(
+            c.qr.id(),
+            code,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            paper,
+        );
+        // The caption, made smaller if it's wider than its card.
+        let mut f = font.clone();
+        let fits = card.width() - pad * 2.0;
+        let w = painter
+            .layout_no_wrap(c.caption.to_string(), f.clone(), Color32::BLACK)
+            .size()
+            .x;
+        if w > fits {
+            f.size = (f.size * fits / w).max(4.0);
+        }
+        painter.text(
+            egui::pos2(card.center().x, (code.bottom() + card.bottom()) / 2.0),
+            Align2::CENTER_CENTER,
+            c.caption,
+            f,
+            Color32::BLACK,
+        );
+    }
 }
 
 #[cfg(test)]
@@ -246,7 +307,7 @@ mod tests {
                 &p,
                 Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0)),
                 screen,
-                None,
+                &Codes::none(),
             );
         });
         out.textures_delta.clear();
@@ -287,5 +348,21 @@ mod tests {
             error: Some("No picture"),
         };
         assert_eq!(shapes_for(&pic), 1);
+    }
+
+    #[test]
+    fn codes_go_in_their_corner_and_never_reach_the_middle() {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let (one, side) = card_layout(screen, 1, 22, Corner::BottomRight);
+        assert!((side - 1080.0 * 0.22).abs() < 0.5);
+        assert!(one[0].right() < 1920.0 && one[0].bottom() < 1080.0);
+        assert!(one[0].left() > 960.0);
+        let (tl, _) = card_layout(screen, 2, 22, Corner::TopLeft);
+        assert!(tl[0].left() < tl[1].left(), "reading order");
+        assert!(tl[0].top() < 100.0 && tl[1].right() < 960.0);
+        // Three big codes: shrunk to stay out of the middle.
+        let (three, side) = card_layout(screen, 3, 35, Corner::BottomLeft);
+        assert!(side < 1080.0 * 0.35);
+        assert!(three[2].right() <= 1920.0 * 0.45 + 1.0);
     }
 }

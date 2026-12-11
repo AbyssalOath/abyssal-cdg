@@ -167,6 +167,19 @@ try {
   await zoe.shot("6-card.png");
   await zoe.click("#card");
 
+  // Asking for a song that isn't in the list.
+  await zoe.type("search", "Rosanna");
+  await waitFor(async () => (await zoe.text("lib-status")) === "No songs match.", "no match");
+  assert.ok(await zoe.visible("ask-box"));
+  await zoe.click("#ask-open");
+  assert.equal(await zoe.eval(`document.getElementById('ask-title').value`), "Rosanna");
+  await zoe.eval(`document.getElementById('ask-artist').value = 'Toto'`);
+  await zoe.eval(`document.getElementById('ask-note').value = 'the live one'`);
+  await zoe.shot("6b-ask.png");
+  await zoe.click("#ask-form button[type=submit]");
+  await waitFor(async () => (await zoe.text("toast")).includes("Sent to the KJ"), "the request sent");
+  assert.equal(await zoe.visible("ask-sheet"), false);
+
   // Offline: the request waits in the outbox, then goes once (and only
   // once) when the connection is back.
   await zoe.offline(true);
@@ -225,6 +238,7 @@ try {
   // Hey Jude moved up; Halo; then Bohemian Rhapsody (sent from the outbox once).
   assert.deepEqual(z.songs, [5, 4, 1]);
   assert.deepEqual(result.guests, ["Zoë"]);
+  assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
   console.log("PASS", JSON.stringify(result));
 } finally {
   browser.close();

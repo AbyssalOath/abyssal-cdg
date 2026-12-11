@@ -171,9 +171,14 @@ pub struct Options {
     #[serde(default)]
     pub max_queued: Option<u32>,
     /// Start the next song by itself after this many seconds of "Up next"
-    /// (`None` = wait for the operator).
+    /// (`None` = wait for the operator). On for a new night; a night saved
+    /// before 0.3.6 keeps what it had.
     #[serde(default)]
     pub auto_advance_secs: Option<u32>,
+    /// The delay auto-advance uses when it's turned on, kept while it's
+    /// off so the quick on/off switch doesn't forget it.
+    #[serde(default = "default_delay")]
+    pub auto_advance_delay: u32,
     /// Warn when a song was already sung tonight.
     #[serde(default = "yes")]
     pub warn_repeats: bool,
@@ -184,6 +189,11 @@ pub struct Options {
 
 fn one() -> u8 {
     1
+}
+/// Seconds of "Up next" before auto-advance starts the song.
+pub const DEFAULT_AUTO_ADVANCE_SECS: u32 = 30;
+fn default_delay() -> u32 {
+    DEFAULT_AUTO_ADVANCE_SECS
 }
 fn yes() -> bool {
     true
@@ -196,7 +206,8 @@ impl Default for Options {
             join_at: JoinAt::End,
             songs_per_turn: 1,
             max_queued: None,
-            auto_advance_secs: None,
+            auto_advance_secs: Some(DEFAULT_AUTO_ADVANCE_SECS),
+            auto_advance_delay: DEFAULT_AUTO_ADVANCE_SECS,
             warn_repeats: true,
             duet_counts_for_both: false,
         }
@@ -1310,6 +1321,22 @@ mod tests {
         assert!(!sh.sung_tonight(&s));
         sing(&mut sh);
         assert!(sh.sung_tonight(&s));
+    }
+
+    #[test]
+    fn a_night_saved_before_auto_advance_was_on_by_default_keeps_its_setting() {
+        let mut v = serde_json::to_value(Options::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("auto_advance_delay");
+        o.insert("auto_advance_secs".into(), serde_json::Value::Null);
+        let old: Options = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(old.auto_advance_secs, None);
+        assert_eq!(old.auto_advance_delay, DEFAULT_AUTO_ADVANCE_SECS);
+        v.as_object_mut()
+            .unwrap()
+            .insert("auto_advance_secs".into(), 45.into());
+        let on: Options = serde_json::from_value(v).unwrap();
+        assert_eq!(on.auto_advance_secs, Some(45));
     }
 
     #[test]

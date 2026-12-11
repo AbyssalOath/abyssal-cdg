@@ -63,6 +63,74 @@ pub struct PhonePrefs {
     /// Optional "join the Wi-Fi" QR code, shown next to the room's code.
     pub wifi_name: String,
     pub wifi_password: String,
+    /// Guests can ask, from their phones, for songs that aren't in the
+    /// library (listed in 📝 Requests).
+    pub asks: bool,
+    /// The host's own song request page, if they have one: phones open it
+    /// instead of asking here, and the singer screen can show its code.
+    pub ask_link: String,
+    /// Show the request page's QR code on the singer screen between songs
+    /// (even with no phone room open).
+    pub ask_link_on_screen: bool,
+    /// The caption under that code.
+    pub ask_link_caption: String,
+    /// How the QR codes look on the singer screen.
+    pub qr: QrLook,
+}
+
+/// Size, brightness and place of the QR codes on the singer screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct QrLook {
+    /// Each code's size, in percent of the screen's height.
+    pub size_pct: u8,
+    /// How bright the white card is, in percent (dimmer suits a dark room;
+    /// too dim and phones can't read it).
+    pub brightness_pct: u8,
+    pub corner: QrCorner,
+}
+
+pub const QR_SIZE_RANGE: std::ops::RangeInclusive<u8> = 10..=35;
+pub const QR_BRIGHTNESS_RANGE: std::ops::RangeInclusive<u8> = 25..=100;
+
+impl Default for QrLook {
+    fn default() -> Self {
+        QrLook {
+            size_pct: 22,
+            brightness_pct: 100,
+            corner: QrCorner::BottomRight,
+        }
+    }
+}
+
+impl QrLook {
+    /// Within the ranges the settings offer (a hand-edited file can't make
+    /// a code too small or dark to scan).
+    pub fn clamped(self) -> QrLook {
+        QrLook {
+            size_pct: self
+                .size_pct
+                .clamp(*QR_SIZE_RANGE.start(), *QR_SIZE_RANGE.end()),
+            brightness_pct: self
+                .brightness_pct
+                .clamp(*QR_BRIGHTNESS_RANGE.start(), *QR_BRIGHTNESS_RANGE.end()),
+            corner: self.corner,
+        }
+    }
+}
+
+/// Which corner of the singer screen the QR codes are in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QrCorner {
+    #[default]
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+    /// Moves round the corners every minute, so it never covers the same
+    /// spot for long.
+    Moving,
 }
 
 impl Default for PhonePrefs {
@@ -78,9 +146,16 @@ impl Default for PhonePrefs {
             local_address: String::new(),
             wifi_name: String::new(),
             wifi_password: String::new(),
+            asks: true,
+            ask_link: String::new(),
+            ask_link_on_screen: true,
+            ask_link_caption: DEFAULT_ASK_CAPTION.to_string(),
+            qr: QrLook::default(),
         }
     }
 }
+
+pub const DEFAULT_ASK_CAPTION: &str = "Request a song";
 
 impl PhonePrefs {
     /// The chosen relay's address, if it's set up.
@@ -94,6 +169,14 @@ impl PhonePrefs {
             RelayChoice::Cloudflare => self.cloudflare.as_ref().map(|c| c.url.clone()),
             RelayChoice::Local => None,
         }
+    }
+
+    /// The host's own song request page, if it's set, a usable web
+    /// address, and asking for songs is turned on.
+    pub fn ask_link(&self) -> Option<String> {
+        self.asks
+            .then(|| super::protocol::web_link(&self.ask_link))
+            .flatten()
     }
 
     /// The "join the Wi-Fi" QR code's text, if the host set one up.
@@ -190,6 +273,12 @@ pub struct PlayerPrefs {
     /// Height video is decoded at: 720 or 1080.
     #[serde(default = "hd")]
     pub video_height: u32,
+    /// Where the singer screen's window was last (its top-left corner,
+    /// in screen points), so it opens on the same monitor - the TV - next
+    /// time. Not every system lets an app place its windows (Wayland
+    /// doesn't); there it opens where the system puts it.
+    #[serde(default)]
+    pub screen_pos: Option<[f32; 2]>,
 }
 
 fn full_volume() -> f32 {
@@ -206,6 +295,7 @@ impl Default for PlayerPrefs {
             volume: 1.0,
             device: None,
             video_height: 720,
+            screen_pos: None,
         }
     }
 }
@@ -238,7 +328,8 @@ impl HostSettings {
 }
 
 /// "Turn off and remove Host data": deletes host mode's own files (song
-/// numbers, name fixes, library folder list) and returns the settings to
+/// numbers, name fixes, library folder list, the night, phone keys, the
+/// song requests list) and returns the settings to
 /// keep - off, with the prompt marked as shown so it doesn't pop up again.
 /// Never touches the user's song files.
 pub fn remove_data(dir: Option<&Path>) -> HostSettings {
@@ -249,6 +340,8 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         super::cache::remove(dir);
         let _ = std::fs::remove_file(dir.join(super::phones::PHONES_FILENAME));
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::phones::PHONES_FILENAME)));
+        let _ = std::fs::remove_file(dir.join(super::asks::ASKS_FILENAME));
+        let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::asks::ASKS_FILENAME)));
     }
     let kept = HostSettings {
         enabled: false,
@@ -293,6 +386,8 @@ mod tests {
         std::fs::write(d.0.join(STORE_FILENAME), "{}").unwrap();
         let cache = d.0.join(crate::host::cache::CACHE_FILENAME);
         std::fs::write(&cache, "{}").unwrap();
+        let asks = d.0.join(crate::host::asks::ASKS_FILENAME);
+        std::fs::write(&asks, "{}").unwrap();
         HostSettings {
             enabled: true,
             prompt_shown: true,
@@ -309,6 +404,7 @@ mod tests {
         assert_eq!(HostSettings::load_from(Some(&d.0)), kept);
         assert!(!d.0.join(STORE_FILENAME).exists());
         assert!(!cache.exists(), "the library cache goes too");
+        assert!(!asks.exists(), "and the song requests");
         assert!(song.exists(), "song files are never touched");
         assert!(other.exists(), "editor files are never touched");
     }

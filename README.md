@@ -118,7 +118,9 @@ once you know your way around.
   your own Cloudflare account that the app sets up for you. With no
   internet, the app serves phones on its own Wi-Fi instead: unencrypted
   there, but only phones with the room's link get in, other websites
-  can't reach it, and it prefers your home network's address.
+  can't reach it, and it prefers your home network's address. Guests can
+  also ask for songs you don't have yet, kept in a list for you (or sent
+  to your own request page).
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
 **[HOST_MODE.md](HOST_MODE.md)**), and the newest

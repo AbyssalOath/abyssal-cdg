@@ -131,9 +131,18 @@ what a "vulnerability" can mean here.
     file paths, no host controls) is in scope. So is a name or song field that
     injects markup or script into the phone page or the desktop: the page sets all
     text with `textContent` under a strict Content-Security-Policy, and the desktop
-    strips control and invisible/bidi characters from names.
+    strips control and invisible/bidi characters from names and from requests for
+    songs that aren't in the library (which are also length-limited, and kept to
+    1,000). The host's own request page is the only link the desktop sends phones:
+    it must be an `http`/`https` address with no spaces or HTML characters, is
+    checked again on the phone, and opens in a new tab with `noopener`.
+  - *The song requests export.* Guests type the songs in the **📝 Requests** list,
+    and the host can export it as `.csv`. Fields starting with `=`, `+`, `-`, `@`,
+    a tab or a carriage return get a leading `'`, so a spreadsheet shows them as text
+    rather than running a formula. A guest's text that runs as a formula when the
+    export is opened is in scope.
   - *Abuse limits.* Per-guest rate limits on the desktop (messages, song requests,
-    song-list downloads), size, guest-count and per-IP limits on the relay, and
+    requests for songs not in the library, song-list downloads), size, guest-count and per-IP limits on the relay, and
     deduplication of retried requests. A way for one phone to make the desktop
     unusable during a show is in scope.
   - *Accepted by design, not vulnerabilities:* **anyone holding the QR code or link

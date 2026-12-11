@@ -142,3 +142,8 @@ nav button.active { color: var(--accent); font-weight: 700; }
   background: #2d2747; border: 1px solid var(--line); border-radius: 12px;
   padding: 12px 14px; text-align: center;
 }
+.ask { margin: 22px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ask button, .ask a.button { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; }
+a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-height: 46px;
+  border-radius: 12px; border: 1px solid var(--accent); color: var(--accent); background: var(--panel); }
+#ask-form label.toggle { margin-bottom: 4px; }

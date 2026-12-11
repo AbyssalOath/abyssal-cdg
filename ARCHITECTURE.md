@@ -102,8 +102,8 @@ cdg_import.rs  Reads line and word timing back out of an existing `.cdg` file
              `apply_timing` matches them to the user's own lyrics by word count.
              No OCR.
 font.rs      Renders characters into CDG's 6x12 tile format (and 2x/3x/... scaled
-             variants) from the `font8x8` bitmap font, narrowing its 7-pixel
-             glyphs to the 6-pixel tile and falling back (Latin-1 set, hand-drawn
+             variants) from the `font8x8` bitmap font, narrowing its glyphs to
+             5 pixels so a blank column separates letters, and falling back (Latin-1 set, hand-drawn
              glyphs, plain stand-ins for curly quotes/dashes/accents) for
              characters the basic set lacks.
 fonts.rs     System font listing and loading (via `font-kit`) for the optional
@@ -239,9 +239,12 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   keyshift.rs  Key change and tempo: a phase vocoder (identity phase locking)
                plus a windowed-sinc resampler, over the song's whole audio on
                a background thread. Remembered per singer and song in rotation.rs.
-  display.rs   The singer screen window (lyrics, "Up next", countdown).
+  display.rs   The singer screen window (lyrics, "Up next", countdown) and the
+               QR code cards in their corner (size, brightness).
   night.rs     The operator's controls tying rotation, player and display
-               together; background-music fades.
+               together: auto-advance and the hold, the singer screen window
+               (fullscreen, remembered position, CD+G upscaling);
+               background-music fades.
   music.rs     Background music from folders (shuffle, fade, own thread).
   mediactl.rs  Background music from the user's own app: pause/resume/volume
                through MPRIS + PulseAudio/PipeWire (Linux), SMTC + WASAPI
@@ -253,7 +256,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   Phone requests (guests' phones -> a relay on the internet -> the desktop;
   the relay and the phone page are in `relay/`, see relay/README.md):
   protocol.rs  The versioned messages: the relay's envelope and the encrypted
-               app protocol inside it; name cleanup.
+               app protocol inside it; name and text cleanup, and checking the
+               host's own request page address.
   e2e.rs       Room secret/key, room ID (hash of the secret), AES-256-GCM
                sealing with room + direction as associated data.
   relay.rs     `RelayLink`: the WebSocket to the relay on its own thread
@@ -274,6 +278,9 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                `relay/` (built in with include_str!) through the API; token in
                the OS password store (`keyring`).
   qr.rs        The join QR code as an egui image.
+  asks.rs      Songs guests asked for that aren't in the library
+               (`host-requests.json`), and their CSV export.
+  asks_ui.rs   The Song requests window and its top-bar button.
 ```
 
 ## Data flow

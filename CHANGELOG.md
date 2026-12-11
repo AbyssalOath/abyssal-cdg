@@ -7,6 +7,81 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-11
+
+Changes from the first real test of Host mode: the night runs itself
+more, the QR codes on the TV can be made smaller and dimmer, guests can
+ask for songs you don't have, and CD+G lyrics no longer run together.
+
+### Added
+
+- **⏭ Auto** on the Host screen, next to **▶ Start next singer**: turns
+  the countdown to the next singer on and off in one click, to hold the
+  room for an announcement or a break.
+- **Song requests for songs you don't have.** When a guest's search
+  finds nothing, the phone offers **Ask for a song**: artist, title and
+  an optional note, with their name on it unless they untick **Put my
+  name on it**. Requests are listed in the new **📝 Requests** window on
+  the Host screen, kept between nights, with **Got it** ticks, **Delete
+  done** and **Export for a spreadsheet…** (`.csv`). Turn it off in
+  **⚙ Host settings → 📱 Phones → Songs you don't have**.
+- **Your own song request page.** Hosts who already take requests on a
+  web page can enter its address there: phones open that page instead,
+  and its QR code, with a caption you choose, can show on the singer
+  screen, even with no phone room open.
+- **QR code size, brightness and corner** for the singer screen: the
+  code's size from 10% to 35% of the screen's height, brightness 25% to 100%, any corner,
+  or **Moving** to the next corner every minute.
+- The **📱 Phones** window says when your Cloudflare relay is older than
+  the app, with a button to update it.
+
+### Changed
+
+- **The next singer starts by themselves after 30 seconds** on a new
+  night, including when someone queues a song while nothing is playing.
+  **Wait** holds that singer until you start them; after **⏹ Stop**,
+  **↩ Put back** or a song that won't play, the next singer also waits.
+  A night saved by 0.3.5 keeps the setting it had.
+- **⛶ Fullscreen is always on the Host screen**, and opens the singer
+  screen fullscreen if it's closed. The singer screen remembers where it
+  was (so it opens on the TV again), and moving the mouse over it shows
+  "Double-click or F11 for fullscreen" for a couple of seconds. The mouse
+  pointer stays hidden there otherwise.
+- **QR codes on the singer screen are a little smaller to begin with**
+  (22% of the screen's height, down from 26%), and each card's caption
+  shrinks to fit.
+- **CD+G lyrics are crisp on a big screen.** The singer screen scales a
+  CD+G picture up in whole steps before smoothing the last bit, instead
+  of stretching it unevenly.
+- **"Turn off and remove Host data"** also deletes the song requests
+  list (`host-requests.json`).
+
+### Fixed
+
+- **Letters in CD+G lyrics no longer touch.** Each letter now leaves a
+  blank pixel column before the next, in Host mode and in exported
+  `.cdg` files (which are therefore not byte-for-byte the same as
+  0.3.5's), so words are readable instead of running together. Wide
+  letters (M, W) are narrowed to fit. A clearer CD+G font is planned.
+
+### Security
+
+- Song requests are checked like the rest of the phone messages: guests
+  must be in the room, invisible and control characters are removed,
+  artist and title are cut to 100 characters and the note to 200, and a
+  guest can send three at once, then one a minute. The list keeps at
+  most 1,000.
+- The request page address must be an `http://` or `https://` address
+  with no spaces or HTML characters, and phones open it in a new tab
+  that can't reach the phone page.
+- The `.csv` export saves text that a spreadsheet would treat as a
+  formula (starting with `=`, `+`, `-`, `@`, a tab or a carriage return)
+  as plain text.
+
+### Dependencies
+
+- Added `chrono` (dates in the song requests list, in your local time).
+
 ## [0.3.5] - 2026-12-10
 
 Introduces **Host mode (beta)**: run a karaoke night from the same app

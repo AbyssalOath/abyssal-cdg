@@ -2405,10 +2405,13 @@ crate - genuinely a leaf module, the lowest layer in the whole project.
 
 **Purpose.** Renders a character into CD+G's native 6×12-pixel tile
 format, sourced from the `font8x8` crate's 8×8 bitmap glyphs. Many of
-those glyphs are 7 pixels wide, so `fit_to_six_columns` narrows each one
-to the tile's 6 columns (dropping empty edge columns first, otherwise
-merging the most similar adjacent pair - font8x8's 2px-thick strokes
-usually make that lossless).
+those glyphs are 7 pixels wide, and tiles sit edge to edge with no space
+between them, so `fit_glyph` narrows each one to `GLYPH_COLS` (5)
+columns and leaves the tile's 6th column blank as the gap between
+letters (dropping empty edge columns first, otherwise merging the most
+similar adjacent pair - font8x8's 2px-thick strokes usually make that
+nearly lossless). Up to 0.3.5 glyphs used all 6 columns, and letters
+touched their neighbours.
 
 **Key items:** `cdg_glyph_rows(ch)` - the fallback chain: font8x8's ASCII
 set, then its Latin-1 set (é, ñ, ü, ...), then hand-drawn extras (`…`),
@@ -3119,7 +3122,7 @@ singers, prints a songbook, and takes song requests from guests' phones.
 The user guide is [HOST_MODE.md](../HOST_MODE.md); this chapter and the
 next are about how it's built.
 
-All of it lives in one folder, `src/host/`, as 30 modules under one
+All of it lives in one folder, `src/host/`, as 31 modules under one
 parent, `host/mod.rs`. Three things keep it separate from the editor:
 
 - **It's a Cargo feature.** `main.rs` declares it as
@@ -3229,6 +3232,8 @@ Phones).
   commands to the library thread).
 - `SettingsTab` - the Host settings window's tabs: Library, Playback,
   Background music, Phones, Host mode.
+- The top bar's windows each live in their own module and are drawn
+  from here: Phones (`phones_ui.rs`) and Song requests (`asks_ui.rs`).
 
 **Gotcha:** some settings exist in two places. `HostSettings` (saved
 in `host.json`) holds the player, music and phone settings, and `Night`
@@ -3249,14 +3254,27 @@ whichever pattern its tab uses.
 `SavedRoot`s, `PlayerPrefs`, `MusicPrefs`, the songbook's options and
 `PhonePrefs`); `HostSettings::load_from`/`save_to`; `data_dir(app_id)`
 (the same folder `eframe` uses for the editor's files); and `remove_data`,
-which deletes `host-library.json`, the library cache, `show.json` and
-`host-phones.json`, and writes a fresh `host.json` with Host mode off
+which deletes `host-library.json`, the library cache, `show.json`,
+`host-phones.json` and `host-requests.json`, and writes a fresh `host.json` with Host mode off
 (remembering that the prompt was already shown, so it doesn't ask
 again).
 
+`PhonePrefs` also has the song request settings (`asks`, the host's own
+`ask_link` page, and whether and how its QR code shows), and `QrLook`,
+the size, brightness and `QrCorner` of the codes on the singer screen.
+`QrLook::clamped` keeps a hand-edited `host.json` within the sliders'
+ranges. `PlayerPrefs::screen_pos` is where the singer screen was last,
+so it opens there again.
+
 **Gotcha:** every field has `#[serde(default)]`, so a `host.json` from an
 older version (missing newer fields) still loads. Keep it that way when
-adding one.
+adding one. A field whose default isn't the type's own default needs
+`#[serde(default = "...")]` (or a struct-level `#[serde(default)]` with a
+`Default` impl), or an old file gets `false` or `0` where the app
+expects something else. The reverse is sometimes what you want:
+`Options` has no struct-level default, so a `show.json` saved before
+auto-advance was on by default still reads `auto_advance_secs: null`
+and keeps it off (a test checks this).
 
 ### The library: `library.rs`, `naming.rs`, `store.rs`, `worker.rs`
 
@@ -3409,6 +3427,12 @@ system clock, `Show` has a `clock: u64` that `tick()` bumps on every
 change, and "when" means "at which tick". Tests are then exact and
 repeatable: no sleeping, no "roughly 2 seconds later".
 
+`Options` holds the rotation settings, among them
+`auto_advance_secs: Option<u32>`, the countdown to the next singer
+(`None` = off). It's `Some(30)` by default, and `auto_advance_delay`
+remembers the number of seconds while it's off, so the **⏭ Auto**
+switch can turn it back on with the same delay.
+
 **Gotcha:** a singer joins the cycle when they queue their first song,
 not when their name is added. Someone who takes ten minutes to choose
 shouldn't find their newcomer slot already gone.
@@ -3509,18 +3533,36 @@ frames) works in the song's own time and never needs to know.
 
 ### `display.rs` - the singer screen
 
-**Purpose.** What the TV shows. `draw(painter, rect, screen, join)` draws
-one `Screen`: `Picture` (the song's picture, or why there isn't one),
-`UpNext` (singer, song, countdown) or `Idle` (the next few singers and
-the music playing). The same function draws the small preview in the
+**Purpose.** What the TV shows. `draw(painter, rect, screen, codes)`
+draws one `Screen`: `Picture` (the song's picture, or why there isn't
+one), `UpNext` (singer, song, countdown) or `Idle` (the next few singers
+and the music playing). The same function draws the small preview in the
 operator's window, so what the operator sees is what the room sees.
 
-`join` is the phone room's QR code texture, if a room is open and the
-host wants it shown. It's drawn in a corner of the `UpNext` and `Idle`
-screens, never over a song's picture.
+`codes` is a `Codes`: the QR code `Card`s to show (each a texture and a
+caption: the Wi-Fi code, the phone room's, the host's own request
+page), plus their size, brightness and `Corner`. They're drawn on the
+`UpNext` and `Idle` screens, never over a song's picture.
+`card_layout(rect, n, size_pct, corner)` works out where the cards go,
+shrinking them so a row of them never takes more than 45% of the
+screen's width; it's a pure function, so a test checks they stay in
+their corner for every screen shape. Brightness is a gray tint on the
+white card and the code, so the dark modules stay black and the code
+keeps its contrast.
 
 `night.rs` shows the singer screen in a separate egui viewport (a second
 OS window), which the operator drags onto the TV and makes fullscreen.
+It hides the mouse pointer over that window, shows a short "double-click
+or F11" hint when the pointer moves (`draw_screen_hint`), and records the
+window's position in `PlayerPrefs::screen_pos` while it isn't
+fullscreen, to open it there next time.
+
+**Gotcha:** CD+G pictures are 300x216 pixels. Stretched straight to a
+TV's size with nearest-neighbour, some source pixels become one screen
+pixel wider than others, and letters look uneven; smoothed instead,
+they blur. `night.rs` does both in turn: `upscale_pixels` repeats each
+pixel 3x3 (`PIXEL_ART_SCALE`), and the texture is then drawn with linear
+filtering, which only softens each pixel's edge.
 
 ### `night.rs` - the operator's controls
 
@@ -3533,7 +3575,8 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
 1. Handle player events (`player.poll()`): a song started, ended or
    failed. A failed song goes back into its singer's queue with a
    message for the operator.
-2. Run the auto-advance countdown, if one is set.
+2. Run the auto-advance countdown, if one is set: start it when someone
+   is next and nothing is playing, unless the next singer is on hold.
 3. Preload the next song.
 4. Upload the newest picture as a texture.
 5. `music_tick` - fade the background music out for a song and back in
@@ -3542,6 +3585,16 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
 6. `phones_tick` - let `Phones` handle what phones sent and send what
    changed (see the next chapter).
 7. Save the show if it changed, and draw the singer screen if it's open.
+
+**Gotcha:** the hold. `hold: Option<Option<EntryId>>` is `Some(next)`
+when the operator wants the next singer to wait: after **Wait**,
+**⏹ Stop**, **↩ Put back**, or a song that failed. It records *who* was
+next (`Some(None)` when nobody was), and is released when the next entry
+changes or a song starts. Holding a person rather than setting a flag
+matters: a failed song goes back to the front of its singer's queue, and
+a plain "hold" flag would be cleared by that very change. A night also
+starts held (`Night::new` computes who's next before anything runs), so
+reopening the app mid-show never starts a song by itself.
 
 **Gotcha:** music only plays while someone could hear it on purpose:
 while the Host screen is showing or the singer screen is open
@@ -3635,7 +3688,7 @@ below). Everything else in this chapter works the same in both modes.
   desktop tells it (`To` one phone, `All` phones, `Kick`, `Close`).
 - **The messages inside the sealed text**, which only the desktop and the
   phones can read: `FromPhone` (`Hello`, `Queue`, `Remove`, `Move`,
-  `Away`, `Library`) and `ToPhone` (`Welcome`, `Refused`, `Rotation`,
+  `Away`, `Library`, `Ask`) and `ToPhone` (`Welcome`, `Refused`, `Rotation`,
   `You`, `Ack`, `Library`, `LibrarySame`, `LibraryChanged`, `Bye`).
 
 Both layers are versioned. `VERSION` is the inner protocol (a phone says
@@ -3646,7 +3699,11 @@ envelope's (checked when the relay says hello).
 Also here: `clean_name`, which every guest name (and every singer name,
 through `rotation.rs`) goes through: control and invisible formatting
 characters removed (they could reorder text on the TV or hide things),
-spaces collapsed, at most 40 characters. And `to_one`, which splits a
+spaces collapsed, at most 40 characters. `clean_text(text, max)` does
+the same for any length (song requests use it), and `web_link` accepts
+the host's own request page only as an `http`/`https` address with a
+host name and no spaces or HTML characters, since phones turn it into a
+link. And `to_one`, which splits a
 big message (like the song list) into pieces of `MAX_PART` (256 KB),
 because the relay won't pass on anything near a megabyte.
 
@@ -3839,14 +3896,23 @@ really..." (`RoomLogic::link`) joins the two.
      removed it);
    - checks ownership: `Remove` and `Move` only work on the guest's own
      entries (`Why::NotYours`).
-4. `Library` - sends the song list, unless the phone already has this
+4. `Ask` - a request for a song that isn't in the library. It goes
+   through the same duplicate and "is this guest `In`" checks, but not
+   `singer_for`: asking for a song doesn't put anyone in the rotation.
+   It's refused if the host turned requests off or uses their own page
+   (`Why::AsksOff`), or if artist and title are both empty
+   (`Why::EmptyAsk`), and each guest has their own bucket (3 at once,
+   then one a minute). Accepted ones wait in `asked` until `Night`
+   collects them with `take_asks()` and adds them to its `AskBook`.
+5. `Library` - sends the song list, unless the phone already has this
    version. The list is tab-separated lines (`number`, `artist`,
    `title`, `disc ID`; never file paths), gzipped if the phone can unpack
    gzip, and its version is a hash of the text. A phone can ask for it
    at most once every 10 seconds.
 
 **`refresh`, every frame:** builds the `Rotation` (names only: guests
-never see other people's songs) and each connected guest's `You`, and
+never see other people's songs; it also tells phones whether they may
+ask for songs, and the host's request page if there is one) and each connected guest's `You`, and
 sends them only if they differ from what was last sent
 (`sent_rotation`, `sent_you`). Most frames send nothing.
 
@@ -3913,6 +3979,32 @@ request. `deploy_checked` takes the final "does it answer?" check as a
 parameter (`check: &dyn Fn(&str) -> Result<String, String>`), so tests
 can pass one that doesn't need the real internet.
 
+### `asks.rs` and `asks_ui.rs` - songs guests asked for
+
+**`asks.rs`** keeps the list of songs guests asked for that aren't in the
+library, in `host-requests.json`. `AskBook` holds `SongAsk`s (artist,
+title, note, who asked, if they said, when, and whether the host ticked
+**Got it**) and saves the same way as the rest of Host mode: to a
+`.tmp` file, then renamed into place, and only when something changed
+(`save_if_changed`). It never holds more than `MAX_ASKS` (1,000): a new
+request first drops the oldest one already ticked off, then the oldest
+of all. `csv()` writes the spreadsheet export, quoting every field.
+
+**`asks_ui.rs`** is the **📝 Requests** button and window: a grid with a
+**Got it** tick and a 🗑 per request, **Delete done**, and **Export for
+a spreadsheet…** (a save dialog through `rfd`).
+
+**Rust worth noticing:** `when(at)` formats a request's time in the
+computer's own time zone with `chrono::Local`. The rest of the app
+stores times as plain seconds since 1970; `chrono` only turns them into
+a date at the moment they're shown.
+
+**Gotcha:** a spreadsheet treats a cell that starts with `=`, `+`, `-`
+or `@` as a formula, and some run them when the file is opened. A guest
+types the song names, so `csv()` puts a `'` in front of any field that
+starts with one of those (or a tab or carriage return), and the
+spreadsheet shows it as plain text (CSV injection). A test checks it.
+
 ### The relay: `relay/src/worker.js`
 
 **Purpose.** Routes sealed messages between one desktop and its phones,
@@ -3962,6 +4054,9 @@ relay/README.md describes it for people running their own.
   check in `request` makes resending safe.
 - **Views** - every piece of text goes on the page with `textContent`,
   never `innerHTML`, so a song or guest name can't inject markup. The
+  host's own request page is the one link the desktop sends: `webLink`
+  checks it again on the phone (only `http`/`https`) before setting it
+  as a link's `href`, and it opens in a new tab with `noopener`. The
   relay's Content-Security-Policy would block injected script anyway.
 
 `sw.js` is a service worker: it fetches the page from the network first

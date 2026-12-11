@@ -2,10 +2,13 @@
 //!
 //! We source glyphs from the `font8x8` crate, which gives us an 8x8 bitmap
 //! per character (8 rows, each a `u8` where bit N is column N, column 0 on
-//! the left). Many of its glyphs are 7 pixels wide (M, W, m, w, B, D, 0,
-//! ...), one more than a CDG tile has room for, so [`fit_to_six_columns`]
-//! narrows each glyph to 6 columns (simply cutting off column 6 used to
-//! leave those letters visibly clipped). Each row is then re-packed into
+//! the left). Its glyphs are 6 or 7 pixels wide (M, W, m, w, B, D, 0, ...),
+//! but a CDG tile is 6 pixels and the next letter starts right after it,
+//! so [`fit_glyph`] narrows each glyph to 5 columns and leaves the 6th
+//! blank: the gap between letters. (Up to 0.3.5 glyphs filled all 6
+//! columns and neighbouring letters touched, "like cursive"; before that,
+//! cutting off column 6 left wide letters clipped.) Each row is then
+//! re-packed into
 //! CDG's tile format, where bit 5 is the leftmost pixel and bit 0 the
 //! rightmost.
 //! The 8 glyph rows are centered vertically inside the 12-row tile.
@@ -66,15 +69,19 @@ pub fn fallback_char(ch: char) -> Option<char> {
     Some(mapped)
 }
 
-/// Narrows an 8-column font8x8 glyph to the 6 columns a CDG tile holds
-/// (bits 0-5 of each row, bit 0 = leftmost; bits 6-7 cleared). Empty
-/// columns at the right edge go first, then the left edge - so a glyph that
-/// already fits in columns 0-5 is returned unchanged. For a glyph genuinely
-/// wider than 6, the most similar pair of adjacent columns is merged (OR'd)
-/// instead: font8x8 draws with 2-pixel-thick strokes, so there's almost
-/// always an identical pair to merge with nothing lost (ties prefer the
-/// pair nearest the middle, where a merge is least noticeable).
-fn fit_to_six_columns(rows: GlyphRows) -> GlyphRows {
+/// Columns a glyph may use in its 6-pixel tile; the last one stays blank,
+/// so letters never touch.
+pub const GLYPH_COLS: usize = 5;
+
+/// Narrows an 8-column font8x8 glyph to [`GLYPH_COLS`] columns (bits 0-4
+/// of each row, bit 0 = leftmost; bits 5-7 cleared). Empty columns at the
+/// right edge go first, then the left edge - so a glyph that already fits
+/// in columns 0-4 is returned unchanged. For a glyph genuinely wider, the
+/// most similar pair of adjacent columns is merged (OR'd) instead: font8x8
+/// draws with 2-pixel-thick strokes, so there's almost always an identical
+/// pair to merge with little lost (ties prefer the pair nearest the
+/// middle, where a merge is least noticeable).
+fn fit_glyph(rows: GlyphRows) -> GlyphRows {
     let mut cols: Vec<u8> = (0..8)
         .map(|c| {
             rows.iter()
@@ -82,13 +89,13 @@ fn fit_to_six_columns(rows: GlyphRows) -> GlyphRows {
                 .fold(0u8, |acc, (r, row)| acc | (((row >> c) & 1) << r))
         })
         .collect();
-    while cols.len() > 6 && *cols.last().unwrap() == 0 {
+    while cols.len() > GLYPH_COLS && *cols.last().unwrap() == 0 {
         cols.pop();
     }
-    while cols.len() > 6 && cols[0] == 0 {
+    while cols.len() > GLYPH_COLS && cols[0] == 0 {
         cols.remove(0);
     }
-    while cols.len() > 6 {
+    while cols.len() > GLYPH_COLS {
         let mid = (cols.len() as f32 - 2.0) / 2.0;
         let best = (0..cols.len() - 1)
             .min_by(|&a, &b| {
@@ -116,7 +123,7 @@ fn fit_to_six_columns(rows: GlyphRows) -> GlyphRows {
 /// extras ([`custom_glyph`]), then [`fallback_char`]'s stand-in looked up
 /// the same way. `None` means it genuinely can't be drawn and will come
 /// out blank - see [`cdg_unsupported_chars`] for warning about that.
-/// Always narrowed to 6 columns (see [`fit_to_six_columns`]).
+/// Always narrowed to [`GLYPH_COLS`] columns (see [`fit_glyph`]).
 pub fn cdg_glyph_rows(ch: char) -> Option<GlyphRows> {
     let direct = |c: char| {
         BASIC_FONTS
@@ -126,7 +133,7 @@ pub fn cdg_glyph_rows(ch: char) -> Option<GlyphRows> {
     };
     direct(ch)
         .or_else(|| fallback_char(ch).and_then(direct))
-        .map(fit_to_six_columns)
+        .map(fit_glyph)
 }
 
 /// Every distinct character in `text` that the `.cdg` export can't draw
@@ -322,24 +329,31 @@ mod tests {
     }
 
     #[test]
-    fn every_glyph_fits_the_six_pixel_cell() {
-        // We draw columns 0-5 only; anything left in 6-7 would be clipped.
+    fn every_glyph_leaves_a_gap_before_the_next_letter() {
+        // Columns 0-4 only: column 5, the tile's last, stays blank so
+        // neighbouring letters never touch (and 6-7 would be clipped).
         for ch in (0x20u32..0x7F)
             .chain(0xA0..0x100)
             .filter_map(char::from_u32)
         {
             if let Some(rows) = cdg_glyph_rows(ch) {
-                assert!(rows.iter().all(|r| r & 0xC0 == 0), "{ch} uses columns 6-7");
+                assert!(rows.iter().all(|r| r & 0xE0 == 0), "{ch} uses columns 5-7");
             }
         }
+        // Drawn side by side, two letters have a blank column between them.
+        let tile = glyph_tile('m');
+        assert!(
+            tile.iter().all(|row| row & 1 == 0),
+            "rightmost pixel column blank"
+        );
     }
 
     #[test]
     fn narrow_glyphs_are_unchanged_by_fitting() {
-        // 'o' and 'i' already sit within columns 0-5.
-        for ch in ['o', 'i', 'l', '.', '!'] {
+        // Already within columns 0-4.
+        for ch in ['i', 'l', '.', ':'] {
             let raw = BASIC_FONTS.get(ch).unwrap();
-            assert!(raw.iter().all(|r| r & 0xC0 == 0));
+            assert!(raw.iter().all(|r| r & 0xE0 == 0), "{ch}");
             assert_eq!(cdg_glyph_rows(ch).unwrap(), raw, "{ch}");
         }
     }
@@ -350,13 +364,12 @@ mod tests {
         for ch in ['M', 'W', 'N', 'm', 'w'] {
             let rows = cdg_glyph_rows(ch).unwrap();
             let any_col = |c: u8| rows.iter().any(|r| r & (1 << c) != 0);
-            assert!(any_col(0) && any_col(5), "{ch} lost an outer stroke");
+            assert!(any_col(0) && any_col(4), "{ch} lost an outer stroke");
         }
         // Merging identical stroke columns keeps M's top row two separate
-        // legs (columns 0 and 5 set, a gap between them).
+        // legs (columns 0 and 4 set, a gap between them).
         let m = cdg_glyph_rows('M').unwrap();
-        assert_eq!(m[0] & 0b10_0001, 0b10_0001);
-        assert_eq!(m[0] & 0b00_1100, 0);
+        assert_eq!(m[0], 0b1_0001);
     }
 
     #[test]

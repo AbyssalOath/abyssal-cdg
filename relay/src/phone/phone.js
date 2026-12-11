@@ -341,8 +341,11 @@ async function onApp(m) {
     case "rotation":
       state.rotation = m;
       state.paused = !!m.paused;
+      state.ask = !!m.ask;
+      state.askLink = webLink(m.ask_link);
       renderLine();
       renderStatus();
+      renderAsk();
       break;
     case "you":
       state.you = m;
@@ -413,6 +416,8 @@ const WHY_TEXT = {
   pending: "The KJ hasn't let you in yet.",
   "not-joined": "Not connected yet. It'll be sent when you're back.",
   "name-taken": "Someone else has your name now. Ask the KJ.",
+  "asks-off": "The KJ isn't taking requests for other songs right now.",
+  "empty-ask": "Type an artist or a title.",
 };
 function onAck(m) {
   const i = saved.outbox.findIndex((x) => x.r === m.r);
@@ -427,6 +432,7 @@ function onAck(m) {
   saveSaved();
   if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
   else if (req.t === "queue") toast("Added to your songs.");
+  else if (req.t === "ask") toast("Sent to the KJ. Thanks!");
   renderMine();
   renderResults();
 }
@@ -598,6 +604,52 @@ function renderLine() {
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
 }
+
+// ---- asking for a song that isn't in the list --------------------------------
+
+// The KJ's own request page, only if it's a plain web address (never a
+// script: the app checks this too).
+function webLink(s) {
+  if (typeof s !== "string") return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
+  } catch { return null; }
+}
+function renderAsk() {
+  const on = state.ask || !!state.askLink;
+  $("ask-box").hidden = !on;
+  $("ask-open").hidden = !state.ask;
+  const link = $("ask-link");
+  link.hidden = !state.askLink;
+  if (state.askLink) link.href = state.askLink;
+  else link.removeAttribute("href");
+}
+$("ask-open").addEventListener("click", () => {
+  if (!saved.token && !state.name) return showView("join");
+  $("ask-artist").value = "";
+  $("ask-title").value = $("search").value.trim().slice(0, 100);
+  $("ask-note").value = "";
+  $("ask-error").hidden = true;
+  $("ask-sheet").hidden = false;
+  setTimeout(() => $("ask-artist").focus(), 50);
+});
+function closeAsk() { $("ask-sheet").hidden = true; }
+$("ask-cancel").addEventListener("click", closeAsk);
+$("ask-sheet").addEventListener("click", (e) => { if (e.target === $("ask-sheet")) closeAsk(); });
+$("ask-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const artist = $("ask-artist").value.trim();
+  const title = $("ask-title").value.trim();
+  if (!artist && !title) {
+    $("ask-error").textContent = "Type an artist or a title.";
+    $("ask-error").hidden = false;
+    return;
+  }
+  request({ t: "ask", artist, title, note: $("ask-note").value.trim(), anonymous: !$("ask-named").checked });
+  if (!canRequest()) toast("Not connected right now: it'll be sent when we're back.");
+  closeAsk();
+});
 
 // The sheet for one song.
 let sheetSong = null;

@@ -36,6 +36,11 @@
       <input id="search" type="search" placeholder="Search artist, title or song number" enterkeyhint="search" autocomplete="off" spellcheck="false">
       <p id="lib-status" class="hint"></p>
       <ul id="results" class="list"></ul>
+      <div id="ask-box" class="ask" hidden>
+        <p class="hint">Can't find your song?</p>
+        <button id="ask-open" type="button">Ask the KJ to get it</button>
+        <a id="ask-link" class="button" target="_blank" rel="noopener noreferrer" hidden>Request it on the KJ's page</a>
+      </div>
     </div>
     <div id="tab-mine" class="tab" hidden>
       <h2 id="mine-title">My songs</h2>
@@ -71,6 +76,22 @@
     <button id="sheet-show">Show the KJ</button>
     <button id="sheet-cancel" class="plain">Cancel</button>
   </div>
+</div>
+<div id="ask-sheet" class="sheet" hidden>
+  <form class="sheet-body" id="ask-form" autocomplete="off">
+    <p class="sheet-title">Ask for a song</p>
+    <p class="hint">For a song that isn't in the list yet. The KJ gets your request and may add it for next time.</p>
+    <label for="ask-artist">Artist</label>
+    <input id="ask-artist" maxlength="100" autocapitalize="words">
+    <label for="ask-title">Title</label>
+    <input id="ask-title" maxlength="100" autocapitalize="sentences">
+    <label for="ask-note">Note (optional)</label>
+    <input id="ask-note" maxlength="200" placeholder="e.g. the acoustic version">
+    <label class="toggle"><input type="checkbox" id="ask-named" checked> Put my name on it</label>
+    <p id="ask-error" class="error" hidden></p>
+    <button type="submit" class="primary">Send to the KJ</button>
+    <button type="button" id="ask-cancel" class="plain">Cancel</button>
+  </form>
 </div>
 <div id="card" class="card" hidden>
   <p class="card-label">Song request</p>

@@ -45,6 +45,19 @@ pub enum FromPhone {
     Move { r: ReqId, entry: u64, up: bool },
     /// I'm taking a break / I'm back.
     Away { r: ReqId, on: bool },
+    /// Please get this song (it isn't in the library). `anonymous`: don't
+    /// put my name on it. Added in 0.3.6; an older app ignores it.
+    Ask {
+        r: ReqId,
+        #[serde(default)]
+        artist: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        note: String,
+        #[serde(default)]
+        anonymous: bool,
+    },
     /// Send me the song list, unless mine (`have`) is current. `gzip`: the
     /// phone can unpack gzip.
     Library {
@@ -85,6 +98,10 @@ pub enum Why {
     QueueFull,
     /// Too many requests too fast.
     Slow,
+    /// The host isn't taking requests for songs they don't have.
+    AsksOff,
+    /// A song request with neither an artist nor a title.
+    EmptyAsk,
 }
 
 /// One of a guest's own songs.
@@ -135,6 +152,14 @@ pub enum ToPhone {
         up: Vec<InLine>,
         /// The host has paused song requests.
         paused: bool,
+        /// Guests can ask for songs that aren't in the library (with
+        /// `FromPhone::Ask`). Added in 0.3.6.
+        #[serde(default, skip_serializing_if = "is_false")]
+        ask: bool,
+        /// Or the host's own song request page, to open instead (an
+        /// `http(s)` address). Added in 0.3.6.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ask_link: Option<String>,
     },
     /// This guest's own state.
     You {
@@ -252,13 +277,41 @@ pub fn to_one(conn: &str, sealed: String) -> Vec<ToRelay> {
 /// things), spaces collapsed, at most [`MAX_NAME_CHARS`] characters. Can
 /// return an empty string.
 pub fn clean_name(name: &str) -> String {
-    let visible: String = name
+    clean_text(name, MAX_NAME_CHARS)
+}
+
+/// [`clean_name`] with any length limit (for song requests).
+pub fn clean_text(text: &str, max_chars: usize) -> String {
+    let visible: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .filter(|&c| !is_invisible(c))
         .collect();
     let collapsed = visible.split_whitespace().collect::<Vec<_>>().join(" ");
-    collapsed.chars().take(MAX_NAME_CHARS).collect()
+    collapsed.chars().take(max_chars).collect()
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `link` if it's a web address a phone can safely open: `http://` or
+/// `https://` with a host, no spaces or control characters, at most 500
+/// characters. Anything else (`javascript:`, a bare word) is refused, so
+/// the phone page never puts a script in a link.
+pub fn web_link(link: &str) -> Option<String> {
+    let link = link.trim();
+    let lower = link.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let ok = link.len() <= 500
+        && host_end > 0
+        && !link.chars().any(|c| {
+            c.is_whitespace() || c.is_control() || c == '"' || c == '<' || c == '>' || c == '\\'
+        });
+    ok.then(|| link.to_string())
 }
 
 /// Zero-width and text-direction characters, and other invisible
@@ -371,6 +424,29 @@ mod tests {
             joined.push_str(d);
         }
         assert_eq!(joined, big);
+    }
+
+    #[test]
+    fn only_web_addresses_are_links() {
+        assert_eq!(
+            web_link(" https://example.com/req?x=1 ").as_deref(),
+            Some("https://example.com/req?x=1")
+        );
+        assert!(web_link("HTTP://Example.com").is_some());
+        for bad in [
+            "javascript:alert(1)",
+            "example.com",
+            "https://",
+            "https:///x",
+            "https://exa mple.com",
+            "https://x.com/\"onclick",
+            "https://x.com/<b>",
+            "data:text/html,hi",
+            "",
+        ] {
+            assert_eq!(web_link(bad), None, "{bad}");
+        }
+        assert!(web_link(&format!("https://x.com/{}", "a".repeat(600))).is_none());
     }
 
     #[test]

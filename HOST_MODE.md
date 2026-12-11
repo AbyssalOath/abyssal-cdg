@@ -235,10 +235,19 @@ Also in ⚙ Rotation:
 
 - **Songs per turn** (1 or 2) and **Most songs a singer can queue**.
 - **Start the next singer by itself after** a countdown (5 to 300
-  seconds). When a song ends, the singer screen shows who's up and counts
-  down.
+  seconds, 30 to begin with). When a song ends, or when someone queues a
+  song while nothing is playing, the singer screen shows who's up and
+  counts down. It's on for a new night; a night saved by 0.3.5 or
+  earlier keeps the setting it had.
 - **Warn when a song was already sung tonight.**
 - **A duet counts as a song for both singers** (for Fair play).
+
+**⏭ Auto**, next to **▶ Start next singer**, turns that countdown on and
+off without opening the settings: off to hold the room for an
+announcement or a break, on again when you're ready. **Wait** stops a
+countdown that has started, for that singer only: the countdown comes
+back by itself when someone else is next. After **⏹ Stop**, **↩ Put
+back** or a song that won't play, the next singer also waits for you.
 
 ### The night is saved as you go
 
@@ -252,12 +261,37 @@ forgotten, so their names are free again.
 ## The singer screen
 
 **📺 Singer screen** opens a second window for the TV or projector. Drag
-it onto the TV, then make it fullscreen: **⛶ Fullscreen**, double-click
-it, or press **F11**. **Esc** leaves fullscreen.
+it onto the TV, then make it fullscreen: **⛶ Fullscreen** on your own
+screen, double-click it, or press **F11**. **Esc** leaves fullscreen.
+Moving the mouse over the singer screen shows a reminder of this at the
+bottom for a couple of seconds; otherwise the mouse pointer is hidden
+there.
+
+The singer screen remembers where it was, so next time it opens on the
+TV again: **⛶ Fullscreen** then opens it straight onto the TV,
+fullscreen. (If that monitor isn't connected, the window manager puts it
+somewhere it fits.)
 
 It shows the lyrics while a song plays, and between songs who's up next
 and the countdown, if you use one. You keep the controls on your own
-screen.
+screen. CD+G songs are scaled up to the screen without smudging their
+pixels, so the lyrics stay crisp on a big TV.
+
+Between songs, QR codes can show in a corner: the phone room's, a Wi-Fi
+code and your own song request page (see
+[Song requests from phones](#song-requests-from-phones)). They never
+cover a song's lyrics. **QR codes on the singer screen**, in **⚙ Host
+settings → 📱 Phones**, sets their look:
+
+- **Size** of each code: from 10% to 35% of the screen's height (22% to
+  begin with). With several codes, they shrink if needed so they never
+  take more than about half the screen's width.
+- **Brightness**: from 25% to 100%. A dimmer code is less glaring in a
+  dark room; check that phones still scan it from where guests sit.
+- **Corner**: bottom right, bottom left, top right, top left, or
+  **Moving**, which moves to the next corner every minute (bottom right,
+  bottom left, top left, top right), so it doesn't sit on one spot of the
+  picture all night.
 
 **🔈 Playback** settings (in ⚙ Host settings):
 
@@ -305,6 +339,18 @@ second QR code appears next to the room's code (and on the singer screen
 with it): "1. Join the Wi-Fi", "2. Scan to request songs". Phone cameras
 join a network from a code like this in one tap.
 
+**Songs you don't have.** With **Guests can ask for a song that isn't in
+the library** ticked (it is to begin with), a guest whose search finds
+nothing can send you the artist and title, with a note if they like.
+Their name goes with it unless they untick **Put my name on it**. If you
+already take requests on your own web page, put its address in the box
+underneath (it has to start with `http://` or `https://`): phones then
+open your page instead, and with **Show its QR code on the singer
+screen** ticked, its code shows on the TV with the caption you choose,
+even when no phone room is open. Unticking **Guests can ask for a song
+that isn't in the library** turns all of this off, your page's code
+included.
+
 ### During the night
 
 Press **📱 Phones** at the top of the Host screen and **Open the room**.
@@ -351,6 +397,16 @@ made while a phone was offline are sent when it's back.
 
 Singers you add by hand work exactly as before, and phones and
 hand-added singers share one rotation.
+
+**📝 Requests**, at the top of the Host screen, lists the songs guests
+asked for that aren't in your library, newest first, with the number not
+yet ticked off. Each one shows the song, the guest's note, who asked
+(blank if they chose not to say) and when. Tick **Got it** once you have
+the song, **🗑 Delete done** to clear the ticked ones, and **Export for a
+spreadsheet…** to save the list as a `.csv` file. The list is kept
+between nights, up to 1,000 requests (the oldest ticked ones go first
+when it's full). A message on the Host screen says when a new request
+comes in.
 
 ### With no internet: local-only mode
 
@@ -405,8 +461,13 @@ you let them in again.
 - **Anyone with the code can join**, including someone who photographs
   it or gets sent the link. That's what **New guests wait for me to let
   them in**, **Remove from the room** and **Close the room** are for.
-- Guests are limited in how fast they can ask for things, and names are
-  cleaned of invisible and control characters.
+- Guests are limited in how fast they can ask for things (a guest can
+  send three requests for songs you don't have at once, then one a
+  minute), and names and requests are cleaned of invisible and control
+  characters and kept short.
+- The `.csv` export of song requests is made safe for spreadsheets: text
+  a guest typed that a spreadsheet would treat as a formula (starting
+  with `=`, `+`, `-` or `@`) is saved as plain text instead.
 
 ## Background music
 
@@ -480,6 +541,7 @@ editor's preferences:
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
+| `host-requests.json` | Songs guests asked for that aren't in your library (**📝 Requests**). |
 
 **Turn off and remove Host data…** deletes all of these, closes the phone
 room and deletes a Cloudflare token from the password store. Nothing is
@@ -512,8 +574,10 @@ app answers phones on your Wi-Fi itself.
   sometimes reports the deletion of a recently added folder in a way the
   live update misses; the automatic check (every 5 minutes) removes it,
   or press **🔄 Rescan now**.
-- **The singer screen doesn't remember its monitor.** Drag it onto the
-  TV and make it fullscreen each night.
+- **The singer screen opens where it was last, not fullscreen.** Use
+  **⛶ Fullscreen** (or double-click it) at the start of a night. On some
+  window managers it may not keep its position at all; drag it onto the
+  TV again if so.
 - Videos are decoded in software. A very old computer may need **720p**
   for 4K videos.
 - **Key and tempo changes take a moment** (a second or two on a typical
@@ -525,8 +589,8 @@ app answers phones on your Wi-Fi itself.
   check, and rename one of the files if both should be listed.
 - **Projects and lyrics files play as their CD+G export**, not their
   video export: no background picture, and the CD+G's own limits apply
-  (a bitmap font for Latin letters only, lines over 48 characters
-  clipped). Every line has to be timed and the audio file has to be
+  (a small bitmap font for Latin letters only, lines over 48 characters
+  clipped). A better font for CD+G lyrics is planned. Every line has to be timed and the audio file has to be
   where the project says.
 - **A video or zip can't be opened in the editor** unless there's an
   Abyssal project for it: there's no timing in it to import.

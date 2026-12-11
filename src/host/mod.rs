@@ -24,6 +24,8 @@
 //! (`qr.rs`) and one-click relay setup (`cloudflare.rs`); the relay itself
 //! and the phone page are in `relay/`.
 
+pub mod asks;
+pub mod asks_ui;
 pub mod cache;
 pub mod cloudflare;
 pub mod display;
@@ -94,6 +96,7 @@ pub struct HostState {
     view: LibraryView,
     songbook: songbook::SongbookWindow,
     phones_win: phones_ui::PhonesWindow,
+    requests_win: asks_ui::RequestsWindow,
     /// The editor's recent projects, read when the Host screen opens, for
     /// "Open in the editor" (`to_editor.rs`).
     projects: Vec<to_editor::KnownProject>,
@@ -121,6 +124,7 @@ impl HostState {
             view: LibraryView::default(),
             songbook: Default::default(),
             phones_win: Default::default(),
+            requests_win: Default::default(),
             projects: Vec::new(),
             requests: Vec::new(),
         }
@@ -341,6 +345,7 @@ impl HostState {
                 }
                 if let Some(n) = &self.night {
                     self.phones_win.button(ui, n);
+                    self.requests_win.button(ui, &n.asks);
                 }
             });
             ui.add_space(4.0);
@@ -381,6 +386,8 @@ impl HostState {
             self.apply(a);
         }
         if let Some(n) = &mut self.night {
+            let asks_on = self.settings.phones.asks;
+            self.requests_win.ui(ui.ctx(), &mut n.asks, asks_on);
             if self.phones_win.ui(ui.ctx(), n, &mut self.settings.phones)
                 && !ui.ctx().input(|i| i.pointer.any_down())
             {

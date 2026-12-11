@@ -247,6 +247,23 @@ impl PhonesWindow {
                 }
                 return;
             }
+            if prefs.relay == RelayChoice::Cloudflare
+                && prefs
+                    .cloudflare
+                    .as_ref()
+                    .is_some_and(|cf| cf.deployed_by != env!("CARGO_PKG_VERSION"))
+            {
+                ui.label(
+                    RichText::new(
+                        "Your relay was set up by another version of Abyssal: update it so phones \
+                         get this version's page.",
+                    )
+                    .color(AMBER),
+                );
+                if ui.button("⚙ Update the relay…").clicked() {
+                    self.want_settings = true;
+                }
+            }
             match prefs.relay_url() {
                 Some(url) => {
                     if ui
@@ -703,6 +720,103 @@ impl PhonesWindow {
             );
             ui.end_row();
         });
+
+        ui.add_space(8.0);
+        ui.strong("Songs you don't have");
+        ui.checkbox(
+            &mut prefs.asks,
+            "Guests can ask for a song that isn't in the library",
+        )
+        .on_hover_text(
+            "The phone page gets \"Can't find your song? Ask for it\". Requests land in \
+             📝 Requests on the Host screen, a list to work through after the night.",
+        );
+        ui.add_enabled_ui(prefs.asks, |ui| {
+            ui.label(
+                RichText::new(
+                    "Have your own song request page? Enter its address: phones open it instead, \
+                     and its QR code can go on the singer screen (even with no phone room open).",
+                )
+                .small()
+                .weak(),
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut prefs.ask_link)
+                    .hint_text("https://example.com/requests")
+                    .desired_width(300.0),
+            );
+            if !prefs.ask_link.trim().is_empty()
+                && crate::host::protocol::web_link(&prefs.ask_link).is_none()
+            {
+                ui.label(
+                    RichText::new("That isn't a web address (it should start with https://).")
+                        .color(AMBER),
+                );
+            }
+            ui.add_enabled_ui(prefs.ask_link().is_some(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.checkbox(
+                        &mut prefs.ask_link_on_screen,
+                        "Show its QR code on the singer screen, captioned",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut prefs.ask_link_caption)
+                            .hint_text(crate::host::settings::DEFAULT_ASK_CAPTION)
+                            .desired_width(140.0),
+                    );
+                });
+            });
+        });
+
+        ui.add_space(8.0);
+        ui.strong("QR codes on the singer screen");
+        let q = &mut prefs.qr;
+        egui::Grid::new("qr_look").num_columns(2).show(ui, |ui| {
+            ui.label("Size");
+            ui.add(
+                egui::Slider::new(&mut q.size_pct, crate::host::settings::QR_SIZE_RANGE)
+                    .suffix("% of the screen's height"),
+            );
+            ui.end_row();
+            ui.label("Brightness");
+            ui.add(
+                egui::Slider::new(
+                    &mut q.brightness_pct,
+                    crate::host::settings::QR_BRIGHTNESS_RANGE,
+                )
+                .suffix("%"),
+            )
+            .on_hover_text(
+                "Dims the white card, so it isn't glaring in a dark room. Check a phone still \
+                 reads it from where guests sit.",
+            );
+            ui.end_row();
+            ui.label("Corner");
+            ui.horizontal_wrapped(|ui| {
+                use crate::host::settings::QrCorner;
+                for (c, label) in [
+                    (QrCorner::BottomRight, "Bottom right"),
+                    (QrCorner::BottomLeft, "Bottom left"),
+                    (QrCorner::TopRight, "Top right"),
+                    (QrCorner::TopLeft, "Top left"),
+                    (QrCorner::Moving, "Moving"),
+                ] {
+                    let r = ui.radio_value(&mut q.corner, c, label);
+                    if c == QrCorner::Moving {
+                        r.on_hover_text(
+                            "Moves to the next corner every minute, so it never covers the same \
+                             spot for long.",
+                        );
+                    }
+                }
+            });
+            ui.end_row();
+        });
+        ui.label(
+            RichText::new("Codes only show between songs, never over a song's lyrics.")
+                .small()
+                .weak(),
+        );
         *prefs != before
     }
 

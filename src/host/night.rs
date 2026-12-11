@@ -83,6 +83,12 @@ pub struct Night {
     tex: Option<egui::TextureHandle>,
     /// Start the next singer at this time (auto-advance).
     countdown: Option<Instant>,
+    /// The operator is holding whoever is up next (`Some(entry)`, or
+    /// `Some(None)` when nobody is): they pressed Wait, stopped a song, a
+    /// song couldn't play, or the app just opened. Auto-advance doesn't
+    /// start a countdown by itself until a song starts or someone else is
+    /// up next (such as the first singer to join an empty night).
+    hold: Option<Option<EntryId>>,
     /// The entry preloaded (so it isn't looked up every frame).
     preloaded_for: Option<EntryId>,
     /// The song the player was last asked to play (it may still be
@@ -90,6 +96,13 @@ pub struct Night {
     playing: Option<PathBuf>,
     screen_open: bool,
     fullscreen: bool,
+    /// Show the "double-click for fullscreen" hint on the singer screen
+    /// until then (the mouse moved over it).
+    screen_hint_until: Option<Instant>,
+    /// Where the singer screen opened (the remembered spot, fixed for as
+    /// long as it's open: the window builder must not change while the
+    /// window is being dragged).
+    screen_opened_at: Option<Option<[f32; 2]>>,
     /// The last thing worth telling the operator (an error, a warning).
     pub message: Option<(String, bool)>,
     quick: QuickAdd,
@@ -125,6 +138,10 @@ pub struct Night {
     /// Song requests from phones (the room, its guests, the relay link).
     pub phones: Phones,
     pub phone_prefs: PhonePrefs,
+    /// Songs guests asked for that aren't in the library (📝 Requests).
+    pub asks: super::asks::AskBook,
+    /// The request page's QR code (its link, and the texture).
+    ask_qr: Option<(String, egui::TextureHandle)>,
     /// The room's QR code (for the link it was made from).
     qr: Option<(String, egui::TextureHandle)>,
     /// The optional "join the Wi-Fi" code, made when its text changes.
@@ -154,6 +171,8 @@ impl Night {
         // The two files are saved separately: never let the show reuse a
         // singer ID a saved phone still points to.
         show.reserve_singer_ids(phones.logic.guests.max_singer_id());
+        let up_next = show.next().map(|t| t.entry);
+        let data_dir_for_asks = data_dir.clone();
         let mut player = Player::default();
         player.set_volume(prefs.volume);
         player.set_video_height(prefs.video_height as usize);
@@ -167,10 +186,15 @@ impl Night {
             prefs,
             tex: None,
             countdown: None,
+            // Opening the app with people queued doesn't start a song by
+            // itself: the operator starts the night.
+            hold: Some(up_next),
             preloaded_for: None,
             playing: None,
             screen_open: false,
             fullscreen: false,
+            screen_hint_until: None,
+            screen_opened_at: None,
             message: None,
             quick: QuickAdd::default(),
             rename: None,
@@ -193,6 +217,8 @@ impl Night {
             other_to_resume: false,
             phones,
             phone_prefs: PhonePrefs::default(),
+            asks: super::asks::AskBook::load(data_dir_for_asks.as_deref()),
+            ask_qr: None,
             qr: None,
             wifi_qr: None,
             phones_repaint_set: false,
@@ -204,6 +230,7 @@ impl Night {
         Rules {
             approve_new: self.phone_prefs.approve_new,
             accepting: self.phone_prefs.accepting,
+            asks: self.phone_prefs.asks,
         }
     }
 
@@ -243,7 +270,24 @@ impl Night {
         }
         let rules = self.phone_rules();
         self.phones.update_lan(&self.phone_prefs.local_address);
+        self.phones.logic.ask_link = self.phone_prefs.ask_link();
         self.phones.tick(&mut self.show, index, rules);
+        let now_s = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        for a in self.phones.logic.take_asks() {
+            let song = match (a.artist.is_empty(), a.title.is_empty()) {
+                (false, false) => format!("{} - {}", a.artist, a.title),
+                (true, _) => a.title.clone(),
+                (_, true) => a.artist.clone(),
+            };
+            let who = a.from.clone().unwrap_or_else(|| "A guest".into());
+            self.tell(format!("📝 {who} asked for {song} (see 📝 Requests)."));
+            self.asks.add(a.artist, a.title, a.note, a.from, now_s);
+        }
+        self.asks.save_if_changed();
+        self.ask_qr_texture(ctx);
         if self.phones.is_open() {
             // Keep answering phones while the window is in the background.
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -254,6 +298,25 @@ impl Night {
         } else {
             self.qr = None;
             self.wifi_qr = None;
+        }
+    }
+
+    /// The host's request page as a QR code, when it's set and meant for
+    /// the singer screen.
+    fn ask_qr_texture(&mut self, ctx: &egui::Context) {
+        let link = self
+            .phone_prefs
+            .ask_link()
+            .filter(|_| self.phone_prefs.ask_link_on_screen);
+        match link {
+            Some(link) if self.ask_qr.as_ref().map(|(l, _)| l) != Some(&link) => {
+                self.ask_qr = super::qr::image(&link).map(|img| {
+                    let tex = ctx.load_texture("host_ask_qr", img, egui::TextureOptions::NEAREST);
+                    (link, tex)
+                });
+            }
+            Some(_) => {}
+            None => self.ask_qr = None,
         }
     }
 
@@ -324,6 +387,7 @@ impl Night {
             }
             _ => {
                 self.show.cancel_current();
+                self.hold_next();
                 self.warn(format!(
                     "\"{label}\" isn't in the library any more (moved or deleted?). It's back in the queue."
                 ));
@@ -333,6 +397,7 @@ impl Night {
 
     pub fn start_next(&mut self, index: &LibraryIndex) {
         self.countdown = None;
+        self.hold = None;
         if self.show.current().is_some() {
             self.show.finish_current(false);
         }
@@ -347,12 +412,18 @@ impl Night {
 
     fn start_entry(&mut self, entry: EntryId, index: &LibraryIndex) {
         self.countdown = None;
+        self.hold = None;
         if self.show.current().is_some() {
             self.show.finish_current(false);
         }
         if self.show.start_entry(entry).is_some() {
             self.play_current(index);
         }
+    }
+
+    /// Holds whoever is up next (see `hold`).
+    fn hold_next(&mut self) {
+        self.hold = Some(self.show.next().map(|t| t.entry));
     }
 
     /// Stops the song (counted as sung, but no auto-advance).
@@ -362,6 +433,7 @@ impl Night {
         self.playing = None;
         self.countdown = None;
         self.show.finish_current(false);
+        self.hold_next();
     }
 
     /// Undoes starting the song: back to the front of the singer's queue.
@@ -371,6 +443,7 @@ impl Night {
         self.playing = None;
         self.countdown = None;
         self.show.cancel_current();
+        self.hold_next();
     }
 
     pub fn queue(&mut self, singer: SingerId, song: SongRef) {
@@ -448,6 +521,7 @@ impl Night {
                             .map(|s| s.name.clone())
                             .unwrap_or_default();
                         self.show.cancel_current();
+                        self.hold_next();
                         self.warn(format!(
                             "Couldn't play {who}'s song: {e} It's back in their queue."
                         ));
@@ -467,6 +541,25 @@ impl Night {
                         }
                     }
                 }
+            }
+        }
+        // Someone else is up next: any hold is over.
+        let next = self.show.next().map(|t| t.entry);
+        if self.hold.is_some_and(|held| held != next) {
+            self.hold = None;
+        }
+        let has_next = next.is_some();
+        // Nothing playing and someone's up (the first song of the night, or
+        // someone joined while the music played): count down as after a
+        // song.
+        if let Some(secs) = self.show.options.auto_advance_secs {
+            if has_next
+                && self.hold.is_none()
+                && self.countdown.is_none()
+                && self.playing.is_none()
+                && self.show.current().is_none()
+            {
+                self.countdown = Some(Instant::now() + Duration::from_secs(secs as u64));
             }
         }
         if let Some(at) = self.countdown {
@@ -489,12 +582,18 @@ impl Night {
             }
         }
         if let Some(f) = self.player.frame() {
-            let opts = if f.pixel_art {
-                egui::TextureOptions::NEAREST
+            // CD+G pixels: blown up 3x (each pixel an even 3x3 block), then
+            // smoothed only for the last, fractional step to the screen's
+            // size. Straight nearest-neighbour to a size that isn't a whole
+            // multiple makes some pixels a screen pixel wider than others,
+            // which shows as uneven, smudgy letters.
+            let img = if f.pixel_art {
+                let (size, rgba) = upscale_pixels(f.size, &f.rgba, PIXEL_ART_SCALE);
+                egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
             } else {
-                egui::TextureOptions::LINEAR
+                egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba)
             };
-            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            let opts = egui::TextureOptions::LINEAR;
             match &mut self.tex {
                 Some(t) => t.set(img, opts),
                 None => self.tex = Some(ctx.load_texture("host_screen", img, opts)),
@@ -508,6 +607,8 @@ impl Night {
         self.save_if_changed();
         if self.screen_open {
             self.singer_screen(ctx);
+        } else {
+            self.screen_opened_at = None;
         }
     }
 
@@ -845,27 +946,75 @@ impl Night {
             }
             s => s,
         };
-        let join = self
+        display::draw(painter, rect, &screen, &self.codes());
+    }
+
+    /// The QR codes for the singer screen: the Wi-Fi and the phone room
+    /// (if a room is open and they're meant to show), then the host's own
+    /// request page.
+    fn codes(&self) -> display::Codes<'_> {
+        let look = self.phone_prefs.qr.clamped();
+        let room = self
             .qr
             .as_ref()
             .filter(|_| self.phone_prefs.qr_on_screen && self.phones.is_open())
-            .map(|(_, room)| display::JoinCodes {
-                room,
-                wifi: self.wifi_qr.as_ref().map(|(_, t)| t),
+            .map(|(_, t)| t);
+        let mut cards = Vec::new();
+        if let Some(room) = room {
+            match self.wifi_qr.as_ref() {
+                Some((_, wifi)) => {
+                    cards.push(display::Card {
+                        qr: wifi,
+                        caption: "1. Join the Wi-Fi",
+                    });
+                    cards.push(display::Card {
+                        qr: room,
+                        caption: "2. Pick songs",
+                    });
+                }
+                None => cards.push(display::Card {
+                    qr: room,
+                    caption: "Scan to pick songs",
+                }),
+            }
+        }
+        if let Some((_, t)) = &self.ask_qr {
+            let caption = self.phone_prefs.ask_link_caption.trim();
+            cards.push(display::Card {
+                qr: t,
+                caption: if caption.is_empty() {
+                    super::settings::DEFAULT_ASK_CAPTION
+                } else {
+                    caption
+                },
             });
-        display::draw(painter, rect, &screen, join);
+        }
+        display::Codes {
+            cards,
+            room_open: room.is_some(),
+            size_pct: look.size_pct,
+            brightness_pct: look.brightness_pct,
+            corner: screen_corner(look.corner, std::time::SystemTime::now()),
+        }
     }
 
     /// The singer screen's own window.
     fn singer_screen(&mut self, ctx: &egui::Context) {
         let id = egui::ViewportId::from_hash_of(SCREEN_ID);
-        let builder = egui::ViewportBuilder::default()
+        let mut builder = egui::ViewportBuilder::default()
             .with_title("Abyssal - Singer screen")
             .with_inner_size([960.0, 540.0])
-            .with_min_inner_size([320.0, 180.0]);
+            .with_min_inner_size([320.0, 180.0])
+            .with_fullscreen(self.fullscreen);
+        let start = *self.screen_opened_at.get_or_insert(self.prefs.screen_pos);
+        if let Some([x, y]) = start {
+            builder = builder.with_position([x, y]);
+        }
         let mut close = false;
         let mut toggle_full = false;
         let mut exit_full = false;
+        let mut moved_to = None;
+        let mut hint = None;
         ctx.show_viewport_immediate(id, builder, |ui, class| {
             let ctx = ui.ctx().clone();
             if class == egui::ViewportClass::EmbeddedWindow {
@@ -887,8 +1036,28 @@ impl Night {
                     }
                     if r.hovered() {
                         ctx.set_cursor_icon(egui::CursorIcon::None);
+                        // Moving the mouse over the screen shows how to
+                        // go fullscreen (or leave it), briefly.
+                        if ctx.input(|i| i.pointer.is_moving()) {
+                            hint = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                    }
+                    if let Some(until) = hint.or(self.screen_hint_until) {
+                        let left = until.saturating_duration_since(Instant::now());
+                        if !left.is_zero() {
+                            let alpha = (left.as_secs_f32() / 0.5).min(1.0);
+                            draw_screen_hint(ui.painter(), rect, self.fullscreen, alpha);
+                            ctx.request_repaint_after(Duration::from_millis(50));
+                        }
                     }
                 });
+            // Remember where the window is (not while fullscreen, where
+            // it's the whole monitor), to open there next time.
+            if !self.fullscreen {
+                if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+                    moved_to = Some([r.min.x, r.min.y]);
+                }
+            }
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 exit_full = true;
             }
@@ -899,9 +1068,21 @@ impl Night {
                 close = true;
             }
         });
+        if let Some(until) = hint {
+            self.screen_hint_until = Some(until);
+        }
+        if let Some(p) = moved_to {
+            let old = self.prefs.screen_pos;
+            if old.is_none_or(|[x, y]| (x - p[0]).abs() > 1.0 || (y - p[1]).abs() > 1.0) {
+                self.prefs.screen_pos = Some(p);
+            }
+        }
         if close {
             self.screen_open = false;
             self.fullscreen = false;
+        }
+        if !self.screen_open {
+            self.screen_opened_at = None;
         }
         if toggle_full {
             self.set_fullscreen(ctx, !self.fullscreen);
@@ -911,6 +1092,7 @@ impl Night {
     }
 
     fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.screen_hint_until = None;
         self.fullscreen = on;
         ctx.send_viewport_cmd_to(
             egui::ViewportId::from_hash_of(SCREEN_ID),
@@ -957,6 +1139,32 @@ impl Night {
 
     /// Key and tempo buttons for the song playing. Changes are remembered
     /// for this singer and song.
+    /// The quick auto-advance on/off switch, always on the transport bar,
+    /// so the operator can hold the next singer for an announcement.
+    fn auto_advance_switch(&mut self, ui: &mut egui::Ui) {
+        let o = &mut self.show.options;
+        let mut on = o.auto_advance_secs.is_some();
+        let hover = format!(
+            "On: when a song ends, or someone is up while nothing plays, the next singer starts \
+             by themselves after {} seconds (the singer screen counts down). Off: you start each \
+             singer. The delay is in ⚙ Rotation.",
+            o.auto_advance_delay
+        );
+        if ui
+            .toggle_value(&mut on, "⏭ Auto")
+            .on_hover_text(hover)
+            .changed()
+        {
+            if on {
+                o.auto_advance_secs = Some(o.auto_advance_delay);
+                self.hold = None;
+            } else {
+                o.auto_advance_secs = None;
+                self.countdown = None;
+            }
+        }
+    }
+
     fn key_tempo_ui(&mut self, ui: &mut egui::Ui) {
         use super::keyshift::{MAX_KEY, MAX_TEMPO, MIN_TEMPO, TEMPO_STEP};
         let Some(c) = self.show.current() else { return };
@@ -1141,8 +1349,10 @@ impl Night {
                     .clicked()
             {
                 self.countdown = None;
+                self.hold_next();
             }
         }
+        self.auto_advance_switch(ui);
         ui.separator();
         let mut vol = self.player.volume();
         ui.label("🔊");
@@ -1170,15 +1380,25 @@ impl Night {
                 self.fullscreen = false;
             }
         }
-        if self.screen_open {
-            let ctx = ui.ctx().clone();
-            let full_label = if self.fullscreen {
-                "Leave fullscreen"
-            } else {
-                "⛶ Fullscreen"
-            };
-            if ui.button(full_label).clicked() {
+        let ctx = ui.ctx().clone();
+        let full_label = if self.screen_open && self.fullscreen {
+            "Leave fullscreen"
+        } else {
+            "⛶ Fullscreen"
+        };
+        if ui
+            .button(full_label)
+            .on_hover_text(
+                "The singer screen, fullscreen, on the monitor it was last on (open it and drag \
+                 it onto the TV once; it remembers). Esc or a double-click on it leaves fullscreen.",
+            )
+            .clicked()
+        {
+            if self.screen_open {
                 self.set_fullscreen(&ctx, !self.fullscreen);
+            } else {
+                self.screen_open = true;
+                self.fullscreen = true;
             }
         }
     }
@@ -1519,13 +1739,15 @@ impl Night {
             let mut auto = o.auto_advance_secs.is_some();
             ui.checkbox(&mut auto, "Start the next singer by itself after")
                 .on_hover_text(
-                    "When a song ends, the singer screen shows who's up and counts down.",
+                    "When a song ends, or someone is up while nothing plays, the singer screen \
+                     shows who's up and counts down. Also the ⏭ Auto switch on the Host screen.",
                 );
-            let mut n = o.auto_advance_secs.unwrap_or(30);
+            let mut n = o.auto_advance_delay;
             ui.add_enabled(
                 auto,
                 egui::DragValue::new(&mut n).range(5..=300).suffix(" s"),
             );
+            o.auto_advance_delay = n;
             o.auto_advance_secs = auto.then_some(n);
         });
         ui.checkbox(
@@ -1959,6 +2181,83 @@ impl Night {
     }
 }
 
+/// How much CD+G frames are blown up (nearest-neighbour) before the
+/// final smooth scaling to the screen. 3: 300x216 becomes 900x648, enough
+/// that the smoothing only softens each pixel's edge.
+const PIXEL_ART_SCALE: usize = 3;
+
+/// `rgba` (`size` pixels) with each pixel repeated `k` times across and
+/// down.
+fn upscale_pixels(size: [usize; 2], rgba: &[u8], k: usize) -> ([usize; 2], Vec<u8>) {
+    let [w, h] = size;
+    let mut out = Vec::with_capacity(w * h * 4 * k * k);
+    for y in 0..h {
+        let row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let mut wide = Vec::with_capacity(w * 4 * k);
+        for px in row.as_chunks::<4>().0 {
+            for _ in 0..k {
+                wide.extend_from_slice(px);
+            }
+        }
+        for _ in 0..k {
+            out.extend_from_slice(&wide);
+        }
+    }
+    ([w * k, h * k], out)
+}
+
+/// The corner the codes are in now: the chosen one, or for "moving" the
+/// next corner round every minute.
+fn screen_corner(c: super::settings::QrCorner, now: std::time::SystemTime) -> display::Corner {
+    use super::settings::QrCorner;
+    use display::Corner;
+    match c {
+        QrCorner::BottomRight => Corner::BottomRight,
+        QrCorner::BottomLeft => Corner::BottomLeft,
+        QrCorner::TopRight => Corner::TopRight,
+        QrCorner::TopLeft => Corner::TopLeft,
+        QrCorner::Moving => {
+            let minute = now
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() / 60)
+                .unwrap_or(0);
+            [
+                Corner::BottomRight,
+                Corner::BottomLeft,
+                Corner::TopLeft,
+                Corner::TopRight,
+            ][(minute % 4) as usize]
+        }
+    }
+}
+
+/// "Double-click for fullscreen" (or how to leave it), along the bottom of
+/// the singer screen while the mouse moves over it. `alpha` fades it out.
+fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool, alpha: f32) {
+    let text = if fullscreen {
+        "Double-click or Esc to leave fullscreen"
+    } else {
+        "Double-click or F11 for fullscreen"
+    };
+    let size = (rect.height() * 0.035).clamp(12.0, 28.0);
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(size),
+        Color32::from_white_alpha((230.0 * alpha) as u8),
+    );
+    let pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.bottom() - galley.size().y - size * 1.5,
+    );
+    let bg = egui::Rect::from_min_size(pos, galley.size()).expand(size * 0.5);
+    painter.rect_filled(
+        bg,
+        size * 0.4,
+        Color32::from_black_alpha((180.0 * alpha) as u8),
+    );
+    painter.galley(pos, galley, Color32::WHITE);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2049,6 +2348,83 @@ mod tests {
             .message
             .as_ref()
             .is_some_and(|(m, warn)| *warn && m.contains("Alex")));
+    }
+
+    #[test]
+    fn pixel_art_is_blown_up_in_even_blocks() {
+        // 2x1: red, blue.
+        let px = [255, 0, 0, 255, 0, 0, 255, 255];
+        let (size, out) = upscale_pixels([2, 1], &px, 3);
+        assert_eq!(size, [6, 3]);
+        for y in 0..3 {
+            for x in 0..6 {
+                let p = &out[(y * 6 + x) * 4..][..4];
+                let want: &[u8] = if x < 3 { &px[..4] } else { &px[4..] };
+                assert_eq!(p, want, "({x},{y})");
+            }
+        }
+    }
+
+    /// Auto-advance (on for a new night) starts someone who's up while
+    /// nothing plays, but never on opening the app, after a song that
+    /// wouldn't play, or with the switch off.
+    #[test]
+    fn auto_advance_starts_an_idle_night_unless_held() {
+        let d = TempDir::new("night-auto");
+        let bad = d.file("A - B.mp4", b"not a video");
+        let idx = index_with(&[("A", "B", &bad)]);
+        let ctx = egui::Context::default();
+        let mut n = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        assert_eq!(
+            n.show.options.auto_advance_secs,
+            Some(crate::host::rotation::DEFAULT_AUTO_ADVANCE_SECS)
+        );
+        n.background(&ctx, &idx, true);
+        assert!(n.countdown.is_none(), "nobody's up");
+        // Someone queues while nothing plays: the countdown starts.
+        let a = n.show.add_singer("Alex").unwrap();
+        n.queue_by_id(a, &bad, &idx);
+        n.background(&ctx, &idx, true);
+        let at = n.countdown.expect("counting down");
+        assert!(at > Instant::now() + Duration::from_secs(25));
+        // When it's up, the song starts by itself.
+        n.countdown = Some(Instant::now());
+        n.background(&ctx, &idx, true);
+        assert!(n.show.current().is_some(), "started");
+        // It won't play: back in the queue, and held there (no retrying
+        // every 30 seconds).
+        let until = Instant::now() + Duration::from_secs(10);
+        while n.show.current().is_some() && Instant::now() < until {
+            n.background(&ctx, &idx, true);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(n.show.current().is_none());
+        for _ in 0..3 {
+            n.background(&ctx, &idx, true);
+        }
+        assert!(n.countdown.is_none(), "held after a failure");
+        // Opening the app with someone up doesn't start the night either.
+        let mut back = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        back.background(&ctx, &idx, true);
+        back.background(&ctx, &idx, true);
+        assert!(back.show.next().is_some() && back.countdown.is_none());
+        // With the switch off, someone new being up starts nothing.
+        let mut off = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        off.show.options.auto_advance_secs = None;
+        off.background(&ctx, &idx, true);
+        let b = off.show.add_singer("Bo").unwrap();
+        off.queue_by_id(b, &bad, &idx);
+        off.background(&ctx, &idx, true);
+        assert!(off.countdown.is_none());
+        assert_eq!(off.show.options.auto_advance_delay, 30, "delay kept");
     }
 
     #[test]

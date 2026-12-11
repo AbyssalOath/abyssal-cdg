@@ -185,7 +185,7 @@ Apache-2.0 OR CC0-1.0 (1): imgref
 Apache-2.0 OR GPL-2.0 (1): self_cell
 Apache-2.0 OR ISC OR MIT (1): rustls
 Apache-2.0 OR LGPL-2.1-or-later OR MIT (2): r-efi, r-efi
-Apache-2.0 OR MIT (371): (see `cargo license` for the full list - too long to usefully inline; includes ort, ndarray, rustfft, realfft, rubato, hound, bzip2-rs, ureq, dirs, unicode-normalization, serde, egui_commonmark, egui_extras, sha2, flate2, crc32fast, aes-gcm, base64, getrandom, keyring, tungstenite, zbus, and most of the rest of this project's direct dependencies)
+Apache-2.0 OR MIT (380): (see `cargo license` for the full list - too long to usefully inline; includes chrono, ort, ndarray, rustfft, realfft, rubato, hound, bzip2-rs, ureq, dirs, unicode-normalization, serde, egui_commonmark, egui_extras, sha2, flate2, crc32fast, aes-gcm, base64, getrandom, keyring, tungstenite, zbus, and most of the rest of this project's direct dependencies)
 Apache-2.0 OR MIT OR Zlib (19): bytemuck, bytemuck_derive, cursor-icon, dispatch2, glow, miniz_oxide, objc2-app-kit, objc2-core-foundation, objc2-core-graphics, objc2-core-services, objc2-io-surface, objc2-ui-kit, raw-window-handle, tinyvec, visibility, xkeysym, zune-core, zune-inflate, zune-jpeg
 BSD-2-Clause (3): av1-grain, rav1e, v_frame
 BSD-3-Clause (5): avif-serialize, exr, lebe, ravif, subtle
