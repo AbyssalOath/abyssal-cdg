@@ -30,3 +30,12 @@ impl Drop for TestAppId {
         }
     }
 }
+
+/// Held by every test that opens the sound output, so no two do at once:
+/// the app itself never has two players starting on separate threads, and
+/// some sound systems (Windows' in particular) aren't tested that way.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub fn sound_output_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}

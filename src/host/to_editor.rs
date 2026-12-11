@@ -87,15 +87,10 @@ pub fn known_projects(paths: &[PathBuf]) -> Vec<KnownProject> {
 fn project_beside(file: &Path) -> Option<PathBuf> {
     let stem = file.file_stem()?.to_string_lossy().to_lowercase();
     let dir = file.parent()?;
-    // Same name, any case of the extension (and of the name, on file
-    // systems that ignore case anyway).
-    let direct = dir.join(format!(
-        "{}.{PROJECT_EXT}",
-        file.file_stem()?.to_string_lossy()
-    ));
-    if direct.is_file() {
-        return Some(direct);
-    }
+    // Same name, any case of the name and extension. Listed rather than
+    // looked up, so the path is the file's real name even on a disk that
+    // ignores case (macOS, Windows), where a lookup by another spelling
+    // would also succeed.
     std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
         let p = e.path();
         let ext = p.extension()?.to_string_lossy().to_lowercase();

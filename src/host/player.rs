@@ -1057,6 +1057,7 @@ mod tests {
 
     #[test]
     fn plays_in_the_singers_key_and_changes_tempo_mid_song() {
+        let _sound = crate::test_support::sound_output_lock();
         let d = TempDir::new("pl-key");
         let cdg = d.file("A - B.cdg", &tiny_cdg());
         let wav = d.file("A - B.wav", &tone_wav(6.0));
@@ -1096,11 +1097,20 @@ mod tests {
         // A second in, slower: carries on from the same point in the song.
         std::thread::sleep(Duration::from_millis(1000));
         let slower = Adjust { key: 2, tempo: 80 };
+        let before = p.position();
+        let asked = std::time::Instant::now();
         p.set_adjust(slower);
         assert!(p.is_shifting());
         wait(&mut p, "tempo applied", &|p| p.applied == slower);
+        // The song kept playing while the change was worked out (how long
+        // that takes depends on the computer), then carried on from there,
+        // not from the start: at most that long later, in song time.
         let at = p.position();
-        assert!((0.9..2.0).contains(&at), "position after the change: {at}");
+        let most = before + asked.elapsed().as_secs_f64() + 0.3;
+        assert!(
+            at > before - 0.1 && at < most,
+            "position after the change: {at} (was {before}, at most {most})"
+        );
         assert!(p.playing_audio.as_ref().unwrap().len() > shifted * 5 / 4 - 10);
         // Seeking is in song time too.
         p.seek(4.0);
@@ -1287,6 +1297,7 @@ mod tests {
 
     #[test]
     fn music_tracks_load_off_the_ui_thread() {
+        let _sound = crate::test_support::sound_output_lock();
         let mut p = Player::default();
         p.music_play(fixture("tone-440hz-1s.mp3"), 0.0);
         assert!(p.music_active() && p.music_title().is_none());

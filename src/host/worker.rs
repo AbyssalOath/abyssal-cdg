@@ -618,10 +618,27 @@ impl<'a> Worker<'a> {
     }
 }
 
+/// `p` under the library's own path for a root (`shown`) whose real path
+/// is `real`, if it's under that; otherwise `p` as it is.
+fn under_library_path(p: &Path, real: Option<&Path>, shown: &Path) -> PathBuf {
+    match real.and_then(|r| p.strip_prefix(r).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => shown.to_path_buf(),
+        Some(rest) => shown.join(rest),
+        None => p.to_path_buf(),
+    }
+}
+
 /// Watches `root` and everything under it, reporting changes to the
 /// library thread.
 fn make_watcher(root: &Path, tx: Sender<Cmd>) -> Result<Watcher, String> {
     {
+        // The system may report changes under the folder's real path rather
+        // than the one the library has (macOS does, for a folder reached
+        // through a symlink, such as anything in `/var` or `/tmp`): put
+        // them back under the library's path, or they'd match no folder.
+        let real = root.canonicalize().ok().filter(|r| r != root);
+        let shown = root.to_path_buf();
+        let to_library = move |p: &PathBuf| under_library_path(p, real.as_deref(), &shown);
         let mut debouncer =
             new_debouncer(DEBOUNCE, None, move |res: DebounceEventResult| match res {
                 Ok(events) => {
@@ -632,15 +649,17 @@ fn make_watcher(root: &Path, tx: Sender<Cmd>) -> Result<Watcher, String> {
                             EventKind::Modify(notify::event::ModifyKind::Name(
                                 notify::event::RenameMode::Both,
                             )) if e.paths.len() == 2 => {
-                                let _ =
-                                    tx.send(Cmd::Renamed(e.paths[0].clone(), e.paths[1].clone()));
+                                let _ = tx.send(Cmd::Renamed(
+                                    to_library(&e.paths[0]),
+                                    to_library(&e.paths[1]),
+                                ));
                             }
                             _ => {
-                                for p in &e.paths {
-                                    dirty.push(p.clone());
+                                for p in e.paths.iter().map(&to_library) {
                                     if let Some(parent) = p.parent() {
                                         dirty.push(parent.to_path_buf());
                                     }
+                                    dirty.push(p);
                                 }
                             }
                         }
@@ -1039,6 +1058,21 @@ mod tests {
         let mut numbers: Vec<u32> = ix.songs.iter().map(|s| s.number).collect();
         numbers.sort();
         assert_eq!(numbers, vec![1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn changes_reported_under_a_folders_real_path_are_put_back_under_the_librarys() {
+        let shown = Path::new("/var/folders/x/Karaoke");
+        let real = Path::new("/private/var/folders/x/Karaoke");
+        assert_eq!(
+            under_library_path(&real.join("Queen/song.cdg"), Some(real), shown),
+            shown.join("Queen/song.cdg")
+        );
+        assert_eq!(under_library_path(real, Some(real), shown), shown);
+        // Already the library's path, or no real path to undo: unchanged.
+        let other = shown.join("a.mp3");
+        assert_eq!(under_library_path(&other, Some(real), shown), other);
+        assert_eq!(under_library_path(&other, None, shown), other);
     }
 
     #[test]

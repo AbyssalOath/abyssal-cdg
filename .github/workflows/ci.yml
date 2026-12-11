@@ -39,8 +39,10 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
+      # One test at a time on Windows: if a test ever crashes the whole test
+      # program there (rather than failing), the log then names it.
       - name: cargo test
-        run: cargo test
+        run: cargo test ${{ matrix.platform == 'windows-latest' && '-- --test-threads=1' || '' }}
 
       - name: cargo build (all targets)
         run: cargo build --all-targets
@@ -50,7 +52,7 @@ jobs:
         run: cargo clippy --all-targets --no-default-features -- -D warnings
 
       - name: cargo test (without Host mode)
-        run: cargo test --no-default-features
+        run: cargo test --no-default-features ${{ matrix.platform == 'windows-latest' && '-- --test-threads=1' || '' }}
 
   audit:
     name: cargo audit
