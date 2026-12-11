@@ -8,11 +8,9 @@
 //! moments new sound starts - which timeline drags snap word/line starts
 //! to.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use realfft::{RealFftPlanner, RealToComplex};
-use rodio::{Decoder, Source};
-use std::fs::File;
-use std::io::BufReader;
+use rodio::Source;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -78,11 +76,7 @@ impl Waveform {
 /// noticeable fraction of a second for a multi-minute file, so callers
 /// should run this on a background thread rather than blocking the UI.
 pub fn build_waveform(path: &Path) -> Result<Waveform> {
-    let file = BufReader::new(
-        File::open(path).with_context(|| format!("failed to open {}", path.display()))?,
-    );
-    let source =
-        Decoder::new(file).with_context(|| format!("failed to decode {}", path.display()))?;
+    let source = crate::audio::open_decoder(path)?;
     let channels = source.channels().max(1) as usize;
     let sample_rate = source.sample_rate().max(1) as f64;
     let frames_per_bucket = ((sample_rate / BUCKETS_PER_SEC).round() as usize).max(1);

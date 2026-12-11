@@ -1,0 +1,30 @@
+# Abyssal relay - see README.md.
+#   Run locally:  npx wrangler dev
+#   Deploy:       npx wrangler deploy
+name = "abyssal-relay"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+
+# The phone page's files are imported by the Worker as text (the Worker
+# serves them; they aren't bundled as Worker code).
+[[rules]]
+type = "Text"
+globs = ["**/phone/*.html", "**/phone/*.js", "**/phone/*.css", "**/phone/*.svg"]
+fallthrough = true
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Room"
+
+# The free plan needs the SQLite storage backend for Durable Objects. (The
+# relay stores nothing but an alarm time; see src/worker.js.)
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Room"]
+
+# For a relay shared by many hosts: at most 10 new host connections a
+# minute from one address. Optional - remove it and the relay still works.
+[[ratelimits]]
+name = "HOST_LIMIT"
+namespace_id = "1001"
+simple = { limit = 10, period = 60 }

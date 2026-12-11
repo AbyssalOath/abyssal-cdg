@@ -1,0 +1,386 @@
+//! The messages between the desktop and guests' phones.
+//!
+//! Two layers:
+//! - the **envelope** the relay reads (`Envelope*`): who a message is for,
+//!   and the sealed text (see `relay/src/worker.js` for the relay's side);
+//! - the **messages** inside the sealed text ([`FromPhone`], [`ToPhone`]),
+//!   which only the desktop and the phones can read (`e2e.rs`).
+//!
+//! Versioned: a phone says which version it speaks in [`FromPhone::Hello`],
+//! and the desktop answers [`ToPhone::Refused`] with [`Why::Version`] if it
+//! doesn't match, so an old app and a newer phone page fail clearly.
+//! `relay/src/phone/phone.js` is the other end of everything here.
+
+use serde::{Deserialize, Serialize};
+
+/// Version of the messages inside the sealed text.
+pub const VERSION: u32 = 1;
+/// Version of the relay envelope this app speaks (`PROTO` in the relay).
+pub const RELAY_PROTO: u32 = 1;
+
+/// Longest name a guest can give, in characters (matches the rotation's).
+pub use super::rotation::MAX_NAME_CHARS;
+
+/// A request's ID, chosen by the phone so a retry isn't applied twice.
+pub type ReqId = String;
+
+/// From a phone (after opening the sealed text).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum FromPhone {
+    /// First message on every connection. A returning guest sends their
+    /// token; a new one sends the name they'd like.
+    Hello {
+        v: u32,
+        #[serde(default)]
+        token: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// Queue a song (by its song number) for me.
+    Queue { r: ReqId, song: u32 },
+    /// Take one of my songs off.
+    Remove { r: ReqId, entry: u64 },
+    /// Move one of my songs earlier or later in my list.
+    Move { r: ReqId, entry: u64, up: bool },
+    /// I'm taking a break / I'm back.
+    Away { r: ReqId, on: bool },
+    /// Send me the song list, unless mine (`have`) is current. `gzip`: the
+    /// phone can unpack gzip.
+    Library {
+        #[serde(default)]
+        have: Option<String>,
+        #[serde(default)]
+        gzip: bool,
+    },
+}
+
+/// Why the desktop said no to a phone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Why {
+    /// Different message version: update the app, or reload the page.
+    Version,
+    /// That name is already a phone guest's.
+    NameTaken,
+    /// Empty or unusable name.
+    BadName,
+    /// The host removed this guest.
+    Kicked,
+    /// The host turned this guest away.
+    Declined,
+    /// The host isn't taking new guests.
+    Full,
+    /// Not joined yet (send Hello first).
+    NotJoined,
+    /// Waiting for the host to let them in.
+    Pending,
+    /// The host has paused song requests.
+    Paused,
+    /// No song with that number.
+    NoSuchSong,
+    /// Not one of this guest's songs (or it's gone).
+    NotYours,
+    /// Their list is full (the host's limit).
+    QueueFull,
+    /// Too many requests too fast.
+    Slow,
+}
+
+/// One of a guest's own songs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MySong {
+    pub entry: u64,
+    pub number: u32,
+    pub artist: String,
+    pub title: String,
+}
+
+/// Someone in the rotation, as every guest sees them (names only: guests
+/// never see other people's songs).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InLine {
+    pub id: u32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NowSinging {
+    pub name: String,
+    pub artist: String,
+    pub title: String,
+}
+
+/// To a phone (before sealing).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum ToPhone {
+    /// Joined (or waiting to be let in, if `pending`). Keep `token`.
+    Welcome {
+        v: u32,
+        token: String,
+        name: String,
+        pending: bool,
+        /// The room's name (the songbook's title).
+        room: String,
+    },
+    Refused {
+        v: u32,
+        why: Why,
+    },
+    /// The rotation, the same for every guest.
+    Rotation {
+        now: Option<NowSinging>,
+        /// Who's up, in order (the singer singing now isn't in it).
+        up: Vec<InLine>,
+        /// The host has paused song requests.
+        paused: bool,
+    },
+    /// This guest's own state.
+    You {
+        singer: Option<u32>,
+        name: String,
+        away: bool,
+        songs: Vec<MySong>,
+        /// Most songs they can have queued, if the host set a limit.
+        limit: Option<u32>,
+    },
+    /// The answer to a request.
+    Ack {
+        r: ReqId,
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<Why>,
+    },
+    /// The song list. `songs` is tab-separated lines
+    /// (`number \t artist \t title \t disc ID`), gzipped and base64url'd if
+    /// `gzip`.
+    Library {
+        ver: String,
+        gzip: bool,
+        count: usize,
+        songs: String,
+    },
+    /// The phone's song list (`have`) is current.
+    LibrarySame {
+        ver: String,
+    },
+    /// The song list changed: ask again with `Library` when convenient.
+    LibraryChanged {
+        ver: String,
+    },
+    /// The host removed this guest, or closed the room.
+    Bye {
+        why: Why,
+    },
+}
+
+// ---- the relay envelope ------------------------------------------------------
+
+/// From the relay to the desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum FromRelay {
+    Hello {
+        proto: u32,
+        #[serde(default)]
+        guests: Vec<String>,
+    },
+    Join {
+        c: String,
+    },
+    Leave {
+        c: String,
+    },
+    Msg {
+        c: String,
+        d: String,
+    },
+    /// Anything newer this app doesn't know.
+    #[serde(other)]
+    Unknown,
+}
+
+/// From the desktop to the relay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ToRelay {
+    To {
+        to: String,
+        d: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        part: Option<[usize; 2]>,
+    },
+    All {
+        all: bool,
+        d: String,
+    },
+    Kick {
+        kick: String,
+    },
+    Close {
+        close: bool,
+    },
+}
+
+/// Biggest piece of sealed text in one relay message (the relay allows a
+/// little under 1 MiB per message; this leaves room for the envelope).
+pub const MAX_PART: usize = 256 * 1024;
+
+/// Splits sealed text for one phone into relay messages.
+pub fn to_one(conn: &str, sealed: String) -> Vec<ToRelay> {
+    if sealed.len() <= MAX_PART {
+        return vec![ToRelay::To {
+            to: conn.to_string(),
+            d: sealed,
+            part: None,
+        }];
+    }
+    // Base64url is ASCII, so byte offsets are character boundaries.
+    let n = sealed.len().div_ceil(MAX_PART);
+    (0..n)
+        .map(|i| ToRelay::To {
+            to: conn.to_string(),
+            d: sealed[i * MAX_PART..((i + 1) * MAX_PART).min(sealed.len())].to_string(),
+            part: Some([i, n]),
+        })
+        .collect()
+}
+
+/// Makes a name safe to show on the TV and to other guests: no control or
+/// invisible formatting characters (which could reorder text or hide
+/// things), spaces collapsed, at most [`MAX_NAME_CHARS`] characters. Can
+/// return an empty string.
+pub fn clean_name(name: &str) -> String {
+    let visible: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|&c| !is_invisible(c))
+        .collect();
+    let collapsed = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(MAX_NAME_CHARS).collect()
+}
+
+/// Zero-width and text-direction characters, and other invisible
+/// formatting.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'
+        | '\u{034F}'
+        | '\u{061C}'
+        | '\u{115F}' | '\u{1160}'
+        | '\u{17B4}' | '\u{17B5}'
+        | '\u{180B}'..='\u{180F}'
+        | '\u{200B}'..='\u{200F}'
+        | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{206F}'
+        | '\u{3164}'
+        | '\u{FE00}'..='\u{FE0F}'
+        | '\u{FEFF}'
+        | '\u{FFA0}'
+        | '\u{FFF0}'..='\u{FFFB}'
+        | '\u{E0000}'..='\u{E0FFF}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_look_like_the_phone_page_expects() {
+        let m: FromPhone = serde_json::from_str(r#"{"t":"hello","v":1,"name":"Sam"}"#).unwrap();
+        assert_eq!(
+            m,
+            FromPhone::Hello {
+                v: 1,
+                token: None,
+                name: Some("Sam".into())
+            }
+        );
+        let m: FromPhone = serde_json::from_str(r#"{"t":"queue","r":"a1","song":42}"#).unwrap();
+        assert_eq!(
+            m,
+            FromPhone::Queue {
+                r: "a1".into(),
+                song: 42
+            }
+        );
+        let m: FromPhone =
+            serde_json::from_str(r#"{"t":"move","r":"a2","entry":7,"up":true}"#).unwrap();
+        assert!(matches!(
+            m,
+            FromPhone::Move {
+                entry: 7,
+                up: true,
+                ..
+            }
+        ));
+        assert!(serde_json::from_str::<FromPhone>(r#"{"t":"rm -rf"}"#).is_err());
+        assert!(serde_json::from_str::<FromPhone>(r#"{"t":"queue","r":"x","song":-1}"#).is_err());
+
+        let s = serde_json::to_string(&ToPhone::Ack {
+            r: "a1".into(),
+            ok: false,
+            why: Some(Why::QueueFull),
+        })
+        .unwrap();
+        assert_eq!(s, r#"{"t":"ack","r":"a1","ok":false,"why":"queue-full"}"#);
+        let s = serde_json::to_string(&ToPhone::LibraryChanged { ver: "v".into() }).unwrap();
+        assert_eq!(s, r#"{"t":"library-changed","ver":"v"}"#);
+    }
+
+    #[test]
+    fn relay_envelopes() {
+        let m: FromRelay = serde_json::from_str(r#"{"t":"msg","c":"abc","d":"xyz"}"#).unwrap();
+        assert_eq!(
+            m,
+            FromRelay::Msg {
+                c: "abc".into(),
+                d: "xyz".into()
+            }
+        );
+        let m: FromRelay = serde_json::from_str(r#"{"t":"something-new","x":1}"#).unwrap();
+        assert_eq!(m, FromRelay::Unknown);
+        let s = serde_json::to_string(&ToRelay::Kick { kick: "c1".into() }).unwrap();
+        assert_eq!(s, r#"{"kick":"c1"}"#);
+        let s = serde_json::to_string(&ToRelay::All {
+            all: true,
+            d: "x".into(),
+        })
+        .unwrap();
+        assert_eq!(s, r#"{"all":true,"d":"x"}"#);
+    }
+
+    #[test]
+    fn big_messages_are_split_and_join_back_up() {
+        let small = to_one("c", "abc".into());
+        assert_eq!(
+            serde_json::to_string(&small[0]).unwrap(),
+            r#"{"to":"c","d":"abc"}"#
+        );
+        let big: String = "x".repeat(MAX_PART * 2 + 5);
+        let parts = to_one("c", big.clone());
+        assert_eq!(parts.len(), 3);
+        let mut joined = String::new();
+        for (i, p) in parts.iter().enumerate() {
+            let ToRelay::To { d, part, .. } = p else {
+                panic!()
+            };
+            assert_eq!(*part, Some([i, 3]));
+            joined.push_str(d);
+        }
+        assert_eq!(joined, big);
+    }
+
+    #[test]
+    fn names_are_cleaned_for_the_tv() {
+        assert_eq!(clean_name("  Sam   the\tMan "), "Sam the Man");
+        assert_eq!(clean_name("Sam\u{202E}namreH"), "SamnamreH");
+        assert_eq!(clean_name("a\u{200B}b\u{FEFF}c"), "abc");
+        assert_eq!(clean_name("bell\u{7}\nnew"), "bell new");
+        assert_eq!(clean_name("\u{200B}\u{200B}"), "");
+        assert_eq!(clean_name("Zoë 🎤"), "Zoë 🎤");
+        assert_eq!(clean_name(&"x".repeat(99)).chars().count(), MAX_NAME_CHARS);
+    }
+}

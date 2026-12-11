@@ -94,6 +94,82 @@ what a "vulnerability" can mean here.
   hand-written DSP/DP code processing untrusted input, not a mature upstream library,
   so it carries real risk a thin wrapper around one wouldn't.
 
+- **Host mode (beta)**, when the user has turned it on. Its library reads every file
+  in the folders the user added - which for a karaoke collection means many files
+  from third parties - so in scope are: a `.cdg` (`cdg_decode.rs` - every packet value
+  is clamped, and a garbage-packet test checks it never panics), an MP3+G `.zip`
+  (`host/zipread.rs`, a hand-written reader: entries are only ever extracted into
+  memory, never to disk, with a size cap, so entry names can't traverse anywhere), or
+  a file name (`host/naming.rs`) that achieves more than a crash. Host mode only reads
+  library and music folders; anything that makes it write, rename or delete in them
+  is in scope. The songbook's web page escapes every song name (`songbook.rs`'s
+  `html()`), so script injection through a file name is in scope too. Its only
+  outgoing connections are local: to the user's music app through the OS media
+  controls (D-Bus/MPRIS and PulseAudio on Linux, the System Media Transport Controls
+  and WASAPI on Windows, AppleScript to Spotify and Music on macOS - fixed scripts,
+  never built from file or track names), only when the user picks "My music app".
+- **Host mode phone requests**, when the host opens a phone room (`host/phones.rs`,
+  `host/relay.rs`, `host/local.rs`, `host/e2e.rs`, `host/protocol.rs`,
+  `host/cloudflare.rs`, and the relay and phone page in `relay/`). Guests' phones
+  reach the desktop through a relay (a Cloudflare Worker) over the internet, or, in
+  local-only mode, through a small server in the app itself on the local network.
+  The design and what's in scope:
+  - *End-to-end encryption.* Every message between the desktop and the phones is
+    sealed with AES-256-GCM under a 256-bit room key that travels only in the QR
+    link's `#` fragment, which browsers don't send to servers. Associated data binds
+    each message to its room and direction (`"<room>|h"` / `"<room>|g"`), so a
+    message can't be replayed into another room or reflected back. A way for the
+    relay, or anyone on the network, to read or forge messages without the key is in
+    scope.
+  - *Room ownership.* The room ID is a hash of a secret only the desktop holds, and
+    the desktop proves it when connecting, so nobody else can host (or take over) a
+    room. A way around that is in scope.
+  - *Guests vs. each other.* The relay assigns each phone connection its ID; a
+    returning guest proves who they are with a random token the desktop stores only
+    as a SHA-256 hash. A phone that can act as, read the messages of, or remove
+    another guest, or reach anything but its own songs (no other guests' songs, no
+    file paths, no host controls) is in scope. So is a name or song field that
+    injects markup or script into the phone page or the desktop: the page sets all
+    text with `textContent` under a strict Content-Security-Policy, and the desktop
+    strips control and invisible/bidi characters from names.
+  - *Abuse limits.* Per-guest rate limits on the desktop (messages, song requests,
+    song-list downloads), size, guest-count and per-IP limits on the relay, and
+    deduplication of retried requests. A way for one phone to make the desktop
+    unusable during a show is in scope.
+  - *Accepted by design, not vulnerabilities:* **anyone holding the QR code or link
+    can join** (including from a photo of it); the host can require approval, remove
+    guests and close the room, which makes a new key. All guests share one room key,
+    so a guest could decrypt broadcasts meant for everyone (the line-up's names, the
+    song list), which they can see anyway. The relay sees IP addresses, message
+    sizes and timing. **The relay serves the phone page's code**, so whoever operates
+    the relay could serve a modified page; that's why the default is a relay on the
+    host's own Cloudflare account, deployed by the app from the code in this
+    repository, and why the relay's code is public.
+  - *The Cloudflare token* (for the one-click relay) is kept only in the OS password
+    store (`keyring`), sent only to `api.cloudflare.com`, and deleted by "Forget" or
+    "Turn off and remove Host data". A way to make the app send it anywhere else, or
+    write it to a file, is in scope.
+  - *Local-only mode* (`host/local.rs`). The app listens on one port of the local
+    network address the host picked (only while a local room is open), and answers
+    `GET` for a fixed set of paths: the phone page and its files (built into the app,
+    never read from disk) and the WebSocket for the open room. Everything else is a
+    404. There's **no encryption** in this mode: the page is plain `http://`, where
+    browsers don't offer Web Crypto, so messages are only base64url-encoded
+    (`e2e::Codec::Plain`). The room ID in the link (22 characters derived from a
+    256-bit secret) is what admits a phone (compared in constant time), every request
+    must name the server by its own address and port in `Host` (so a website that
+    points its own name at the computer, DNS rebinding, gets nothing), and the
+    WebSocket must come from the page's own origin. The automatic address choice
+    prefers a private network address, and the settings warn if the address in use
+    is a public one. The phone page only drops encryption for a link marked
+    `#local` with no key, on an `http` page, and the desktop only accepts unencrypted
+    messages in a local room, never from a relay. A way to reach the room, the guests
+    or anything else on the computer without the link, to make a relay room (or its
+    phones) accept unencrypted messages, or to make the server read files or serve
+    anything beyond its fixed responses, is in scope. *Accepted by design:* anyone on
+    the same network who can watch its traffic can read names and songs and learn the
+    link; the app says so where local mode is chosen.
+
 **Out of scope (please still file a normal bug report for these, just not as a
 security issue):**
 - A malformed file causing a plain crash/panic with no further consequence - this is a
@@ -133,9 +209,15 @@ security issue):**
   after that. Every one of these URLs is HTTPS, and every downloaded file (openh264
   plus all 11 ML models) is checked against a SHA-256 hash pinned in this app's own
   source (`model_assets::verify_sha256`) before it's trusted - a mismatch deletes the
-  file instead of caching it. If a future change adds network access anywhere else
-  (e.g. an update checker), it should be called out explicitly in the changelog and
-  this file updated accordingly.
+  file instead of caching it. The one exception to "fixed URLs only" is Host mode's
+  phone requests (off until the host opens a phone room; see Scope above): a
+  WebSocket (`tungstenite` with rustls) to the relay the host chose, a "Test
+  connection" request to that relay's `/health`, and, for the one-click relay, HTTPS
+  calls to `api.cloudflare.com` with the host's token. In local-only mode the app
+  instead accepts connections on the local network (the only time it listens for
+  any), and makes none to the internet. If a future change adds
+  network access anywhere else (e.g. an update checker), it should be called out
+  explicitly in the changelog and this file updated accordingly.
 - The ONNX Runtime shared library itself (distinct from either ML model file) is
   loaded via `ort`'s `load-dynamic` feature (`onnxrt.rs`), not linked in at build
   time - deliberately, since ONNX Runtime publishes no prebuilt binary at all for one
@@ -156,7 +238,10 @@ security issue):**
   way; if you add a new argument, add it as its own `.arg(...)` call. `ffmpeg` itself
   is a binary this project builds from source and bundles (`ffmpeg_path.rs`), not a
   system install anymore - see "Bundled binaries and models" in ARCHITECTURE.md for
-  the LGPL-only/openh264/LAME configuration.
+  the LGPL-only/openh264/LAME configuration. Host mode runs it on library and project
+  files with `-protocol_whitelist file` before the input, so a playlist among
+  downloaded files (or named as a project's audio) can't make it fetch anything from
+  the network.
 - Vocal removal (`vocals.rs`/`mdx.rs`) and auto-align (`align.rs`/`ctc.rs`) both run
   their ONNX model in-process via `ort` (ONNX Runtime) - no subprocess, no separately
   installed tool for either. Neither shells out to Python/`audio-separator`/`aeneas`

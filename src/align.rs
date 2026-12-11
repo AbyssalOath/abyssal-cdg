@@ -50,12 +50,10 @@ use crate::model_assets;
 use anyhow::{Context, Result};
 use ort::session::{builder::GraphOptimizationLevel, Session};
 use ort::value::Tensor;
-use rodio::{Decoder, Source};
+use rodio::Source;
 use rubato::audioadapter::Adapter;
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler, WindowFunction};
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 
 /// How much extra audio to analyze on either side of a line's own tapped
@@ -390,11 +388,7 @@ fn normalize_zscore(samples: &[f32]) -> Vec<f32> {
 
 /// Decodes `path` fully to mono `f32` samples at [`MODEL_SAMPLE_RATE`].
 fn load_mono_16k(path: &Path) -> Result<Vec<f32>> {
-    let file = BufReader::new(
-        File::open(path).with_context(|| format!("failed to open {}", path.display()))?,
-    );
-    let source =
-        Decoder::new(file).with_context(|| format!("failed to decode {}", path.display()))?;
+    let source = crate::audio::open_decoder(path)?;
     let channels = source.channels().max(1) as usize;
     let sample_rate = source.sample_rate().max(1);
 

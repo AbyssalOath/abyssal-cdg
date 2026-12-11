@@ -120,8 +120,9 @@ pub fn save(app_id: &str, prefs: &Prefs) {
 mod tests {
     use super::*;
 
-    fn test_app_id(label: &str) -> String {
-        format!("abyssal-cdg-prefs-test-{label}-{}", std::process::id())
+    /// Its own data folder, deleted when the test ends.
+    fn test_app_id(label: &str) -> crate::test_support::TestAppId {
+        crate::test_support::TestAppId::new("prefs", label)
     }
 
     #[test]

@@ -67,8 +67,9 @@ mod tests {
     // Own app id (distinct from the real app's) so this never touches the
     // actual first-run flag a real run of the app might have left behind -
     // same reasoning as `project.rs`'s own autosave tests.
-    fn test_app_id(label: &str) -> String {
-        format!("abyssal-cdg-onboarding-test-{label}-{}", std::process::id())
+    /// Its own data folder, deleted when the test ends.
+    fn test_app_id(label: &str) -> crate::test_support::TestAppId {
+        crate::test_support::TestAppId::new("onboarding", label)
     }
 
     #[test]

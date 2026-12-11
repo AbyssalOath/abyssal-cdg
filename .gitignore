@@ -38,3 +38,8 @@ Desktop.ini
 # project::autosave_path), not here, but a "Save Project"/"Save Project
 # As…" during local testing can easily default into the working directory.
 /*.abyzl
+
+# Local state from `wrangler dev` (testing the phone relay on this computer)
+/relay/.wrangler/
+/relay/node_modules/
+/relay/.dev.vars

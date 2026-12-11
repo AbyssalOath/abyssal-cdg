@@ -1,0 +1,1350 @@
+//! Host mode's player: plays a library song (video, CDG + audio, or an
+//! MP3+G zip) and hands out the picture for the singer screen.
+//!
+//! - **Audio** is decoded whole into memory (symphonia, through
+//!   `audio::open_decoder` - never `rodio::Decoder`, which crashes on MP4
+//!   containers) and played from there. It's the master clock: the picture
+//!   follows it, and nothing ever slows the sound down for the picture.
+//! - **CDG** is decoded at the audio position each frame (`cdg_decode`).
+//! - **Video** comes from the app's bundled ffmpeg: decoded, scaled and
+//!   sent as raw RGBA frames through a pipe into a small queue; each UI
+//!   frame shows the one matching the audio time (late frames are dropped,
+//!   early ones wait).
+//! - Loading runs on a background thread, and the next song can be loaded
+//!   ahead of time ([`Player::preload`]) so it starts instantly.
+
+use super::keyshift::{self, Adjust};
+use super::library::SongFiles;
+use super::zipread;
+use crate::cdg_decode::{self, CdgPlayback};
+use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Video frames per second asked of ffmpeg. Karaoke videos are 30 fps (or
+/// 25/60, which ffmpeg converts); a fixed rate keeps the frame <-> time
+/// mapping exact.
+pub const VIDEO_FPS: f64 = 30.0;
+/// Decoded video frames waiting in the pipe queue (ffmpeg pauses when full).
+const VIDEO_QUEUE: usize = 8;
+
+/// Audio file types tried inside an MP3+G zip, best first.
+const ZIP_AUDIO: [&str; 6] = ["mp3", "ogg", "flac", "wav", "m4a", "aac"];
+
+/// A song loaded and ready to play.
+pub struct Media {
+    pub audio: Arc<Vec<i16>>,
+    pub channels: u16,
+    pub rate: u32,
+    pub visual: MediaVisual,
+}
+
+pub enum MediaVisual {
+    Cdg(Box<CdgPlayback>),
+    /// The video file, and its ffmpeg already started at 0:00 (or why it
+    /// couldn't be: the song still plays, with a message on screen).
+    Video(PathBuf, Result<VideoStream, String>),
+}
+
+impl Media {
+    pub fn duration(&self) -> f64 {
+        self.audio.len() as f64 / self.channels.max(1) as f64 / self.rate.max(1) as f64
+    }
+}
+
+/// A song played by rendering it (see `SongFiles::rendered`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RenderSource {
+    Project(PathBuf),
+    Lyrics { lyrics: PathBuf, audio: PathBuf },
+}
+
+/// A project or lyrics file rendered as its export would be (by
+/// `render_for_host` in `main.rs`): the `.cdg`, the audio to play with it,
+/// and the seconds of silence the export adds before that audio.
+pub struct RenderedSong {
+    pub cdg: Vec<u8>,
+    pub audio: PathBuf,
+    pub lead_in: f64,
+}
+
+/// `pcm` with `secs` of silence before it, rounded as the export's
+/// `ffmpeg adelay` rounds it (to the millisecond).
+fn pad_start(pcm: &mut Vec<i16>, channels: u16, rate: u32, secs: f64) {
+    let ms = (secs * 1000.0).round().max(0.0);
+    let frames = (ms * rate as f64 / 1000.0).round() as usize;
+    pcm.splice(0..0, std::iter::repeat_n(0, frames * channels as usize));
+}
+
+/// Loads a song: decodes its audio and prepares its picture. `video_height`
+/// is the height video frames are scaled to (720 or 1080).
+pub fn load_media(files: &SongFiles, video_height: usize) -> Result<Media, String> {
+    if let Some(video) = &files.video {
+        let (audio, channels, rate) = decode_file_audio(video)?;
+        let stream = VideoStream::spawn(video, 0.0, video_height);
+        return Ok(Media {
+            audio: Arc::new(audio),
+            channels,
+            rate,
+            visual: MediaVisual::Video(video.clone(), stream),
+        });
+    }
+    if let (Some(cdg), Some(audio_path)) = (&files.cdg, &files.audio) {
+        let bytes =
+            std::fs::read(cdg).map_err(|e| format!("Couldn't read {}: {e}", cdg.display()))?;
+        let (audio, channels, rate) = decode_file_audio(audio_path)?;
+        return Ok(Media {
+            audio: Arc::new(audio),
+            channels,
+            rate,
+            visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(bytes))),
+        });
+    }
+    if let Some(zip) = &files.zip {
+        return load_zip(zip);
+    }
+    if files.rendered() {
+        let source = match (&files.project, &files.lyrics, &files.audio) {
+            (Some(p), _, _) => RenderSource::Project(p.clone()),
+            (None, Some(l), Some(a)) => RenderSource::Lyrics {
+                lyrics: l.clone(),
+                audio: a.clone(),
+            },
+            _ => unreachable!("rendered() checked these"),
+        };
+        let r = crate::render_for_host(&source)?;
+        let (mut audio, channels, rate) = decode_file_audio(&r.audio)?;
+        pad_start(&mut audio, channels, rate, r.lead_in);
+        return Ok(Media {
+            audio: Arc::new(audio),
+            channels,
+            rate,
+            visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(r.cdg))),
+        });
+    }
+    if files.cdg.is_some() {
+        return Err("This song's .cdg has no audio file next to it (same name, .mp3).".into());
+    }
+    Err("This song has no file that can be played.".into())
+}
+
+fn load_zip(zip: &Path) -> Result<Media, String> {
+    let err = |e: std::io::Error| format!("Couldn't read {}: {e}", zip.display());
+    let entries = zipread::entries(zip).map_err(err)?;
+    let lower = |e: &zipread::ZipEntry| e.name.to_lowercase();
+    let cdg = entries
+        .iter()
+        .find(|e| lower(e).ends_with(".cdg"))
+        .ok_or("The zip has no .cdg file in it.")?;
+    let (audio_entry, ext) = ZIP_AUDIO
+        .iter()
+        .find_map(|ext| {
+            entries
+                .iter()
+                .find(|e| lower(e).ends_with(&format!(".{ext}")))
+                .map(|e| (e, *ext))
+        })
+        .ok_or("The zip has no audio file in it.")?;
+    let cdg_bytes = zipread::read(zip, cdg).map_err(err)?;
+    let audio_bytes = zipread::read(zip, audio_entry).map_err(err)?;
+    let label = format!("{} (in {})", audio_entry.name, zip.display());
+    let src =
+        crate::audio::open_decoder_bytes(audio_bytes, ext, &label).map_err(|e| e.to_string())?;
+    let (audio, channels, rate) = collect(src);
+    Ok(Media {
+        audio: Arc::new(audio),
+        channels,
+        rate,
+        visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(cdg_bytes))),
+    })
+}
+
+fn collect(src: crate::audio::FileDecoder) -> (Vec<i16>, u16, u32) {
+    let (channels, rate) = (src.channels(), src.sample_rate());
+    (src.collect(), channels, rate)
+}
+
+/// Decodes a file's audio track with symphonia, or with ffmpeg for audio
+/// symphonia can't read (e.g. AC-3 in some videos).
+fn decode_file_audio(path: &Path) -> Result<(Vec<i16>, u16, u32), String> {
+    match crate::audio::open_decoder(path) {
+        Ok(src) => Ok(collect(src)),
+        Err(e) => {
+            decode_with_ffmpeg(path).map_err(|e2| format!("{e} (ffmpeg couldn't either: {e2})"))
+        }
+    }
+}
+
+/// Given before every `-i` of a library or project file: ffmpeg may open
+/// local files only. A playlist (`.m3u8`, a concat list...) among
+/// downloaded karaoke files, or named as a project's audio, then can't
+/// make it fetch anything from the network. (ffmpeg's own default for a
+/// local playlist is already close to this; this doesn't depend on the
+/// build.)
+const LOCAL_FILES_ONLY: [&str; 2] = ["-protocol_whitelist", "file"];
+
+fn decode_with_ffmpeg(path: &Path) -> Result<(Vec<i16>, u16, u32), String> {
+    let out = crate::ffmpeg_path::command()
+        .map_err(|e| e.to_string())?
+        .args(["-hide_banner", "-v", "error"])
+        .args(LOCAL_FILES_ONLY)
+        .arg("-i")
+        .arg(path)
+        .args(["-vn", "-f", "s16le", "-ac", "2", "-ar", "48000", "-"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() || out.stdout.is_empty() {
+        return Err("no audio decoded".into());
+    }
+    let samples = out
+        .stdout
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    Ok((samples, 2, 48000))
+}
+
+/// One ffmpeg process decoding a video from `start` seconds into a bounded
+/// queue of RGBA frames (`w` x `h`, letterboxed to 16:9).
+pub struct VideoStream {
+    child: Child,
+    rx: Receiver<(u64, Vec<u8>)>,
+    pub start: f64,
+    pub w: usize,
+    pub h: usize,
+    /// A frame read but not shown yet (it's for later).
+    pending: Option<(u64, Vec<u8>)>,
+    /// Frames received so far.
+    got: u64,
+    /// ffmpeg's last error line (when it stops without a picture).
+    stderr: Arc<std::sync::Mutex<String>>,
+    /// Why there's no picture, once that's known.
+    failed: Option<String>,
+}
+
+/// A short reason from ffmpeg's error output.
+fn video_error(stderr: &str) -> String {
+    let s = stderr.to_lowercase();
+    if s.contains("av1") {
+        "This video is AV1, which this copy of ffmpeg can't decode. The song still plays.".into()
+    } else if stderr.trim().is_empty() {
+        "Couldn't show this video's picture. The song still plays.".into()
+    } else {
+        let line = stderr.trim().lines().last().unwrap_or("").trim();
+        let line: String = line.chars().take(160).collect();
+        format!("Couldn't show this video's picture ({line}). The song still plays.")
+    }
+}
+
+impl VideoStream {
+    pub fn spawn(file: &Path, start: f64, h: usize) -> Result<VideoStream, String> {
+        let h = h.clamp(144, 2160) & !1;
+        let w = (h * 16 / 9) & !1;
+        let vf = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,fps={VIDEO_FPS}"
+        );
+        let mut cmd = crate::ffmpeg_path::command().map_err(|e| e.to_string())?;
+        let mut child = cmd
+            .args(["-hide_banner", "-v", "error", "-ss", &format!("{start:.3}")])
+            .args(LOCAL_FILES_ONLY)
+            .arg("-i")
+            .arg(file)
+            .args([
+                "-an", "-sn", "-vf", &vf, "-pix_fmt", "rgba", "-f", "rawvideo", "-",
+            ])
+            .stdout(Stdio::piped())
+            .stdin(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Couldn't start ffmpeg: {e}"))?;
+        let mut stdout = child.stdout.take().ok_or("ffmpeg gave no output")?;
+        let stderr_text = Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(mut err) = child.stderr.take() {
+            let keep = stderr_text.clone();
+            let _ = std::thread::Builder::new()
+                .name("host-video-err".into())
+                .spawn(move || {
+                    // Keep the first few KB: enough for the reason.
+                    let mut buf = Vec::new();
+                    let _ = (&mut err).take(8192).read_to_end(&mut buf);
+                    if let Ok(mut k) = keep.lock() {
+                        *k = String::from_utf8_lossy(&buf).into_owned();
+                    }
+                    // Drain the rest so ffmpeg never blocks on a full pipe.
+                    let _ = std::io::copy(&mut err, &mut std::io::sink());
+                });
+        }
+        let (tx, rx) = sync_channel(VIDEO_QUEUE);
+        let _ = std::thread::Builder::new()
+            .name("host-video".into())
+            .spawn(move || {
+                let mut i = 0u64;
+                loop {
+                    let mut buf = vec![0u8; w * h * 4];
+                    if stdout.read_exact(&mut buf).is_err() || tx.send((i, buf)).is_err() {
+                        break;
+                    }
+                    i += 1;
+                }
+            });
+        Ok(VideoStream {
+            child,
+            rx,
+            start,
+            w,
+            h,
+            pending: None,
+            got: 0,
+            stderr: stderr_text,
+            failed: None,
+        })
+    }
+
+    /// Why this video shows no picture, if it doesn't.
+    pub fn error(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
+    /// The newest frame due at time `t` (seconds), if there's a new one.
+    /// Frames that are already late are skipped.
+    fn frame_at(&mut self, t: f64) -> Option<Vec<u8>> {
+        let want = ((t - self.start).max(0.0) * VIDEO_FPS) as u64;
+        let mut best = None;
+        loop {
+            let next = match self.pending.take() {
+                Some(f) => f,
+                None => match self.rx.try_recv() {
+                    Ok(f) => {
+                        self.got += 1;
+                        f
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        // ffmpeg finished: reap it, and if it never gave a
+                        // single frame, say why.
+                        if self.failed.is_none() && self.got == 0 {
+                            let _ = self.child.wait();
+                            let text = self.stderr.lock().map(|s| s.clone()).unwrap_or_default();
+                            self.failed = Some(video_error(&text));
+                        }
+                        break;
+                    }
+                },
+            };
+            if next.0 > want {
+                self.pending = Some(next);
+                break;
+            }
+            best = Some(next.1);
+        }
+        best
+    }
+}
+
+impl Drop for VideoStream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The picture of the song playing now.
+enum LiveVisual {
+    Cdg {
+        playback: Box<CdgPlayback>,
+        shown: usize,
+    },
+    Video {
+        path: PathBuf,
+        stream: Result<VideoStream, String>,
+    },
+}
+
+/// What happened since the last [`Player::poll`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayerEvent {
+    Started(PathBuf),
+    /// Loading or playing failed (the song id, and why).
+    Failed(PathBuf, String),
+    /// The song played to the end.
+    Ended(PathBuf),
+}
+
+/// A new picture for the screen.
+pub struct Frame {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+    /// CDG graphics: scale with nearest-neighbour, not smoothing.
+    pub pixel_art: bool,
+}
+
+type Loading = (PathBuf, Receiver<Result<Media, String>>);
+
+/// A background-music track ready to play.
+enum MusicSource {
+    /// Read and decoded as it plays (most files).
+    Stream(crate::audio::FileDecoder),
+    /// Decoded whole by ffmpeg (formats symphonia can't read, e.g. Opus).
+    Pcm(Vec<i16>, u16, u32),
+}
+
+type MusicLoad = Result<(MusicSource, String), String>;
+
+/// The background-music track playing (or loading).
+struct MusicTrack {
+    path: PathBuf,
+    title: String,
+    sink: Option<Sink>,
+    loading: Option<Receiver<MusicLoad>>,
+    volume: f32,
+}
+
+fn spawn_music_load(path: PathBuf) -> Receiver<MusicLoad> {
+    let (tx, rx) = sync_channel(1);
+    let _ = std::thread::Builder::new()
+        .name("host-music-load".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| {
+                let title = super::music::track_title(&path);
+                match crate::audio::open_decoder(&path) {
+                    Ok(d) => Ok((MusicSource::Stream(d), title)),
+                    Err(e) => decode_with_ffmpeg(&path)
+                        .map(|(pcm, ch, rate)| (MusicSource::Pcm(pcm, ch, rate), title))
+                        .map_err(|_| e.to_string()),
+                }
+            })
+            .unwrap_or_else(|_| Err("reading the file crashed".into()));
+            let _ = tx.send(result);
+        });
+    rx
+}
+
+/// A key or tempo change being worked out (`keyshift.rs`). Dropping it
+/// stops the work.
+struct Shifting {
+    adjust: Adjust,
+    rx: Receiver<Option<Vec<i16>>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for Shifting {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub struct Player {
+    output: Option<(OutputStream, OutputStreamHandle)>,
+    /// The output device by name (`None` = the system default).
+    device: Option<String>,
+    sink: Option<Sink>,
+    /// The song playing (id), its audio (kept for device switches) and
+    /// picture.
+    song: Option<PathBuf>,
+    /// The song's audio as recorded (channels, rate).
+    media_audio: Option<(Arc<Vec<i16>>, u16, u32)>,
+    /// The audio in the sink: `media_audio` in the `applied` key and tempo.
+    playing_audio: Option<Arc<Vec<i16>>>,
+    /// The key and tempo wanted for the song (playing or about to), and
+    /// the ones it's playing in now.
+    adjust: Adjust,
+    applied: Adjust,
+    shifting: Option<Shifting>,
+    duration: f64,
+    visual: Option<LiveVisual>,
+    volume: f32,
+    video_height: usize,
+    loading: Option<Loading>,
+    preloading: Option<Loading>,
+    preloaded: Option<(PathBuf, Result<Media, String>)>,
+    ended_sent: bool,
+    music: Option<MusicTrack>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Player {
+            output: None,
+            device: None,
+            sink: None,
+            song: None,
+            media_audio: None,
+            playing_audio: None,
+            adjust: Adjust::default(),
+            applied: Adjust::default(),
+            shifting: None,
+            duration: 0.0,
+            visual: None,
+            volume: 1.0,
+            video_height: 720,
+            loading: None,
+            preloading: None,
+            preloaded: None,
+            ended_sent: false,
+            music: None,
+        }
+    }
+}
+
+fn spawn_load(files: SongFiles, video_height: usize) -> Receiver<Result<Media, String>> {
+    let (tx, rx) = sync_channel(1);
+    let _ = std::thread::Builder::new()
+        .name("host-load".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| load_media(&files, video_height))
+                .unwrap_or_else(|_| Err("Loading the song crashed.".into()));
+            let _ = tx.send(result);
+        });
+    rx
+}
+
+/// Output device names, the system default first.
+pub fn output_devices() -> Vec<String> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let mut names: Vec<String> = host
+        .output_devices()
+        .map(|devs| devs.filter_map(|d| d.name().ok()).collect())
+        .unwrap_or_default();
+    if let Some(def) = host.default_output_device().and_then(|d| d.name().ok()) {
+        names.retain(|n| *n != def);
+        names.insert(0, def);
+    }
+    names
+}
+
+impl Player {
+    /// A song is loading, or waiting on its key or tempo change to start.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+            || (self.song.is_some() && self.sink.is_none() && self.shifting.is_some())
+    }
+
+    /// The key and tempo for the song playing (or the next one to start).
+    pub fn adjust(&self) -> Adjust {
+        self.adjust
+    }
+
+    /// A key or tempo change is still being worked out.
+    pub fn is_shifting(&self) -> bool {
+        self.shifting.is_some()
+    }
+
+    /// Sets the key and tempo for the song playing, or the next one to
+    /// start if none is. A song playing carries on as it is until the new
+    /// version is ready, then continues from the same point in it.
+    pub fn set_adjust(&mut self, adjust: Adjust) {
+        let adjust = adjust.clamped();
+        self.adjust = adjust;
+        if self.media_audio.is_none() {
+            return;
+        }
+        if adjust == self.applied && self.sink.is_some() {
+            self.shifting = None;
+        } else if self.shifting.as_ref().map(|s| s.adjust) != Some(adjust) {
+            self.start_shift();
+        }
+    }
+
+    fn start_shift(&mut self) {
+        let Some((audio, ch, _)) = self.media_audio.clone() else {
+            return;
+        };
+        let adjust = self.adjust;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = sync_channel(1);
+        let stop = cancel.clone();
+        let _ = std::thread::Builder::new()
+            .name("host-key".into())
+            .spawn(move || {
+                let out = std::panic::catch_unwind(|| keyshift::process(&audio, ch, adjust, &stop))
+                    .ok()
+                    .flatten();
+                let _ = tx.send(out);
+            });
+        self.shifting = Some(Shifting { adjust, rx, cancel });
+    }
+
+    /// Plays `audio` (the song in `adjust`) from the same point in the song.
+    fn swap_audio(&mut self, audio: Arc<Vec<i16>>, adjust: Adjust) -> Result<(), String> {
+        let Some((_, ch, rate)) = self.media_audio.clone() else {
+            return Ok(());
+        };
+        let t = self.position();
+        let paused = self.is_paused();
+        self.applied = adjust;
+        self.playing_audio = Some(audio.clone());
+        self.start_sink(audio, ch, rate)?;
+        if let Some(s) = &self.sink {
+            if t > 0.0 {
+                let _ = s.try_seek(Duration::from_secs_f64(t / adjust.speed()));
+            }
+            if paused {
+                s.pause();
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.sink.as_ref().is_some_and(|s| s.is_paused())
+    }
+
+    /// Seconds into the song (as recorded, whatever its tempo now).
+    pub fn position(&self) -> f64 {
+        self.sink
+            .as_ref()
+            .map(|s| s.get_pos().as_secs_f64() * self.applied.speed())
+            .unwrap_or(0.0)
+            .min(self.duration)
+    }
+
+    pub fn duration(&self) -> f64 {
+        self.duration
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.volume
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        self.volume = v.clamp(0.0, 1.5);
+        if let Some(s) = &self.sink {
+            s.set_volume(self.volume);
+        }
+    }
+
+    /// Video frames are made this tall (pick to match the singer screen).
+    pub fn set_video_height(&mut self, h: usize) {
+        self.video_height = h;
+    }
+
+    /// The output device to use from the first song on (`None` = the
+    /// system default). Doesn't open it yet.
+    pub fn prefer_device(&mut self, device: Option<String>) {
+        self.device = device;
+    }
+
+    /// Switches the output device; a song playing carries on there.
+    pub fn set_device(&mut self, device: Option<String>) -> Result<(), String> {
+        if device == self.device && self.output.is_some() {
+            return Ok(());
+        }
+        self.device = device;
+        let pos = self.position();
+        let paused = self.is_paused();
+        self.sink = None;
+        // Background music moves on to a new track on the new device.
+        self.music = None;
+        self.output = None;
+        self.open_output()?;
+        if let (Some((_, ch, rate)), Some(audio)) =
+            (self.media_audio.clone(), self.playing_audio.clone())
+        {
+            self.start_sink(audio, ch, rate)?;
+            if let Some(s) = &self.sink {
+                let _ = s.try_seek(Duration::from_secs_f64(pos / self.applied.speed()));
+                if paused {
+                    s.pause();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn open_output(&mut self) -> Result<(), String> {
+        if self.output.is_some() {
+            return Ok(());
+        }
+        use rodio::cpal::traits::{DeviceTrait, HostTrait};
+        let opened = match &self.device {
+            Some(name) => {
+                let dev = rodio::cpal::default_host()
+                    .output_devices()
+                    .ok()
+                    .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name)));
+                match dev {
+                    Some(d) => OutputStream::try_from_device(&d),
+                    None => OutputStream::try_default(),
+                }
+            }
+            None => OutputStream::try_default(),
+        };
+        self.output = Some(opened.map_err(|e| format!("No sound output: {e}"))?);
+        Ok(())
+    }
+
+    fn start_sink(&mut self, audio: Arc<Vec<i16>>, ch: u16, rate: u32) -> Result<(), String> {
+        self.open_output()?;
+        let (_, handle) = self.output.as_ref().expect("opened");
+        let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
+        sink.set_volume(self.volume);
+        sink.append(SamplesBuffer::new(ch, rate, (*audio).clone()));
+        self.sink = Some(sink);
+        Ok(())
+    }
+
+    /// Starts loading `song` to play as soon as it's ready (straight away
+    /// if it was preloaded). The song playing now keeps going until then.
+    pub fn play(&mut self, id: PathBuf, files: &SongFiles) {
+        if let Some((pid, media)) = self.preloaded.take() {
+            if pid == id {
+                let (tx, rx) = sync_channel(1);
+                let _ = tx.send(media);
+                self.loading = Some((id, rx));
+                return;
+            }
+        }
+        if self.preloading.as_ref().is_some_and(|p| p.0 == id) {
+            self.loading = self.preloading.take();
+            return;
+        }
+        self.loading = Some((id, spawn_load(files.clone(), self.video_height)));
+    }
+
+    /// Loads the song that's up next in the background.
+    pub fn preload(&mut self, id: PathBuf, files: &SongFiles) {
+        let already = self.song.as_ref() == Some(&id)
+            || self.loading.as_ref().is_some_and(|l| l.0 == id)
+            || self.preloading.as_ref().is_some_and(|l| l.0 == id)
+            || self.preloaded.as_ref().is_some_and(|l| l.0 == id);
+        if !already {
+            self.preloaded = None;
+            self.preloading = Some((id, spawn_load(files.clone(), self.video_height)));
+        }
+    }
+
+    /// Stops and unloads the song.
+    pub fn stop(&mut self) {
+        self.sink = None;
+        self.song = None;
+        self.media_audio = None;
+        self.playing_audio = None;
+        self.applied = Adjust::default();
+        self.shifting = None;
+        self.visual = None;
+        self.loading = None;
+        self.duration = 0.0;
+        self.ended_sent = false;
+    }
+
+    pub fn pause(&mut self) {
+        if let Some(s) = &self.sink {
+            s.pause();
+        }
+    }
+
+    pub fn resume(&mut self) {
+        if let Some(s) = &self.sink {
+            s.play();
+        }
+    }
+
+    pub fn seek(&mut self, t: f64) {
+        let t = t.clamp(0.0, (self.duration - 0.25).max(0.0));
+        if let Some(s) = &self.sink {
+            let _ = s.try_seek(Duration::from_secs_f64(t / self.applied.speed()));
+        }
+        let h = self.video_height;
+        if let Some(LiveVisual::Video { path, stream }) = &mut self.visual {
+            *stream = VideoStream::spawn(path, t, h);
+        }
+        self.ended_sent = false;
+    }
+
+    // ---- background music ----------------------------------------------
+
+    /// Starts loading a background-music track; it plays at `volume` as
+    /// soon as it's ready (see [`Self::music_poll`]).
+    pub fn music_play(&mut self, path: PathBuf, volume: f32) {
+        self.music = Some(MusicTrack {
+            loading: Some(spawn_music_load(path.clone())),
+            path,
+            title: String::new(),
+            sink: None,
+            volume,
+        });
+    }
+
+    /// Finishes loading the music track. Returns why it can't play, if it
+    /// can't (the caller moves on to another track).
+    pub fn music_poll(&mut self) -> Option<String> {
+        let m = self.music.as_mut()?;
+        let rx = m.loading.as_ref()?;
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("loading stopped".into()),
+        };
+        let m = self.music.as_mut().expect("checked");
+        m.loading = None;
+        let (src, title) = match result {
+            Ok(x) => x,
+            Err(e) => {
+                let name = m.path.display().to_string();
+                self.music = None;
+                return Some(format!("Couldn't play {name}: {e}"));
+            }
+        };
+        m.title = title;
+        let volume = m.volume;
+        if let Err(e) = self.open_output() {
+            self.music = None;
+            return Some(e);
+        }
+        let (_, handle) = self.output.as_ref().expect("opened");
+        let sink = match Sink::try_new(handle) {
+            Ok(s) => s,
+            Err(e) => {
+                self.music = None;
+                return Some(format!("No sound output: {e}"));
+            }
+        };
+        sink.set_volume(volume);
+        match src {
+            MusicSource::Stream(d) => sink.append(d),
+            MusicSource::Pcm(pcm, ch, rate) => sink.append(SamplesBuffer::new(ch, rate, pcm)),
+        }
+        if let Some(m) = self.music.as_mut() {
+            m.sink = Some(sink);
+        }
+        None
+    }
+
+    pub fn music_set_volume(&mut self, v: f32) {
+        if let Some(m) = &mut self.music {
+            m.volume = v;
+            if let Some(s) = &m.sink {
+                s.set_volume(v);
+            }
+        }
+    }
+
+    pub fn music_stop(&mut self) {
+        self.music = None;
+    }
+
+    /// A music track is loaded or loading.
+    pub fn music_active(&self) -> bool {
+        self.music.is_some()
+    }
+
+    /// The music track played to its end.
+    pub fn music_ended(&self) -> bool {
+        self.music
+            .as_ref()
+            .and_then(|m| m.sink.as_ref())
+            .is_some_and(|s| s.empty())
+    }
+
+    /// "Artist - Title" of the track playing.
+    pub fn music_title(&self) -> Option<&str> {
+        self.music
+            .as_ref()
+            .filter(|m| m.sink.is_some())
+            .map(|m| m.title.as_str())
+    }
+
+    /// Checks on loading and playback. Call every frame.
+    pub fn poll(&mut self) -> Vec<PlayerEvent> {
+        let mut events = Vec::new();
+        if let Some((id, rx)) = &self.preloading {
+            match rx.try_recv() {
+                Ok(m) => {
+                    self.preloaded = Some((id.clone(), m));
+                    self.preloading = None;
+                }
+                Err(TryRecvError::Disconnected) => self.preloading = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some((id, rx)) = &self.loading {
+            match rx.try_recv() {
+                Ok(Ok(media)) => {
+                    let id = id.clone();
+                    self.loading = None;
+                    match self.begin(id.clone(), media) {
+                        Ok(()) => events.push(PlayerEvent::Started(id)),
+                        Err(e) => events.push(PlayerEvent::Failed(id, e)),
+                    }
+                }
+                Ok(Err(e)) => {
+                    events.push(PlayerEvent::Failed(id.clone(), e));
+                    self.loading = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    events.push(PlayerEvent::Failed(id.clone(), "Loading stopped.".into()));
+                    self.loading = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(sh) = &self.shifting {
+            match sh.rx.try_recv() {
+                Ok(Some(audio)) => {
+                    let adjust = sh.adjust;
+                    self.shifting = None;
+                    if let Err(e) = self.swap_audio(Arc::new(audio), adjust) {
+                        if let Some(id) = &self.song {
+                            events.push(PlayerEvent::Failed(id.clone(), e));
+                        }
+                    }
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    // Cancelled or crashed: carry on as it is (or, if the
+                    // song hasn't started, in its original key).
+                    self.shifting = None;
+                    self.adjust = self.applied;
+                    if self.sink.is_none() {
+                        if let Some((audio, _, _)) = self.media_audio.clone() {
+                            if let Err(e) = self.swap_audio(audio, Adjust::default()) {
+                                if let Some(id) = &self.song {
+                                    events.push(PlayerEvent::Failed(id.clone(), e));
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let (Some(id), Some(s)) = (&self.song, &self.sink) {
+            if s.empty() && !self.ended_sent && self.loading.is_none() {
+                self.ended_sent = true;
+                events.push(PlayerEvent::Ended(id.clone()));
+            }
+        }
+        events
+    }
+
+    fn begin(&mut self, id: PathBuf, media: Media) -> Result<(), String> {
+        self.stop();
+        self.duration = media.duration();
+        self.media_audio = Some((media.audio.clone(), media.channels, media.rate));
+        if self.adjust.is_none() {
+            self.start_sink(media.audio.clone(), media.channels, media.rate)?;
+            self.playing_audio = Some(media.audio);
+        } else {
+            // Starts once it's in the singer's key (see `poll`).
+            self.start_shift();
+        }
+        self.visual = Some(match media.visual {
+            MediaVisual::Cdg(playback) => LiveVisual::Cdg {
+                playback,
+                shown: usize::MAX,
+            },
+            MediaVisual::Video(path, stream) => LiveVisual::Video { path, stream },
+        });
+        self.song = Some(id);
+        Ok(())
+    }
+
+    /// The picture at the current time, if it changed.
+    pub fn frame(&mut self) -> Option<Frame> {
+        let t = self.position();
+        match self.visual.as_mut()? {
+            LiveVisual::Cdg { playback, shown } => {
+                let p = playback.seek(t);
+                if p == *shown {
+                    return None;
+                }
+                *shown = p;
+                Some(Frame {
+                    size: [cdg_decode::WIDTH, cdg_decode::HEIGHT],
+                    rgba: playback.rgba(),
+                    pixel_art: true,
+                })
+            }
+            LiveVisual::Video { stream, .. } => {
+                let s = stream.as_mut().ok()?;
+                let rgba = s.frame_at(t)?;
+                Some(Frame {
+                    size: [s.w, s.h],
+                    rgba,
+                    pixel_art: false,
+                })
+            }
+        }
+    }
+
+    /// Why the picture can't be shown (the song still plays).
+    pub fn picture_error(&self) -> Option<&str> {
+        match &self.visual {
+            Some(LiveVisual::Video { stream: Err(e), .. }) => Some(e),
+            Some(LiveVisual::Video { stream: Ok(s), .. }) => s.error(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::library::tests::TempDir;
+
+    fn fixture(name: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// A tiny valid .cdg: clear the screen to color 1 (red) at packet 0.
+    fn tiny_cdg() -> Vec<u8> {
+        let mut w = crate::cdg::CdgWriter::new();
+        let mut low = [crate::cdg::CdgColor::new(0, 0, 0); 8];
+        low[1] = crate::cdg::CdgColor::new(15, 0, 0);
+        w.load_color_table(&low, false);
+        w.memory_preset(1);
+        w.into_bytes()
+    }
+
+    #[test]
+    fn loads_cdg_with_audio() {
+        let d = TempDir::new("pl-cdg");
+        let cdg = d.file("A - B.cdg", &tiny_cdg());
+        let mp3 = d.0.join("A - B.mp3");
+        std::fs::copy(fixture("tone-440hz-1s.mp3"), &mp3).unwrap();
+        let m = load_media(
+            &SongFiles {
+                cdg: Some(cdg),
+                audio: Some(mp3),
+                ..Default::default()
+            },
+            720,
+        )
+        .unwrap();
+        assert!((m.duration() - 1.0).abs() < 0.1, "{}", m.duration());
+        let MediaVisual::Cdg(mut pb) = m.visual else {
+            panic!("not cdg")
+        };
+        pb.seek(0.5);
+        assert_eq!(&pb.rgba()[..4], &[255, 0, 0, 255]);
+    }
+
+    /// A WAV of a 440 Hz tone, `secs` long.
+    fn tone_wav(secs: f64) -> Vec<u8> {
+        let rate = 44_100u32;
+        let n = (rate as f64 * secs) as usize;
+        let mut w = Vec::new();
+        let data = (n * 2) as u32;
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&(36 + data).to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        w.extend_from_slice(&1u16.to_le_bytes()); // mono
+        w.extend_from_slice(&rate.to_le_bytes());
+        w.extend_from_slice(&(rate * 2).to_le_bytes());
+        w.extend_from_slice(&2u16.to_le_bytes());
+        w.extend_from_slice(&16u16.to_le_bytes());
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&data.to_le_bytes());
+        for i in 0..n {
+            let v = (2.0 * std::f64::consts::PI * 440.0 * i as f64 / rate as f64).sin();
+            w.extend_from_slice(&((v * 8000.0) as i16).to_le_bytes());
+        }
+        w
+    }
+
+    #[test]
+    fn plays_in_the_singers_key_and_changes_tempo_mid_song() {
+        let d = TempDir::new("pl-key");
+        let cdg = d.file("A - B.cdg", &tiny_cdg());
+        let wav = d.file("A - B.wav", &tone_wav(6.0));
+        let files = SongFiles {
+            cdg: Some(cdg.clone()),
+            audio: Some(wav),
+            ..Default::default()
+        };
+        let mut p = Player::default();
+        if p.open_output().is_err() {
+            eprintln!("no sound output here - skipped");
+            return;
+        }
+        p.set_volume(0.0);
+        let up = Adjust { key: 2, tempo: 100 };
+        p.set_adjust(up);
+        p.play(cdg.clone(), &files);
+        let wait = |p: &mut Player, what: &str, ok: &dyn Fn(&Player) -> bool| {
+            let t = std::time::Instant::now();
+            while !ok(p) {
+                for e in p.poll() {
+                    if let PlayerEvent::Failed(_, e) = e {
+                        panic!("{e}");
+                    }
+                }
+                assert!(t.elapsed() < Duration::from_secs(30), "timed out: {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // Loads, then waits for the new key before it starts.
+        wait(&mut p, "song loaded", &|p| p.song.is_some());
+        wait(&mut p, "key applied", &|p| p.sink.is_some());
+        assert_eq!(p.applied, up);
+        assert!(!p.is_loading());
+        let shifted = p.playing_audio.as_ref().unwrap().len();
+        assert_eq!(shifted, p.media_audio.as_ref().unwrap().0.len());
+        // A second in, slower: carries on from the same point in the song.
+        std::thread::sleep(Duration::from_millis(1000));
+        let slower = Adjust { key: 2, tempo: 80 };
+        p.set_adjust(slower);
+        assert!(p.is_shifting());
+        wait(&mut p, "tempo applied", &|p| p.applied == slower);
+        let at = p.position();
+        assert!((0.9..2.0).contains(&at), "position after the change: {at}");
+        assert!(p.playing_audio.as_ref().unwrap().len() > shifted * 5 / 4 - 10);
+        // Seeking is in song time too.
+        p.seek(4.0);
+        std::thread::sleep(Duration::from_millis(100));
+        let at = p.position();
+        assert!((3.9..4.3).contains(&at), "after seeking: {at}");
+        // Asking for what is already playing needs no work.
+        p.set_adjust(slower);
+        assert!(!p.is_shifting());
+        p.stop();
+        assert_eq!(p.adjust(), slower, "kept for the next song until changed");
+    }
+
+    #[test]
+    fn plays_a_project_as_its_export_would() {
+        let d = TempDir::new("pl-project");
+        let mp3 = d.0.join("Band - Song.mp3");
+        std::fs::copy(fixture("tone-440hz-1s.mp3"), &mp3).unwrap();
+        let c = serde_json::json!({ "r": 200, "g": 200, "b": 200 });
+        let mut line = crate::lyrics::LyricLine::new("right away");
+        line.start = Some(0.3);
+        line.sing_end_override = Some(0.9);
+        let project = serde_json::json!({
+            "version": 1,
+            "audio_path": mp3,
+            "lyrics_raw": "right away",
+            "lines": [line],
+            "title": "Song",
+            "artist": "Band",
+            "colors": {
+                "background": c, "male_unsung": c, "male_highlight": c,
+                "female_unsung": c, "female_highlight": c, "duet_unsung": c,
+                "duet_highlight": c, "preview": c, "title": c, "artist": c,
+                "screaming_unsung": c, "screaming_highlight": c
+            },
+            "video_resolution": "Hd1080",
+            "lead_in": { "mode": "Auto", "secs": 5.0 },
+        });
+        let path = d.file(
+            "Band - Song.abyzl",
+            serde_json::to_string(&project).unwrap().as_bytes(),
+        );
+        let m = load_media(
+            &SongFiles {
+                project: Some(path),
+                ..Default::default()
+            },
+            720,
+        )
+        .unwrap();
+        // The 1 s song with the export's 5 s lead-in before it.
+        assert!((m.duration() - 6.0).abs() < 0.1, "{}", m.duration());
+        let quiet = (5.0 * m.rate as f64) as usize * m.channels as usize - 100;
+        assert!(m.audio[..quiet].iter().all(|&s| s == 0));
+        assert!(matches!(m.visual, MediaVisual::Cdg(_)));
+    }
+
+    /// A playlist among the library's files (or named as a project's audio)
+    /// must not make ffmpeg fetch anything from the network.
+    #[test]
+    fn ffmpeg_reads_library_files_from_disk_only() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let d = TempDir::new("pl-playlist");
+        let list = d.file(
+            "song.m3u8",
+            format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://127.0.0.1:{port}/a.ts\n#EXT-X-ENDLIST\n"
+            )
+            .as_bytes(),
+        );
+        if crate::ffmpeg_path::command().is_err() {
+            eprintln!("ffmpeg not available here - skipped");
+            return;
+        }
+        assert!(decode_with_ffmpeg(&list).is_err());
+        let _ = VideoStream::spawn(&list, 0.0, 144).map(|mut v| {
+            let t = std::time::Instant::now();
+            while t.elapsed() < Duration::from_secs(2) && v.error().is_none() {
+                let _ = v.frame_at(0.0);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        assert!(
+            listener.accept().is_err(),
+            "ffmpeg connected to the network"
+        );
+        assert_eq!(LOCAL_FILES_ONLY, ["-protocol_whitelist", "file"]);
+    }
+
+    #[test]
+    fn the_lead_in_is_silence_before_the_audio() {
+        let mut pcm = vec![7i16; 10];
+        pad_start(&mut pcm, 2, 44_100, 5.0);
+        assert_eq!(pcm.len(), 10 + 5 * 44_100 * 2);
+        assert!(pcm[..5 * 44_100 * 2].iter().all(|&s| s == 0));
+        assert_eq!(&pcm[5 * 44_100 * 2..], &[7; 10]);
+        // To the millisecond, as the export asks ffmpeg for it.
+        let mut pcm = Vec::new();
+        pad_start(&mut pcm, 1, 48_000, 0.0004);
+        assert!(pcm.is_empty());
+        pad_start(&mut pcm, 1, 48_000, 1.2346);
+        assert_eq!(pcm.len(), 48_000 * 1235 / 1000);
+    }
+
+    #[test]
+    fn loads_mp3g_zips() {
+        let d = TempDir::new("pl-zip");
+        let mp3 = std::fs::read(fixture("tone-440hz-1s.mp3")).unwrap();
+        let zip = d.0.join("A - B.zip");
+        crate::zipfile::write_zip(
+            &zip,
+            &[
+                ("A - B.cdg", &tiny_cdg()[..]),
+                ("A - B.mp3", &mp3[..]),
+                ("readme.txt", b"hi"),
+            ],
+        )
+        .unwrap();
+        let m = load_media(
+            &SongFiles {
+                zip: Some(zip),
+                ..Default::default()
+            },
+            720,
+        )
+        .unwrap();
+        assert!((m.duration() - 1.0).abs() < 0.1);
+        assert!(matches!(m.visual, MediaVisual::Cdg(_)));
+    }
+
+    #[test]
+    fn video_audio_comes_from_the_audio_track() {
+        // Audio decoding only; the picture needs ffmpeg, which may be
+        // missing on a test machine - that's a message, not a failure.
+        let m = load_media(
+            &SongFiles {
+                video: Some(fixture("tone-with-video-track.mp4")),
+                ..Default::default()
+            },
+            144,
+        )
+        .unwrap();
+        assert!((m.duration() - 1.0).abs() < 0.1);
+        assert!(matches!(m.visual, MediaVisual::Video(..)));
+    }
+
+    #[test]
+    fn video_frames_come_out_at_the_audio_time() {
+        let Ok(mut s) = VideoStream::spawn(&fixture("tone-with-video-track.mp4"), 0.0, 144) else {
+            eprintln!("ffmpeg not available here - skipped");
+            return;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut got = None;
+        while got.is_none() && std::time::Instant::now() < deadline {
+            got = s.frame_at(0.5);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let Some(f) = got else {
+            eprintln!("ffmpeg here can't decode this video - skipped");
+            return;
+        };
+        assert_eq!(f.len(), 256 * 144 * 4);
+        // Catch up to 0.5 s (the queue is only a few frames deep, so the
+        // frames due arrive over several calls)...
+        let until = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < until {
+            s.frame_at(0.5);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // ...then nothing new until the next frame is due, and it is then.
+        assert!(s.frame_at(0.5).is_none());
+        let next = 0.5 + 1.0 / VIDEO_FPS + 0.001;
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while got.is_none() && std::time::Instant::now() < until {
+            got = s.frame_at(next);
+        }
+        assert!(got.is_some());
+    }
+
+    #[test]
+    fn music_tracks_load_off_the_ui_thread() {
+        let mut p = Player::default();
+        p.music_play(fixture("tone-440hz-1s.mp3"), 0.0);
+        assert!(p.music_active() && p.music_title().is_none());
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut err = None;
+        while p.music_title().is_none() && p.music_active() && std::time::Instant::now() < until {
+            err = p.music_poll().or(err);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // No sound device on a test machine is fine: it's reported, not a
+        // crash. With one, the track is playing.
+        match err {
+            Some(e) => assert!(e.contains("No sound output"), "{e}"),
+            None => assert!(p.music_title().is_some()),
+        }
+        p.music_play(PathBuf::from("/nope/missing.mp3"), 0.0);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut err = None;
+        while err.is_none() && std::time::Instant::now() < until {
+            err = p.music_poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(err.unwrap().contains("missing.mp3"));
+        assert!(!p.music_active());
+    }
+
+    #[test]
+    fn video_errors_read_well() {
+        assert!(video_error(
+            "[av1 @ 0x1] Your platform doesn't support hardware accelerated AV1 decoding.\n"
+        )
+        .contains("AV1"));
+        assert!(video_error("").contains("still plays"));
+        assert!(video_error("x\nmoov atom not found\n").contains("moov atom not found"));
+    }
+
+    #[test]
+    fn helpful_errors() {
+        let d = TempDir::new("pl-err");
+        let cdg = d.file("x.cdg", &tiny_cdg());
+        let e = load_media(
+            &SongFiles {
+                cdg: Some(cdg),
+                ..Default::default()
+            },
+            720,
+        )
+        .err()
+        .unwrap();
+        assert!(e.contains("no audio"), "{e}");
+        let z = d.file("bad.zip", b"not a zip");
+        assert!(load_media(
+            &SongFiles {
+                zip: Some(z),
+                ..Default::default()
+            },
+            720
+        )
+        .is_err());
+    }
+}

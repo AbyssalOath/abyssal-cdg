@@ -52,6 +52,14 @@ cargo run --release
 The first build takes a couple of minutes (it pulls in a GUI toolkit and
 an audio decoder); later builds are fast.
 
+The default build includes Host mode (the `host` Cargo feature - see
+[HOST_MODE.md](../HOST_MODE.md)); it stays off in the app until the user
+turns it on. To build the karaoke-file editor alone, without it:
+
+```bash
+cargo build --release --no-default-features
+```
+
 ## ffmpeg, ONNX Runtime and the ML models
 
 None of these are *build*-time dependencies - `cargo build` and `cargo
@@ -98,6 +106,8 @@ comments for how to run them. CI also runs:
 ```bash
 cargo fmt --all -- --check
 cargo clippy --all-targets
+cargo clippy --all-targets --no-default-features
+cargo test --no-default-features
 ```
 
 ## Where to start reading

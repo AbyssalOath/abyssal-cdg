@@ -15,12 +15,10 @@
 use crate::mdx::{MdxModel, MdxSeparator};
 use crate::model_assets;
 use anyhow::{Context, Result};
-use rodio::{Decoder, Source};
+use rodio::Source;
 use rubato::audioadapter::Adapter;
 use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
 use rubato::{Fft, FixedSync, Resampler, WindowFunction};
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -318,11 +316,7 @@ fn run_ffmpeg_audio(input: &Path, output_path: &Path, ext: &str, extra: &[String
 /// resampling if the source isn't already at that rate and duplicating a
 /// mono source to both channels.
 fn load_stereo_44100(path: &Path) -> Result<[Vec<f32>; 2]> {
-    let file = BufReader::new(
-        File::open(path).with_context(|| format!("failed to open {}", path.display()))?,
-    );
-    let source =
-        Decoder::new(file).with_context(|| format!("failed to decode {}", path.display()))?;
+    let source = crate::audio::open_decoder(path)?;
     let channels = source.channels().max(1) as usize;
     let sample_rate = source.sample_rate().max(1);
 

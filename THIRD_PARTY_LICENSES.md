@@ -35,6 +35,11 @@ for exactly which is which and how each is located at runtime.
 - **Source:** <https://ffmpeg.org> / <https://github.com/FFmpeg/FFmpeg>
 - **Modifications:** none - built from an unmodified release tag with a
   restricted `./configure` flag set only.
+- **Decoders:** Host mode plays karaoke videos through ffmpeg's own
+  built-in LGPL decoders (H.264, H.265/HEVC, VP9, MPEG-4 and others) plus
+  dav1d for AV1. Like openh264 below, H.264/HEVC decoding is a
+  patent-licensing question separate from the copyright license; see
+  [DISCLAIMER.md](DISCLAIMER.md).
 
 ### openh264 (linked into this project's ffmpeg build)
 
@@ -62,6 +67,20 @@ for exactly which is which and how each is located at runtime.
 - **Source:** <https://lame.sourceforge.io>
 - **Note:** MP3's own patents expired worldwide by 2017, so unlike H.264
   there's no separate patent-royalty question for MP3 encoding/decoding.
+
+### dav1d (statically linked into this project's ffmpeg build, for AV1 decoding)
+
+- **License:** BSD 2-Clause.
+- **Source:** <https://code.videolan.org/videolan/dav1d> (v1.4.3, built
+  unmodified by `scripts/build-ffmpeg.sh`).
+- **Note:** AV1 is offered royalty-free by the Alliance for Open Media.
+
+### SVT-AV1 (statically linked into this project's ffmpeg build, for AV1 encoding)
+
+- **License:** BSD 3-Clause Clear License, with the Alliance for Open
+  Media Patent License 1.0.
+- **Source:** <https://gitlab.com/AOMediaCodec/SVT-AV1> (v2.3.0, built
+  unmodified by `scripts/build-ffmpeg.sh`).
 
 ### ONNX Runtime
 
@@ -166,23 +185,29 @@ Apache-2.0 OR CC0-1.0 (1): imgref
 Apache-2.0 OR GPL-2.0 (1): self_cell
 Apache-2.0 OR ISC OR MIT (1): rustls
 Apache-2.0 OR LGPL-2.1-or-later OR MIT (2): r-efi, r-efi
-Apache-2.0 OR MIT (328): (see `cargo license` for the full list - too long to usefully inline; includes ort, ndarray, rustfft, realfft, rubato, hound, bzip2-rs, ureq, dirs, unicode-normalization, serde, egui_commonmark, egui_extras, sha2, flate2, crc32fast, and most of the rest of this project's direct dependencies)
-Apache-2.0 OR MIT OR Zlib (18): bytemuck, bytemuck_derive, cursor-icon, dispatch2, glow, miniz_oxide, objc2-app-kit, objc2-core-foundation, objc2-core-graphics, objc2-io-surface, objc2-ui-kit, raw-window-handle, tinyvec, visibility, xkeysym, zune-core, zune-inflate, zune-jpeg
+Apache-2.0 OR MIT (371): (see `cargo license` for the full list - too long to usefully inline; includes ort, ndarray, rustfft, realfft, rubato, hound, bzip2-rs, ureq, dirs, unicode-normalization, serde, egui_commonmark, egui_extras, sha2, flate2, crc32fast, aes-gcm, base64, getrandom, keyring, tungstenite, zbus, and most of the rest of this project's direct dependencies)
+Apache-2.0 OR MIT OR Zlib (19): bytemuck, bytemuck_derive, cursor-icon, dispatch2, glow, miniz_oxide, objc2-app-kit, objc2-core-foundation, objc2-core-graphics, objc2-core-services, objc2-io-surface, objc2-ui-kit, raw-window-handle, tinyvec, visibility, xkeysym, zune-core, zune-inflate, zune-jpeg
 BSD-2-Clause (3): av1-grain, rav1e, v_frame
 BSD-3-Clause (5): avif-serialize, exr, lebe, ravif, subtle
+BSD-3-Clause OR MIT (1): if-addrs
 BSL-1.0 (2): clipboard-win, error-code
-CDLA-Permissive-2.0 (1): webpki-roots
-ISC (4): libloading, libloading, rustls-webpki, untrusted
-MIT (121): (see `cargo license` for the full list - includes rfd, font8x8, realfft, tracing, pulldown-cmark, mime_guess2, and most GUI/windowing-adjacent crates)
+CC0-1.0 (1): notify (public-domain dedication - no conditions)
+CDLA-Permissive-2.0 (2): webpki-roots, webpki-roots
+ISC (6): inotify, inotify-sys, libloading, libloading, rustls-webpki, untrusted
+MIT (133): (see `cargo license` for the full list - includes rfd, notify-debouncer-full, font8x8, realfft, tracing, pulldown-cmark, mime_guess2, qrcodegen, and most GUI/windowing-adjacent crates)
 MIT OR Unlicense (7): aho-corasick, byteorder, byteorder-lite, memchr, same-file, walkdir, winapi-util
 MPL-2.0 (18): dwrote, option-ext, symphonia, symphonia-bundle-flac, symphonia-bundle-mp3, symphonia-codec-aac, symphonia-codec-adpcm, symphonia-codec-alac, symphonia-codec-pcm, symphonia-codec-vorbis, symphonia-core, symphonia-format-caf, symphonia-format-isomp4, symphonia-format-mkv, symphonia-format-ogg, symphonia-format-riff, symphonia-metadata, symphonia-utils-xiph
 Unicode-3.0 (18): icu_collections, icu_locale_core, icu_normalizer, icu_normalizer_data, icu_properties, icu_properties_data, icu_provider, litemap, potential_utf, tinystr, writeable, yoke, yoke-derive, zerofrom, zerofrom-derive, zerotrie, zerovec, zerovec-derive
 Zlib (3): foldhash, foldhash, slotmap
 ```
 
-The DejaVu Sans / DejaVu Sans Bold fonts bundled for video export are
-under the permissive Bitstream Vera license - see
-`assets/fonts/dejavu/DEJAVU-LICENSE.txt`.
+The DejaVu Sans / DejaVu Sans Bold fonts bundled for video export (and
+embedded whole in the songbook PDFs Host mode saves) are under the
+permissive Bitstream Vera license - see
+`assets/fonts/dejavu/DEJAVU-LICENSE.txt`. The PDFs embed the font files
+unmodified, and each file carries its own copyright, trademark and
+permission notices (in its name table), so the license's "notices travel
+with every copy" condition is met.
 
 Two more fonts are bundled as selectable lyric-text fonts (see `fonts.rs`'s
 `BUNDLED_FONTS`) - both under the permissive SIL Open Font License 1.1,

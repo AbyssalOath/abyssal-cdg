@@ -24,6 +24,21 @@ Abyssal CDG Creator is provided as open-source software, without
 guarantees regarding the legality of user-provided content or how the
 software is used.
 
+## Playing other people's karaoke files (Host mode)
+
+Host mode plays karaoke files you already have. Having a file on your
+computer doesn't by itself give you the right to play it in public:
+performing music at a bar, venue or event usually needs a public
+performance license, and many commercial karaoke tracks are licensed for
+private use only. Getting any license you need is your responsibility.
+
+To play karaoke videos, the bundled ffmpeg includes its standard built-in
+video decoders, among them H.264 and H.265/HEVC. Those formats are covered
+by patents in some countries, and whether a license is needed to use a
+decoder for them depends on where you live and how you use it - for
+example, commercially at a paid venue. This is not legal advice: if it
+matters to you, check the rules where you are.
+
 ## This is separate from the software's own license
 
 This disclaimer is about *content* - the audio and lyrics you provide to

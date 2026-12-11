@@ -4,9 +4,31 @@
 //! show - the 300x216 canvas, 16-color palette, 2x/1x text sizing and any
 //! clipping - rather than the video-style preview's approximation.
 //!
-//! Supports the instructions this app's encoder emits (memory preset,
-//! border preset, tile block, tile block XOR, load color table low/high).
-//! Scroll instructions are ignored - nothing here writes them.
+//! It's also Host mode's CD+G player, so it handles every instruction of
+//! the format, not just the ones this app's encoder writes:
+//! - memory preset, border preset, tile block (normal and XOR), load color
+//!   table low/high;
+//! - scroll preset / scroll copy: the whole screen moves 6 pixels sideways
+//!   or 12 up/down (preset fills the uncovered strip with a color, copy
+//!   wraps around), plus the fine offsets (0-5 across, 0-11 down) discs use
+//!   to scroll smoothly between those steps - e.g. a title card rolling up
+//!   (Pink Floyd "Time", Scandal "Goodbye To You": +1 offset per frame,
+//!   then a 12-pixel scroll and the offset back to 0);
+//! - define transparent color: remembered, but the picture stays opaque -
+//!   it only matters when overlaying live video, which nothing here does.
+//!
+//! The border (outer 6 columns, 12 rows) is shown as one solid color, the
+//! last border or memory preset's, as the format intends: discs that
+//! scroll draw the next strip there before scrolling it in, and that work
+//! in progress isn't meant to be seen (a player that shows the border's
+//! memory shows half-drawn title cards along the edges). Files that don't
+//! scroll hardly ever draw there - 1-7 stray tiles in 36 of 398 sampled.
+//!
+//! Ripped discs carry damaged packets (in a sample of 1,000 real files,
+//! ~40 instruction numbers that don't exist turned up): unknown
+//! instructions are ignored, every field is masked to its valid bits, and
+//! nothing a packet says can index outside the screen - garbage in never
+//! panics.
 //!
 //! [`CdgPlayback`] keeps a decoder snapshot every [`CHECKPOINT_PACKETS`]
 //! packets, so jumping to any time (seeking, scrubbing backwards) decodes
@@ -21,6 +43,9 @@ const CMD_CDG: u8 = 0x09;
 const INST_MEMORY_PRESET: u8 = 1;
 const INST_BORDER_PRESET: u8 = 2;
 const INST_TILE_BLOCK: u8 = 6;
+const INST_SCROLL_PRESET: u8 = 20;
+const INST_SCROLL_COPY: u8 = 24;
+const INST_DEFINE_TRANSPARENT: u8 = 28;
 const INST_TILE_BLOCK_XOR: u8 = 38;
 const INST_LOAD_CLUT_LOW: u8 = 30;
 const INST_LOAD_CLUT_HIGH: u8 = 31;
@@ -29,12 +54,26 @@ const INST_LOAD_CLUT_HIGH: u8 = 31;
 /// a 4-minute song keeps ~3MB of them.
 const CHECKPOINT_PACKETS: usize = 1500;
 
+/// The border: the outer 6 columns and 12 rows each side. Only the middle
+/// 288 x 192 is moved by the fine scroll offsets.
+const BORDER_X: usize = 6;
+const BORDER_Y: usize = 12;
+
 /// The CDG screen state: one palette index per pixel plus the 16-entry
 /// palette (as 8-bit RGB, expanded from CDG's 4-bit channels).
 #[derive(Clone)]
 pub struct CdgDecoder {
     pixels: Vec<u8>,
     palette: [[u8; 3]; 16],
+    /// Fine scroll: the picture shows memory from this many pixels right
+    /// of / below where it's drawn (0-5, 0-11).
+    h_offset: usize,
+    v_offset: usize,
+    /// The color a video overlay would show through (not used for the
+    /// picture itself).
+    transparent: Option<u8>,
+    /// The border's color (from the last border or memory preset).
+    border: u8,
 }
 
 impl Default for CdgDecoder {
@@ -42,6 +81,10 @@ impl Default for CdgDecoder {
         Self {
             pixels: vec![0; WIDTH * HEIGHT],
             palette: [[0; 3]; 16],
+            h_offset: 0,
+            v_offset: 0,
+            transparent: None,
+            border: 0,
         }
     }
 }
@@ -54,9 +97,13 @@ impl CdgDecoder {
         }
         let data = &packet[4..20];
         match packet[1] & 0x3F {
-            INST_MEMORY_PRESET => self.pixels.fill(data[0] & 0x0F),
+            INST_MEMORY_PRESET => {
+                self.border = data[0] & 0x0F;
+                self.pixels.fill(self.border);
+            }
             INST_BORDER_PRESET => {
                 let c = data[0] & 0x0F;
+                self.border = c;
                 for y in 0..HEIGHT {
                     for x in 0..WIDTH {
                         if !(6..WIDTH - 6).contains(&x) || !(12..HEIGHT - 12).contains(&y) {
@@ -98,16 +145,86 @@ impl CdgDecoder {
                     self.palette[base + i] = [r * 17, g * 17, b * 17];
                 }
             }
+            inst @ (INST_SCROLL_PRESET | INST_SCROLL_COPY) => {
+                self.scroll(data, inst == INST_SCROLL_COPY);
+            }
+            INST_DEFINE_TRANSPARENT => self.transparent = Some(data[0] & 0x0F),
             _ => {}
         }
+    }
+
+    /// Scroll preset / copy. Data: fill color, then horizontal and vertical
+    /// scroll bytes, each `00cc oooo`: `cc` 1 = right / down, 2 = left /
+    /// up (6 or 12 pixels), `oooo` the new fine offset.
+    fn scroll(&mut self, data: &[u8], copy: bool) {
+        let fill = data[0] & 0x0F;
+        let (h, v) = (data[1] & 0x3F, data[2] & 0x3F);
+        let dx: isize = match (h & 0x30) >> 4 {
+            1 => 6,
+            2 => -6,
+            _ => 0,
+        };
+        let dy: isize = match (v & 0x30) >> 4 {
+            1 => 12,
+            2 => -12,
+            _ => 0,
+        };
+        // The masks allow 0-7 / 0-15; only 0-5 / 0-11 mean anything.
+        self.h_offset = ((h & 0x07) as usize).min(BORDER_X - 1);
+        self.v_offset = ((v & 0x0F) as usize).min(BORDER_Y - 1);
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        // Row by row: each new row is an old one (or the fill color),
+        // shifted sideways with the uncovered part filled or wrapped.
+        let old = std::mem::replace(&mut self.pixels, vec![fill; WIDTH * HEIGHT]);
+        let d = dx.unsigned_abs();
+        for y in 0..HEIGHT {
+            let sy = y as isize - dy;
+            let sy = if (0..HEIGHT as isize).contains(&sy) {
+                sy as usize
+            } else if copy {
+                sy.rem_euclid(HEIGHT as isize) as usize
+            } else {
+                continue; // stays the fill color
+            };
+            let src = &old[sy * WIDTH..(sy + 1) * WIDTH];
+            let dst = &mut self.pixels[y * WIDTH..(y + 1) * WIDTH];
+            if dx >= 0 {
+                dst[d..].copy_from_slice(&src[..WIDTH - d]);
+                if copy {
+                    dst[..d].copy_from_slice(&src[WIDTH - d..]);
+                }
+            } else {
+                dst[..WIDTH - d].copy_from_slice(&src[d..]);
+                if copy {
+                    dst[WIDTH - d..].copy_from_slice(&src[..d]);
+                }
+            }
+        }
+    }
+
+    /// The palette index shown at (x, y): the border's solid color, the
+    /// middle shifted by the fine scroll offsets (reading into the border's
+    /// memory, wrapping around the screen).
+    fn shown(&self, x: usize, y: usize) -> u8 {
+        let inside =
+            (BORDER_X..WIDTH - BORDER_X).contains(&x) && (BORDER_Y..HEIGHT - BORDER_Y).contains(&y);
+        if !inside {
+            return self.border;
+        }
+        let (sx, sy) = ((x + self.h_offset) % WIDTH, (y + self.v_offset) % HEIGHT);
+        self.pixels[sy * WIDTH + sx]
     }
 
     /// The current screen as RGBA8, row-major, `WIDTH * HEIGHT * 4` bytes.
     pub fn rgba(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(WIDTH * HEIGHT * 4);
-        for &i in &self.pixels {
-            let [r, g, b] = self.palette[i as usize & 0x0F];
-            out.extend_from_slice(&[r, g, b, 255]);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let [r, g, b] = self.palette[self.shown(x, y) as usize & 0x0F];
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
         }
         out
     }
@@ -435,5 +552,210 @@ mod tests {
         assert_eq!(at(&mut pb, 12.01), 7);
         assert_eq!(at(&mut pb, 0.0), 0); // nothing applied yet at t=0
         assert_eq!(at(&mut pb, 999.0), 7); // past the end clamps
+    }
+
+    /// A raw CD+G packet: instruction + up to 16 data bytes.
+    fn pkt(inst: u8, data: &[u8]) -> [u8; PACKET_SIZE] {
+        let mut p = [0u8; PACKET_SIZE];
+        p[0] = CMD_CDG;
+        p[1] = inst;
+        p[4..4 + data.len()].copy_from_slice(data);
+        p
+    }
+
+    /// A solid tile of `color` at block (row, col).
+    fn tile(row: u8, col: u8, color: u8) -> [u8; PACKET_SIZE] {
+        let mut d = [0u8; 16];
+        d[1] = color;
+        d[2] = row;
+        d[3] = col;
+        d[4..16].fill(0x3F);
+        pkt(INST_TILE_BLOCK, &d)
+    }
+
+    #[test]
+    fn scroll_copy_wraps_around_every_way() {
+        let mut d = CdgDecoder::default();
+        d.apply(&tile(0, 0, 5));
+        // Left 6: the tile goes off the left edge and comes back on the right.
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0x20, 0]));
+        assert_eq!(d.pixel(WIDTH - 6, 0), 5);
+        assert_eq!(d.pixel(WIDTH - 1, 11), 5);
+        assert_eq!(d.pixel(0, 0), 0);
+        // Right 6: back where it was.
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0x10, 0]));
+        assert_eq!(d.pixel(0, 0), 5);
+        assert_eq!(d.pixel(WIDTH - 6, 0), 0);
+        // Up 12: off the top, back in at the bottom; down 12 undoes it.
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0, 0x20]));
+        assert_eq!(d.pixel(0, HEIGHT - 12), 5);
+        assert_eq!(d.pixel(0, 0), 0);
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0, 0x10]));
+        assert_eq!(d.pixel(5, 11), 5);
+        assert_eq!(
+            d.pixels.iter().filter(|&&p| p == 5).count(),
+            6 * 12,
+            "nothing lost"
+        );
+    }
+
+    #[test]
+    fn scroll_preset_fills_what_it_uncovers() {
+        let mut d = CdgDecoder::default();
+        d.apply(&tile(0, 0, 5));
+        // Right 6 and down 12 at once, filling with color 3.
+        d.apply(&pkt(INST_SCROLL_PRESET, &[3, 0x10, 0x10]));
+        assert_eq!(d.pixel(6, 12), 5, "the tile moved right and down");
+        assert_eq!(d.pixel(11, 23), 5);
+        for (x, y) in [(0, 0), (5, 100), (200, 11), (0, 215)] {
+            assert_eq!(d.pixel(x, y), 3, "uncovered at ({x}, {y})");
+        }
+        assert_eq!(d.pixel(100, 100), 0, "the rest just moved");
+        assert_eq!(d.pixels.iter().filter(|&&p| p == 5).count(), 6 * 12);
+    }
+
+    #[test]
+    fn fine_offsets_move_the_middle_but_not_the_border() {
+        let mut d = CdgDecoder::default();
+        d.apply(&pkt(INST_BORDER_PRESET, &[9]));
+        d.apply(&tile(1, 1, 7)); // x 6..12, y 12..24: the middle's corner
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0x02, 0x03])); // offsets only
+        assert_eq!(d.pixel(6, 12), 7, "memory doesn't move");
+        // Shown from 2 right / 3 below: the tile appears 2 left / 3 up,
+        // cut off by the border.
+        assert_eq!(d.shown(6, 12), 7);
+        assert_eq!(d.shown(9, 20), 7);
+        assert_eq!(d.shown(10, 20), 0, "x 12 is past the tile");
+        assert_eq!(d.shown(6, 21), 0, "y 24 is past the tile");
+        assert_eq!(d.shown(0, 0), 9, "the border stays put");
+        assert_eq!(d.shown(WIDTH - 1, HEIGHT - 1), 9);
+        // Out-of-range offsets are capped (the masks allow 7 and 15).
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0x07, 0x0F]));
+        assert_eq!((d.h_offset, d.v_offset), (5, 11));
+        // And the picture uses them.
+        let rgba = d.rgba();
+        assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
+    }
+
+    #[test]
+    fn a_smooth_roll_up_is_seamless() {
+        // How real discs roll a title card up: offset 1..11, then a 12-pixel
+        // scroll with the offset back at 0. Each step must show the picture
+        // exactly one row further up - no jump at the scroll.
+        let mut d = CdgDecoder::default();
+        for row in 0..18u8 {
+            for col in 0..50u8 {
+                d.apply(&tile(row, col, (row * 3 + col) % 16));
+            }
+        }
+        let rows = |d: &CdgDecoder| -> Vec<Vec<u8>> {
+            (BORDER_Y..HEIGHT - BORDER_Y)
+                .map(|y| {
+                    (BORDER_X..WIDTH - BORDER_X)
+                        .map(|x| d.shown(x, y))
+                        .collect()
+                })
+                .collect()
+        };
+        let mut before = rows(&d);
+        for step in 1..=24u8 {
+            let off = step % 12;
+            let v = if off == 0 { 0x20 } else { off };
+            d.apply(&pkt(INST_SCROLL_COPY, &[0, 0, v]));
+            let now = rows(&d);
+            assert_eq!(now[..now.len() - 1], before[1..], "step {step}");
+            before = now;
+        }
+    }
+
+    #[test]
+    fn transparent_color_is_remembered_and_changes_nothing_shown() {
+        let mut d = CdgDecoder::default();
+        d.apply(&tile(2, 2, 4));
+        let shown = d.rgba();
+        d.apply(&pkt(INST_DEFINE_TRANSPARENT, &[0x34]));
+        assert_eq!(d.transparent, Some(4));
+        assert_eq!(d.rgba(), shown);
+    }
+
+    /// Damaged rips: random packets (most claiming to be CD+G, so they
+    /// reach every instruction with garbage data), odd file lengths, and
+    /// seeks anywhere. Nothing may panic, and seeking must still land on
+    /// exactly what playing straight through shows.
+    #[test]
+    fn garbage_never_panics_and_seeking_still_matches() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let packets = CHECKPOINT_PACKETS * 3 + 777;
+        let mut bytes = Vec::with_capacity(packets * PACKET_SIZE + 13);
+        for _ in 0..packets {
+            let mut p = [0u8; PACKET_SIZE];
+            for b in p.iter_mut() {
+                *b = rnd() as u8;
+            }
+            if rnd() % 4 != 0 {
+                p[0] = (p[0] & 0xC0) | CMD_CDG; // high bits are other subcode channels
+                                                // Lean on the instructions that do something.
+                let insts = [1, 2, 6, 20, 24, 28, 30, 31, 38];
+                p[1] = (p[1] & 0xC0) | insts[rnd() as usize % insts.len()];
+            }
+            bytes.extend_from_slice(&p);
+        }
+        bytes.extend_from_slice(&[9, 6, 0, 0, 1, 2, 3]); // a cut-off last packet
+        let mut straight = CdgDecoder::default();
+        let mut pb = CdgPlayback::new(bytes.clone());
+        let end = packets as f64 / PACKETS_PER_SEC;
+        for &t in &[
+            end * 0.9,
+            0.5,
+            end * 0.4,
+            end + 100.0,
+            -3.0,
+            f64::NAN,
+            end * 0.75,
+        ] {
+            pb.seek(t);
+        }
+        // Every so often: seek there from far away and compare.
+        for (i, packet) in bytes.as_chunks::<PACKET_SIZE>().0.iter().enumerate() {
+            straight.apply(packet);
+            if (i + 1) % 1111 == 0 {
+                let t = (i + 1) as f64 / PACKETS_PER_SEC;
+                pb.seek(end); // far away first
+                pb.seek(t);
+                assert_eq!(pb.rgba(), straight.rgba(), "at packet {}", i + 1);
+            }
+        }
+        // Short files: empty, and less than one packet.
+        for len in [0, 5, PACKET_SIZE - 1] {
+            let mut pb = CdgPlayback::new(bytes[..len].to_vec());
+            pb.seek(1.0);
+            assert_eq!(pb.rgba().len(), WIDTH * HEIGHT * 4);
+        }
+    }
+
+    #[test]
+    fn the_border_shows_its_color_not_whatever_was_drawn_there() {
+        let mut d = CdgDecoder::default();
+        d.apply(&pkt(INST_MEMORY_PRESET, &[2]));
+        d.apply(&tile(0, 10, 5)); // into the top border (a scrolling disc's next strip)
+        d.apply(&tile(5, 0, 5)); // and the left one
+        assert_eq!(d.pixel(60, 0), 5, "it's in memory");
+        assert_eq!(d.shown(60, 0), 2, "but the border shows the preset color");
+        assert_eq!(d.shown(0, 70), 2);
+        d.apply(&pkt(INST_BORDER_PRESET, &[7]));
+        assert_eq!(d.shown(60, 0), 7);
+        assert_eq!(d.shown(60, 100), 2, "the middle is untouched");
+        d.apply(&tile(0, 10, 5)); // the border preset painted over it: again
+                                  // Scrolling up 6 rows brings the top strip into view... from the
+                                  // bottom of the screen: copy-scrolled up 12 it wraps to rows 204+,
+                                  // and the fine offset shows it as the middle's last rows.
+        d.apply(&pkt(INST_SCROLL_COPY, &[0, 0, 0x20 | 6]));
+        assert_eq!(d.shown(60, HEIGHT - BORDER_Y - 1), 5);
     }
 }

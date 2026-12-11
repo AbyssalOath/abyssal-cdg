@@ -1,0 +1,315 @@
+//! Host mode's own settings: whether it's turned on, whether the first-launch
+//! "turn on Host mode?" prompt has been shown, and the library folders.
+//! Saved as `host.json` in the app's data folder - separate from the
+//! editor's `preferences.json`, so host mode stays self-contained and
+//! "remove Host data" can't touch editor settings.
+
+use super::naming::NameOrder;
+use super::store::STORE_FILENAME;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const SETTINGS_FILENAME: &str = "host.json";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRoot {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub order: NameOrder,
+    /// The user has seen the "does this look right?" preview for this
+    /// folder (or picked an order themselves).
+    #[serde(default)]
+    pub confirmed: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HostSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub prompt_shown: bool,
+    #[serde(default)]
+    pub roots: Vec<SavedRoot>,
+    #[serde(default)]
+    pub player: PlayerPrefs,
+    #[serde(default)]
+    pub music: MusicPrefs,
+    #[serde(default)]
+    pub songbook: super::songbook::SongbookPrefs,
+    #[serde(default)]
+    pub phones: PhonePrefs,
+}
+
+/// Song requests from guests' phones.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PhonePrefs {
+    /// Which relay passes messages between the phones and this app.
+    pub relay: RelayChoice,
+    /// "My own relay": its address.
+    pub own_url: String,
+    /// "My Cloudflare account": the relay Abyssal set up there.
+    pub cloudflare: Option<CloudflareRelay>,
+    /// New guests wait for the host to let them in.
+    pub approve_new: bool,
+    /// Song requests are open (the host can pause them, e.g. at last call).
+    pub accepting: bool,
+    /// Show the room's QR code on the singer screen between songs.
+    pub qr_on_screen: bool,
+    /// Local-only mode: the port phones connect to.
+    pub local_port: u16,
+    /// Local-only mode: the address phones use (empty: automatic).
+    pub local_address: String,
+    /// Optional "join the Wi-Fi" QR code, shown next to the room's code.
+    pub wifi_name: String,
+    pub wifi_password: String,
+}
+
+impl Default for PhonePrefs {
+    fn default() -> Self {
+        PhonePrefs {
+            relay: RelayChoice::default(),
+            own_url: String::new(),
+            cloudflare: None,
+            approve_new: false,
+            accepting: true,
+            qr_on_screen: true,
+            local_port: super::local::DEFAULT_PORT,
+            local_address: String::new(),
+            wifi_name: String::new(),
+            wifi_password: String::new(),
+        }
+    }
+}
+
+impl PhonePrefs {
+    /// The chosen relay's address, if it's set up.
+    pub fn relay_url(&self) -> Option<String> {
+        match self.relay {
+            RelayChoice::Shared => super::phones::SHARED_RELAY.map(String::from),
+            RelayChoice::OwnUrl => {
+                let u = self.own_url.trim().trim_end_matches('/');
+                (u.starts_with("https://") || u.starts_with("http://")).then(|| u.to_string())
+            }
+            RelayChoice::Cloudflare => self.cloudflare.as_ref().map(|c| c.url.clone()),
+            RelayChoice::Local => None,
+        }
+    }
+
+    /// The "join the Wi-Fi" QR code's text, if the host set one up.
+    pub fn wifi_code(&self) -> Option<String> {
+        let name = self.wifi_name.trim();
+        (!name.is_empty()).then(|| super::local::wifi_qr_text(name, &self.wifi_password))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayChoice {
+    /// The relay the Abyssal project runs.
+    #[default]
+    Shared,
+    /// A relay the host runs themselves (the code is in `relay/`).
+    OwnUrl,
+    /// Deployed by Abyssal to the host's own Cloudflare account.
+    Cloudflare,
+    /// No relay: this app serves phones on the local Wi-Fi itself.
+    Local,
+}
+
+/// The relay Abyssal deployed to the host's Cloudflare account. The API
+/// token isn't here: it's in the system's password store.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudflareRelay {
+    pub account_id: String,
+    pub account_name: String,
+    /// The Worker's name.
+    pub script: String,
+    /// The address phones use (workers.dev or the custom domain).
+    pub url: String,
+    #[serde(default)]
+    pub custom_domain: Option<String>,
+    /// The app version that last deployed it (so a newer app can update it).
+    #[serde(default)]
+    pub deployed_by: String,
+}
+
+/// Background music between singers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MusicPrefs {
+    /// Play music between singers at all.
+    pub enabled: bool,
+    /// Where it comes from.
+    pub source: MusicSource,
+    pub folders: Vec<PathBuf>,
+    pub volume: f32,
+    /// Seconds to fade out when a karaoke song is about to start.
+    pub fade_out_secs: f32,
+    /// Seconds to fade in.
+    pub fade_in_secs: f32,
+    /// Seconds of quiet after a karaoke song before music starts (so it
+    /// doesn't jump in between one singer and the next).
+    pub wait_secs: u32,
+}
+
+impl Default for MusicPrefs {
+    fn default() -> Self {
+        MusicPrefs {
+            enabled: true,
+            source: MusicSource::Folders,
+            folders: Vec::new(),
+            volume: 0.6,
+            fade_out_secs: 3.0,
+            fade_in_secs: 4.0,
+            wait_secs: 8,
+        }
+    }
+}
+
+/// Where background music comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MusicSource {
+    /// Shuffled from the host's own music folders, played by Abyssal.
+    #[default]
+    Folders,
+    /// Whatever the host's music app is playing (Spotify, Apple Music, a
+    /// browser...), paused and played through the system's media controls.
+    OtherApp,
+}
+
+/// The player's settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerPrefs {
+    #[serde(default = "full_volume")]
+    pub volume: f32,
+    /// Sound output device by name (`None` = the system default).
+    #[serde(default)]
+    pub device: Option<String>,
+    /// Height video is decoded at: 720 or 1080.
+    #[serde(default = "hd")]
+    pub video_height: u32,
+}
+
+fn full_volume() -> f32 {
+    1.0
+}
+
+fn hd() -> u32 {
+    720
+}
+
+impl Default for PlayerPrefs {
+    fn default() -> Self {
+        PlayerPrefs {
+            volume: 1.0,
+            device: None,
+            video_height: 720,
+        }
+    }
+}
+
+/// Where host mode keeps its files (`None` if the OS has no data folder).
+pub fn data_dir(app_id: &str) -> Option<PathBuf> {
+    eframe::storage_dir(app_id)
+}
+
+impl HostSettings {
+    pub fn load_from(dir: Option<&Path>) -> HostSettings {
+        dir.and_then(|d| std::fs::read_to_string(d.join(SETTINGS_FILENAME)).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
+    }
+
+    /// Best-effort save (temp file + rename). A failed save only means the
+    /// setting isn't remembered next launch.
+    pub fn save_to(&self, dir: Option<&Path>) {
+        let Some(dir) = dir else { return };
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(SETTINGS_FILENAME);
+        let tmp = path.with_extension("json.tmp");
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+}
+
+/// "Turn off and remove Host data": deletes host mode's own files (song
+/// numbers, name fixes, library folder list) and returns the settings to
+/// keep - off, with the prompt marked as shown so it doesn't pop up again.
+/// Never touches the user's song files.
+pub fn remove_data(dir: Option<&Path>) -> HostSettings {
+    if let Some(dir) = dir {
+        let _ = std::fs::remove_file(dir.join(STORE_FILENAME));
+        let _ = std::fs::remove_file(dir.join(format!("{STORE_FILENAME}.tmp")));
+        super::showfile::remove(dir);
+        super::cache::remove(dir);
+        let _ = std::fs::remove_file(dir.join(super::phones::PHONES_FILENAME));
+        let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::phones::PHONES_FILENAME)));
+    }
+    let kept = HostSettings {
+        enabled: false,
+        prompt_shown: true,
+        ..Default::default()
+    };
+    kept.save_to(dir);
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::library::tests::TempDir;
+
+    #[test]
+    fn round_trip_and_defaults() {
+        let d = TempDir::new("settings");
+        assert_eq!(HostSettings::load_from(Some(&d.0)), HostSettings::default());
+        let s = HostSettings {
+            enabled: true,
+            prompt_shown: true,
+            roots: vec![SavedRoot {
+                path: "/music/karaoke".into(),
+                order: NameOrder::Auto,
+                confirmed: true,
+            }],
+            ..Default::default()
+        };
+        s.save_to(Some(&d.0));
+        assert_eq!(HostSettings::load_from(Some(&d.0)), s);
+        std::fs::write(d.0.join(SETTINGS_FILENAME), "garbage").unwrap();
+        assert_eq!(HostSettings::load_from(Some(&d.0)), HostSettings::default());
+        assert_eq!(HostSettings::load_from(None), HostSettings::default());
+    }
+
+    #[test]
+    fn remove_data_deletes_host_files_only() {
+        let d = TempDir::new("remove");
+        let song = d.file("songs/A - B.mp4", b"keep me");
+        let other = d.file("preferences.json", b"{}");
+        std::fs::write(d.0.join(STORE_FILENAME), "{}").unwrap();
+        let cache = d.0.join(crate::host::cache::CACHE_FILENAME);
+        std::fs::write(&cache, "{}").unwrap();
+        HostSettings {
+            enabled: true,
+            prompt_shown: true,
+            roots: vec![SavedRoot {
+                path: d.0.join("songs"),
+                order: NameOrder::ArtistTitle,
+                confirmed: true,
+            }],
+            ..Default::default()
+        }
+        .save_to(Some(&d.0));
+        let kept = remove_data(Some(&d.0));
+        assert!(!kept.enabled && kept.prompt_shown && kept.roots.is_empty());
+        assert_eq!(HostSettings::load_from(Some(&d.0)), kept);
+        assert!(!d.0.join(STORE_FILENAME).exists());
+        assert!(!cache.exists(), "the library cache goes too");
+        assert!(song.exists(), "song files are never touched");
+        assert!(other.exists(), "editor files are never touched");
+    }
+}

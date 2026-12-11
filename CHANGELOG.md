@@ -7,6 +7,158 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-10
+
+Introduces **Host mode (beta)**: run a karaoke night from the same app
+that makes the files, with song requests from guests' phones. It's off
+until you turn it on, and making karaoke files works exactly as before.
+Also fixes a crash on `.m4a` audio files. The full guide is in
+[HOST_MODE.md](HOST_MODE.md) and the app's Codex.
+
+### Added
+
+- **Host mode (beta)**, turned on from the new **🎤 Host** button (the app
+  asks once, after the first-launch disclaimer; "Not now" is fine).
+  - **Song library**: add the folders that hold your karaoke files -
+    `.cdg` + audio, MP3+G `.zip`s and karaoke videos (`.mp4`, `.mkv`,
+    `.webm` and more). Abyssal projects (`.abyzl`) and timed lyrics
+    (`.lrc` or UltraStar `.txt` + audio) play too, with no export step:
+    exactly as their exported CD+G would, lead-in included. Artist, title and disc ID are read from file names
+    (both "Artist - Title" and "Title - Artist", guessed per folder), with
+    right-click fixes that never rename your files. Every song gets a
+    number that doesn't change. Search by artist, title, disc ID or
+    number.
+  - **Always up to date**: folders are watched for changes, checked every
+    few minutes as a backup, and remembered between launches, so even a
+    16,000-song library shows at once. Network shares and NAS folders
+    (SMB) work and are marked 🌐. Host mode only ever reads your folders.
+  - **Singer rotation**: five styles (round robin with newcomers up next -
+    the default - plain round robin, fair play, first come first served,
+    manual), each singer's own queue, away/back, songs per turn, a queue
+    limit, repeat warnings, and an optional automatic start after a
+    countdown. The night is saved after every change, so a crash loses
+    nothing.
+  - **Singer screen**: a second window for the TV or projector, with
+    fullscreen, "Up next" and the countdown. Choose the sound output
+    device and 1080p or 720p video.
+  - **Background music between singers**, from your own music folders
+    (shuffled, with its own volume and fades), or from the music app you
+    already use: Abyssal fades it down and pauses it for each singer, then
+    plays it again (Spotify, browsers and other players on Windows and
+    Linux; Spotify and Apple Music on macOS).
+  - **Songbook**: a printable PDF (Letter or A4, by artist and/or title,
+    optional disc IDs and a page of request slips), or a single web page
+    with search for a tablet at the bar.
+  - **Key and tempo**: move the song playing up or down by as much as 6
+    semitones without changing its speed, or play it at 75-125% speed
+    without changing its key, for any song (CDG, zip or video). The song
+    keeps playing while the change is worked out (a second or two, on a
+    typical computer), then carries on from the same point. Remembered
+    for each singer and song.
+  - **Duplicates**: songs that are in the library more than once (same
+    artist and title, ignoring case and punctuation) are marked ×2, ×3...,
+    with a filter to list only them. Guests see each song once, in the
+    songbook and on phones (a copy that plays, a video before a zip
+    before a CDG).
+  - **Open in the editor**: right-click a song to open its project in the
+    editor and fix it (a `.abyzl` with the same name next to the song, or
+    a recent project with the same artist and title). For a CDG with no
+    project, it starts one with the song's audio, and "Import timing from
+    this song's .cdg" copies the timing onto the lyrics. An `.lrc` or
+    UltraStar song opens with its lyrics and timing. Host mode keeps
+    running meanwhile, and so does starting a new project.
+- **Song requests from phones** (Host mode). Guests scan a QR code, search
+  your song list on their phone and put themselves in line: nothing to
+  install, on any network (venue Wi-Fi, guest Wi-Fi or mobile data). The
+  rotation stays yours.
+  - On the phone: search by artist, title or song number (the list is kept
+    on the phone, so search works on a weak signal); add, reorder and
+    remove your own songs; take a break; see the line-up and your place;
+    a big "Show the KJ" card. Requests made offline are sent when the
+    phone reconnects.
+  - For the host, a new **📱 Phones** window: open and close the room, the
+    QR code (also shown on the singer screen between songs, if you like)
+    and a link to copy. Let new guests in or turn them away (optional),
+    rename, mark away, link a phone to a singer you added by hand, or
+    remove a guest. Pause requests at last call. The room survives
+    restarts, so the code on the tables keeps working.
+  - A phone is never linked to someone else's songs without the host
+    seeing it: if a guest waiting to be let in has the same name as a
+    singer added in the meantime, **✔ Let in** warns first and links them
+    only on a second click. And if the show's file is lost or restored
+    from its backup, new singers never reuse an ID a saved phone still
+    points to.
+  - **End-to-end encrypted** (AES-256-GCM, with the key only in the QR
+    code): the relay that passes messages along can't read them and
+    stores nothing.
+  - **Relay setup** in Host settings > 📱 Phones: one click puts the relay
+    on your own free Cloudflare account (from an API token, kept in the
+    system's password store, with an optional custom domain), or use a
+    relay you run yourself, with **Test connection**. The relay's code is
+    in `relay/`, with its own README.
+  - **Local-only mode**, for parties with no internet: the app serves the
+    phone page itself to phones on the same Wi-Fi, with no relay at all
+    (unencrypted, because browsers only allow encryption on `https`
+    pages; the guide explains). If a relay room loses the internet
+    mid-night, the Phones window offers to switch to local mode, and
+    later back to the relay room, whose code then works again.
+  - An optional **Wi-Fi code** next to the room's code, on screen and in
+    the window, so guests join your Wi-Fi with one scan.
+- **Third-party CD+G discs play correctly**: the CD+G decoder now handles
+  scrolling (smooth title cards and lyrics that roll in), the
+  transparent colour, the border, and damaged packets in old rips.
+
+### Security
+
+Hardening from a security review of Host mode before its first release
+(the review found no vulnerabilities):
+
+- **ffmpeg only reads library files from disk.** Host mode now tells
+  ffmpeg it may open local files and nothing else, whenever it decodes a
+  song's audio or video. A playlist file among downloaded karaoke files,
+  or named as a project's audio, can't make it fetch anything from the
+  internet. ffmpeg's own default already blocked this for the bundled
+  build; this no longer depends on the build.
+- **Local-only mode only answers requests addressed to it.** Every
+  request must name the app's own address and port, so a website a guest
+  has open can't reach the room by pointing its own name at the computer
+  (DNS rebinding). The phone connection must also come from that exact
+  address.
+- **Room codes are compared in constant time** by the local-only server,
+  so response timing says nothing about a guess.
+- **Local-only mode prefers a home network address.** Picking the address
+  automatically now chooses a private one over a public internet
+  address, and the Phones settings warn if the address in use is public
+  (people outside the Wi-Fi could reach the page, though they'd still
+  need the room's code).
+
+### Changed
+
+- **Release builds include Host mode** (the `host` Cargo feature is now
+  on by default; `--no-default-features` builds the editor alone).
+- **macOS**: the app can ask permission to control Spotify and Apple
+  Music (only used by Host mode's "My music app" option).
+- DISCLAIMER.md covers playing karaoke files in public and the patent
+  status of H.264/HEVC video decoding. THIRD_PARTY_LICENSES.md now lists
+  dav1d and SVT-AV1, which were already part of the bundled ffmpeg, and
+  the new dependencies `notify`, `notify-debouncer-full`, `inotify`,
+  `tungstenite`, `aes-gcm`, `keyring`, `qrcodegen` and `if-addrs`.
+
+### Fixed
+
+- **`.m4a` audio files no longer crash the app.** Playing, seeking, the
+  waveform, auto-align and vocal removal all crashed on `.m4a` files,
+  because the audio library this app uses (rodio 0.19) couldn't open MP4
+  containers and crashed instead of reporting an error. Audio files are now
+  read through symphonia directly. Other formats are unaffected: mp3, wav,
+  flac and aac decode sample-for-sample the same as before.
+- **Symbols that showed as empty boxes now draw.** The Undo/Redo arrows,
+  the Fine-tune step's marker, the ← / → arrows in the shortcuts list and
+  seek hint, and the coloured voice dots used symbols the app's fonts don't
+  have. They now use ones it does, and the test that checks every UI symbol
+  now asks the UI's own fonts (it used to accept a symbol only the monospace
+  font had, which buttons and labels can't use).
+
 ## [0.3.4] - 2026-12-07
 
 Security update. No changes to the app's features.

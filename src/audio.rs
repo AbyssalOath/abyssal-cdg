@@ -3,13 +3,14 @@
 //! and to seek to any position for fixing timing mistakes without having
 //! to replay the whole song from the start.
 
-use anyhow::{anyhow, Result};
-use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+use anyhow::{anyhow, Context, Result};
+use rodio::{OutputStream, OutputStreamHandle, Sink, Source};
 use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use symphonia::core::formats::FormatOptions;
+use symphonia::core::audio::{SampleBuffer, SignalSpec};
+use symphonia::core::codecs::{Decoder as CodecDecoder, DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::formats::{FormatOptions, FormatReader, Track};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
@@ -33,9 +34,8 @@ pub fn probe_duration_secs(path: &Path) -> Result<Option<f64>> {
         &MetadataOptions::default(),
     )?;
     let format = probed.format;
-    let track = format
-        .default_track()
-        .ok_or_else(|| anyhow!("no default audio track found in file"))?;
+    let track =
+        audio_track(format.as_ref()).ok_or_else(|| anyhow!("no audio track found in file"))?;
 
     let params = &track.codec_params;
     Ok(match (params.n_frames, params.time_base) {
@@ -45,6 +45,188 @@ pub fn probe_duration_secs(path: &Path) -> Result<Option<f64>> {
         }
         _ => None,
     })
+}
+
+/// The track to play: the first one with a real codec and a sample rate.
+/// Not simply `default_track()` - in a video file (or an `.m4a` carrying a
+/// cover-art video stream) the default track is usually the video.
+fn audio_track(format: &dyn FormatReader) -> Option<&Track> {
+    format
+        .tracks()
+        .iter()
+        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL && t.codec_params.sample_rate.is_some())
+        .or_else(|| format.default_track())
+}
+
+/// Consecutive undecodable packets tolerated before giving up - the same
+/// limit rodio's own decoder uses (one bad packet is normal in some files).
+const MAX_DECODE_RETRIES: usize = 3;
+
+/// Opens `path` for decoding as a rodio [`Source`] of interleaved `i16`
+/// samples - a stand-in for `rodio::Decoder::new(BufReader<File>)`, which
+/// every decode path in this app used to call.
+///
+/// Why not rodio's own decoder: rodio 0.19 wraps the reader in a source that
+/// claims to be seekable but can't report its length, and symphonia's MP4
+/// reader needs the length whenever the source says it's seekable. So every
+/// `.m4a` (and `.mp4`) failed with a seek error during setup - which rodio
+/// treats as impossible and *panics* on (`unreachable!` in
+/// rodio-0.19.0/src/decoder/symphonia.rs), crashing the app. Here symphonia
+/// reads the `File` directly, which does know its length.
+///
+/// Otherwise this mirrors rodio's decoder on purpose, so playback, the
+/// waveform and tap timing behave exactly as before for every other format:
+/// same symphonia probe with gapless trimming on, same `i16` samples, same
+/// decode-error tolerance, stops at the first read error (end of file).
+pub fn open_decoder(path: &Path) -> Result<FileDecoder> {
+    let file = File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    open_source(Box::new(file), ext, &path.display().to_string())
+}
+
+/// [`open_decoder`] for audio already in memory (e.g. extracted from an
+/// MP3+G zip). `ext` is the file type hint ("mp3", "ogg", ...).
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+pub fn open_decoder_bytes(bytes: Vec<u8>, ext: &str, label: &str) -> Result<FileDecoder> {
+    open_source(Box::new(std::io::Cursor::new(bytes)), Some(ext), label)
+}
+
+fn open_source(
+    source: Box<dyn symphonia::core::io::MediaSource>,
+    ext: Option<&str>,
+    label: &str,
+) -> Result<FileDecoder> {
+    let mss = MediaSourceStream::new(source, Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = ext {
+        hint.with_extension(ext);
+    }
+    let format_opts = FormatOptions {
+        enable_gapless: true,
+        ..Default::default()
+    };
+    let probed = symphonia::default::get_probe()
+        .format(&hint, mss, &format_opts, &MetadataOptions::default())
+        .with_context(|| format!("failed to decode {}: unrecognized format", label))?;
+    let format = probed.format;
+    let track = audio_track(format.as_ref())
+        .ok_or_else(|| anyhow!("failed to decode {}: no audio track", label))?;
+    let track_id = track.id;
+    let decoder = symphonia::default::get_codecs()
+        .make(&track.codec_params, &DecoderOptions::default())
+        .with_context(|| format!("failed to decode {}: unsupported codec", label))?;
+    let total_duration = match (track.codec_params.time_base, track.codec_params.n_frames) {
+        (Some(tb), Some(n)) => {
+            let t = tb.calc_time(n);
+            Some(Duration::from_secs_f64(t.seconds as f64 + t.frac))
+        }
+        _ => None,
+    };
+    let mut dec = FileDecoder {
+        format,
+        decoder,
+        track_id,
+        buffer: None,
+        offset: 0,
+        spec: None,
+        total_duration,
+    };
+    // Decode the first packet now, so channels/sample rate are known up
+    // front (as with rodio's decoder) and an undecodable file fails here
+    // with an error instead of as silent, empty audio.
+    if !dec.refill() {
+        return Err(anyhow!(
+            "failed to decode {}: no audio could be decoded",
+            label
+        ));
+    }
+    Ok(dec)
+}
+
+/// A decoding audio file - see [`open_decoder`].
+pub struct FileDecoder {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn CodecDecoder>,
+    track_id: u32,
+    buffer: Option<SampleBuffer<i16>>,
+    /// Next sample to hand out from `buffer`.
+    offset: usize,
+    spec: Option<SignalSpec>,
+    total_duration: Option<Duration>,
+}
+
+impl FileDecoder {
+    /// Decodes the next packet of our track into `buffer`. Packets of other
+    /// tracks (video, cover art) are skipped; up to `MAX_DECODE_RETRIES`
+    /// consecutive bad packets are skipped too. `false` at the end of the
+    /// file, or on a read error or too many bad packets.
+    fn refill(&mut self) -> bool {
+        let mut errors = 0;
+        loop {
+            let packet = match self.format.next_packet() {
+                Ok(p) => p,
+                Err(_) => return false,
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            match self.decoder.decode(&packet) {
+                Ok(decoded) => {
+                    if decoded.frames() == 0 {
+                        continue;
+                    }
+                    let spec = *decoded.spec();
+                    let mut buf = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
+                    buf.copy_interleaved_ref(decoded);
+                    self.spec = Some(spec);
+                    self.buffer = Some(buf);
+                    self.offset = 0;
+                    return true;
+                }
+                Err(symphonia::core::errors::Error::DecodeError(_)) => {
+                    errors += 1;
+                    if errors > MAX_DECODE_RETRIES {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
+impl Iterator for FileDecoder {
+    type Item = i16;
+
+    fn next(&mut self) -> Option<i16> {
+        let exhausted = self.buffer.as_ref().is_none_or(|b| self.offset >= b.len());
+        if exhausted && !self.refill() {
+            return None;
+        }
+        let sample = *self.buffer.as_ref()?.samples().get(self.offset)?;
+        self.offset += 1;
+        Some(sample)
+    }
+}
+
+impl Source for FileDecoder {
+    fn current_frame_len(&self) -> Option<usize> {
+        self.buffer
+            .as_ref()
+            .map(|b| b.len() - self.offset.min(b.len()))
+    }
+
+    fn channels(&self) -> u16 {
+        self.spec.map(|s| s.channels.count() as u16).unwrap_or(1)
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.spec.map(|s| s.rate).unwrap_or(44_100)
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.total_duration
+    }
 }
 
 /// Pure wall-clock bookkeeping for "where are we in the song" - deliberately
@@ -240,8 +422,7 @@ impl AudioPlayer {
         if let Some(sink) = self.sink.take() {
             sink.stop();
         }
-        let file = BufReader::new(File::open(&path)?);
-        let source = Decoder::new(file)?;
+        let source = open_decoder(&path)?;
         let sink = Sink::try_new(&self.stream_handle)?;
         sink.set_speed(self.speed);
         sink.append(source);
@@ -280,8 +461,7 @@ impl AudioPlayer {
             sink.stop();
         }
 
-        let file = BufReader::new(File::open(&path)?);
-        let source = Decoder::new(file)?.skip_duration(Duration::from_secs_f64(pos));
+        let source = open_decoder(&path)?.skip_duration(Duration::from_secs_f64(pos));
         let sink = Sink::try_new(&self.stream_handle)?;
         sink.set_speed(self.speed);
         sink.append(source);
@@ -491,6 +671,135 @@ mod tests {
             clock.position() < TOL,
             "expected ~0.0, got {}",
             clock.position()
+        );
+    }
+
+    // ---- open_decoder (the .m4a crash fix) ----
+    //
+    // Fixtures in tests/fixtures/ are generated 1-second 440 Hz sine tones
+    // (22.05 kHz mono), a few KB each:
+    // - tone-440hz-1s.m4a: MP4 container - crashed rodio 0.19's decoder
+    // - tone-440hz-1s.mp3: the same tone as plain MP3 - worked before
+    // - tone-with-video-track.mp4: a tiny video track *before* the audio
+    //   track, like a music video or an .m4a with a cover-art stream
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    /// Plays like a 1 s, 22.05 kHz mono tone: right format, about a
+    /// second of samples (MP3 framing/gapless trimming varies a little),
+    /// and not silence.
+    fn assert_is_the_tone(path: &Path) {
+        let dec = open_decoder(path).unwrap_or_else(|e| panic!("{}: {e:#}", path.display()));
+        assert_eq!(dec.channels(), 1, "{}", path.display());
+        assert_eq!(dec.sample_rate(), 22_050, "{}", path.display());
+        let samples: Vec<i16> = dec.collect();
+        let secs = samples.len() as f64 / 22_050.0;
+        assert!(
+            (0.9..1.2).contains(&secs),
+            "{}: {secs:.3} s of audio",
+            path.display()
+        );
+        let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(
+            peak > 1000,
+            "{}: looks silent (peak {peak})",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn open_decoder_plays_m4a() {
+        assert_is_the_tone(&fixture("tone-440hz-1s.m4a"));
+    }
+
+    #[test]
+    fn open_decoder_finds_the_audio_track_after_a_video_track() {
+        assert_is_the_tone(&fixture("tone-with-video-track.mp4"));
+    }
+
+    /// The new decoder must not change anything for formats rodio already
+    /// handled: sample-for-sample identical output, so tap timing, the
+    /// waveform and seeking (decode + skip) behave exactly as before.
+    #[test]
+    fn open_decoder_matches_rodio_exactly_on_mp3_and_wav() {
+        let wav = std::env::temp_dir().join(format!(
+            "abyssal-cdg-test-decoder-{}.wav",
+            std::process::id()
+        ));
+        {
+            let spec = hound::WavSpec {
+                channels: 2,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            };
+            let mut w = hound::WavWriter::create(&wav, spec).unwrap();
+            for i in 0..44_100i32 {
+                w.write_sample(((i * 37) % 20_000 - 10_000) as i16).unwrap();
+                w.write_sample(((i * 53) % 16_000 - 8_000) as i16).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        for path in [fixture("tone-440hz-1s.mp3"), wav.clone()] {
+            let theirs =
+                rodio::Decoder::new(std::io::BufReader::new(File::open(&path).unwrap())).unwrap();
+            let ours = open_decoder(&path).unwrap();
+            assert_eq!(ours.channels(), theirs.channels(), "{}", path.display());
+            assert_eq!(
+                ours.sample_rate(),
+                theirs.sample_rate(),
+                "{}",
+                path.display()
+            );
+            let (a, b): (Vec<i16>, Vec<i16>) = (ours.collect(), theirs.collect());
+            assert_eq!(a.len(), b.len(), "{}: sample count", path.display());
+            assert!(a == b, "{}: samples differ", path.display());
+        }
+        let _ = std::fs::remove_file(&wav);
+    }
+
+    #[test]
+    fn open_decoder_reports_errors_instead_of_panicking() {
+        let junk =
+            std::env::temp_dir().join(format!("abyssal-cdg-test-junk-{}.m4a", std::process::id()));
+        std::fs::write(&junk, b"this is not an audio file at all").unwrap();
+        assert!(open_decoder(&junk).is_err());
+        let _ = std::fs::remove_file(&junk);
+        assert!(open_decoder(Path::new("/definitely/not/here.m4a")).is_err());
+    }
+
+    #[test]
+    fn duration_probe_uses_the_audio_track() {
+        for name in ["tone-440hz-1s.m4a", "tone-with-video-track.mp4"] {
+            let d = probe_duration_secs(&fixture(name))
+                .unwrap()
+                .expect("duration");
+            assert!((0.9..1.2).contains(&d), "{name}: {d}");
+        }
+    }
+
+    #[test]
+    fn waveform_builds_for_m4a() {
+        let w = crate::waveform::build_waveform(&fixture("tone-440hz-1s.m4a")).unwrap();
+        let _ = w;
+    }
+
+    /// Documents the upstream bug this module works around. If a future
+    /// rodio stops panicking here, this test fails - a sign `open_decoder`
+    /// could go back to `rodio::Decoder`.
+    #[test]
+    fn rodio_0_19_decoder_still_panics_on_mp4_containers() {
+        let path = fixture("tone-440hz-1s.m4a");
+        let result = std::panic::catch_unwind(|| {
+            rodio::Decoder::new(std::io::BufReader::new(File::open(&path).unwrap())).is_ok()
+        });
+        assert!(
+            result.is_err(),
+            "rodio no longer panics on .m4a - see open_decoder's docs"
         );
     }
 }

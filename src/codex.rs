@@ -67,6 +67,11 @@ pub const ARTICLES: &[Article] = &[
         content: include_str!("../FEATURES.md"),
     },
     Article {
+        title: "Host Mode (beta)",
+        category: "Reference",
+        content: include_str!("../HOST_MODE.md"),
+    },
+    Article {
         title: "Architecture",
         category: "Architecture",
         content: include_str!("../ARCHITECTURE.md"),

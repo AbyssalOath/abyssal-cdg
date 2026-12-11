@@ -1,0 +1,2165 @@
+//! Running the night: the singer rotation ([`Show`]), the [`Player`] and
+//! the singer screen, plus the operator's controls for them (the transport
+//! bar and the rotation panel).
+//!
+//! [`Night::background`] runs every frame while Host mode is on - even
+//! while the operator is in the editor - so a song never stops because
+//! someone clicked "Create".
+
+use super::display::{self, Screen};
+use super::library::SongFiles;
+use super::mediactl::OtherApps;
+use super::music::{MusicLibrary, Shuffle};
+use super::phones::{Phones, Rules};
+use super::player::{self, Player, PlayerEvent};
+use super::rotation::{EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style};
+use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs};
+use super::showfile;
+use super::ui::{filter_sort, SortCol};
+use super::worker::{LibraryIndex, Song};
+use egui::{Color32, RichText};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SCREEN_ID: &str = "host_singer_screen";
+
+/// A change picked in a menu, applied after drawing (the menu borrows
+/// the show while it's drawn).
+type Deferred = Box<dyn FnOnce(&mut Night)>;
+
+/// A song dragged from the library onto a singer.
+#[derive(Clone, Debug)]
+pub struct DraggedSong(pub PathBuf);
+
+pub fn song_ref(s: &Song) -> SongRef {
+    SongRef {
+        id: s.id.clone(),
+        number: s.number,
+        artist: s.artist.clone(),
+        title: s.title.clone(),
+    }
+}
+
+fn find_song<'a>(index: &'a LibraryIndex, id: &Path) -> Option<&'a Song> {
+    index.songs.iter().find(|s| s.id == id)
+}
+
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0) as u64;
+    format!("{}:{:02}", t / 60, t % 60)
+}
+
+#[derive(Default)]
+struct QuickAdd {
+    singer: String,
+    song: String,
+    /// (generation, query) the results were found for.
+    key: Option<(u64, String)>,
+    results: Vec<usize>,
+}
+
+struct RenameDialog {
+    singer: SingerId,
+    name: String,
+}
+
+/// "Queue for a new singer": the song waiting for a name.
+struct NewSingerDialog {
+    song: SongRef,
+    name: String,
+    /// The name box has been given the keyboard (once: grabbing it every
+    /// frame would stop Enter from ever registering).
+    focused: bool,
+}
+
+pub struct Night {
+    data_dir: Option<PathBuf>,
+    pub show: Show,
+    saved: Option<Show>,
+    save_error: Option<String>,
+    pub player: Player,
+    prefs: PlayerPrefs,
+    tex: Option<egui::TextureHandle>,
+    /// Start the next singer at this time (auto-advance).
+    countdown: Option<Instant>,
+    /// The entry preloaded (so it isn't looked up every frame).
+    preloaded_for: Option<EntryId>,
+    /// The song the player was last asked to play (it may still be
+    /// loading).
+    playing: Option<PathBuf>,
+    screen_open: bool,
+    fullscreen: bool,
+    /// The last thing worth telling the operator (an error, a warning).
+    pub message: Option<(String, bool)>,
+    quick: QuickAdd,
+    rename: Option<RenameDialog>,
+    new_singer: Option<NewSingerDialog>,
+    expanded: Option<SingerId>,
+    /// Sound devices found when the menu was first opened.
+    devices: Option<Vec<String>>,
+    confirm_new_night: bool,
+    /// Where the operator is dragging the song position bar to.
+    scrub: Option<f64>,
+    pub music_prefs: MusicPrefs,
+    music_lib: Option<MusicLibrary>,
+    shuffle: Shuffle,
+    /// The music's fade level now (0-1) and where it's heading.
+    music_gain: f32,
+    music_target: f32,
+    /// Since when nothing karaoke has been playing.
+    idle_since: Instant,
+    last_tick: Instant,
+    /// The operator skipped the track: next one once this has faded.
+    music_skip: bool,
+    /// A karaoke song waiting for the music to fade out first.
+    deferred: Option<(PathBuf, SongFiles)>,
+    /// The host's own music app, when that's the music source.
+    other: Option<OtherApps>,
+    /// Waiting for the other app to fade out and pause: the request's
+    /// number and when it was made.
+    other_quieting: Option<(u64, Instant)>,
+    /// The other app was paused for a song and should play again once
+    /// nobody's up.
+    other_to_resume: bool,
+    /// Song requests from phones (the room, its guests, the relay link).
+    pub phones: Phones,
+    pub phone_prefs: PhonePrefs,
+    /// The room's QR code (for the link it was made from).
+    qr: Option<(String, egui::TextureHandle)>,
+    /// The optional "join the Wi-Fi" code, made when its text changes.
+    wifi_qr: Option<(String, egui::TextureHandle)>,
+    phones_repaint_set: bool,
+}
+
+/// Fade steps never jump more than this per frame (a stalled frame
+/// shouldn't cut the music dead).
+const MAX_FADE_STEP: f32 = 0.25;
+
+/// What "My music app" can do on this system.
+#[cfg(target_os = "macos")]
+const OTHER_APP_NOTE: &str = "Works with Spotify and Apple Music. macOS asks once whether Abyssal \
+     may control them - choose Allow.";
+#[cfg(windows)]
+const OTHER_APP_NOTE: &str = "Works with any app that shows in Windows' media controls (Spotify, \
+     browsers, Apple Music, VLC...).";
+#[cfg(not(any(target_os = "macos", windows)))]
+const OTHER_APP_NOTE: &str = "Works with any player that shows in your desktop's media controls \
+     (Spotify, browsers, Rhythmbox, VLC, mpv with mpris...).";
+
+impl Night {
+    pub fn new(data_dir: Option<PathBuf>, prefs: PlayerPrefs, music_prefs: MusicPrefs) -> Night {
+        let mut show = showfile::load(data_dir.as_deref());
+        let phones = Phones::load(data_dir.as_deref(), "Karaoke");
+        // The two files are saved separately: never let the show reuse a
+        // singer ID a saved phone still points to.
+        show.reserve_singer_ids(phones.logic.guests.max_singer_id());
+        let mut player = Player::default();
+        player.set_volume(prefs.volume);
+        player.set_video_height(prefs.video_height as usize);
+        player.prefer_device(prefs.device.clone());
+        Night {
+            data_dir,
+            saved: Some(show.clone()),
+            show,
+            save_error: None,
+            player,
+            prefs,
+            tex: None,
+            countdown: None,
+            preloaded_for: None,
+            playing: None,
+            screen_open: false,
+            fullscreen: false,
+            message: None,
+            quick: QuickAdd::default(),
+            rename: None,
+            new_singer: None,
+            expanded: None,
+            devices: None,
+            confirm_new_night: false,
+            scrub: None,
+            music_prefs,
+            music_lib: None,
+            shuffle: Shuffle::default(),
+            music_gain: 0.0,
+            music_target: 0.0,
+            idle_since: Instant::now(),
+            last_tick: Instant::now(),
+            music_skip: false,
+            deferred: None,
+            other: None,
+            other_quieting: None,
+            other_to_resume: false,
+            phones,
+            phone_prefs: PhonePrefs::default(),
+            qr: None,
+            wifi_qr: None,
+            phones_repaint_set: false,
+        }
+    }
+
+    /// What the host lets phones do now.
+    pub fn phone_rules(&self) -> Rules {
+        Rules {
+            approve_new: self.phone_prefs.approve_new,
+            accepting: self.phone_prefs.accepting,
+        }
+    }
+
+    /// The room's QR code, made when the link changes.
+    pub fn qr_texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        let link = self.phones.guest_link()?;
+        if self.qr.as_ref().map(|(l, _)| l) != Some(&link) {
+            let img = super::qr::image(&link)?;
+            let tex = ctx.load_texture("host_room_qr", img, egui::TextureOptions::NEAREST);
+            self.qr = Some((link, tex));
+        }
+        self.qr.as_ref().map(|(_, t)| t)
+    }
+
+    /// The "join the Wi-Fi" code, if the host set one up and the room is
+    /// open.
+    pub fn wifi_qr_texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        let text = self
+            .phone_prefs
+            .wifi_code()
+            .filter(|_| self.phones.is_open())?;
+        if self.wifi_qr.as_ref().map(|(t, _)| t) != Some(&text) {
+            let img = super::qr::image(&text)?;
+            let tex = ctx.load_texture("host_wifi_qr", img, egui::TextureOptions::NEAREST);
+            self.wifi_qr = Some((text, tex));
+        }
+        self.wifi_qr.as_ref().map(|(_, t)| t)
+    }
+
+    /// Phone requests: handles what phones sent and sends what changed.
+    fn phones_tick(&mut self, ctx: &egui::Context, index: &LibraryIndex) {
+        if !self.phones_repaint_set {
+            let ctx = ctx.clone();
+            self.phones
+                .set_repaint(Arc::new(move || ctx.request_repaint()));
+            self.phones_repaint_set = true;
+        }
+        let rules = self.phone_rules();
+        self.phones.update_lan(&self.phone_prefs.local_address);
+        self.phones.tick(&mut self.show, index, rules);
+        if self.phones.is_open() {
+            // Keep answering phones while the window is in the background.
+            ctx.request_repaint_after(Duration::from_millis(250));
+            self.qr_texture(ctx);
+            if self.wifi_qr_texture(ctx).is_none() {
+                self.wifi_qr = None;
+            }
+        } else {
+            self.qr = None;
+            self.wifi_qr = None;
+        }
+    }
+
+    pub fn prefs(&self) -> &PlayerPrefs {
+        &self.prefs
+    }
+
+    fn tell(&mut self, msg: impl Into<String>) {
+        self.message = Some((msg.into(), false));
+    }
+
+    fn warn(&mut self, msg: impl Into<String>) {
+        self.message = Some((msg.into(), true));
+    }
+
+    /// Stops playback and closes the singer screen (Host mode turned off).
+    pub fn shut_down(&mut self) {
+        self.player.stop();
+        self.player.music_stop();
+        self.music_lib = None;
+        self.deferred = None;
+        self.other = None;
+        self.other_quieting = None;
+        self.playing = None;
+        self.screen_open = false;
+        self.tex = None;
+        self.countdown = None;
+    }
+
+    // ---- actions ----------------------------------------------------------
+
+    /// Plays the show's current song.
+    fn play_current(&mut self, index: &LibraryIndex) {
+        let Some(c) = self.show.current() else { return };
+        let id = c.entry.song.id.clone();
+        let label = format!("{} - {}", c.entry.song.artist, c.entry.song.title);
+        match find_song(index, &id) {
+            Some(song) if song.files.playable() => {
+                // The last song stops now (not when this one has loaded):
+                // the screen shows who's up meanwhile.
+                self.player.stop();
+                // In the key and tempo this singer had it in last time.
+                self.player.set_adjust(self.show.adjust_for(c.singer, &id));
+                if self.music_audible() {
+                    // Background music fades out first; the song loads
+                    // meanwhile and starts once it's quiet.
+                    self.player.preload(id.clone(), &song.files);
+                    self.deferred = Some((id.clone(), song.files.clone()));
+                    self.music_target = 0.0;
+                } else if self.other_playing() {
+                    // Same for the host's music app, faded and paused
+                    // through the system's media controls.
+                    self.player.preload(id.clone(), &song.files);
+                    self.deferred = Some((id.clone(), song.files.clone()));
+                    let fade = self.music_prefs.fade_out_secs;
+                    if let Some(o) = &mut self.other {
+                        let seq = o.quiet(fade);
+                        self.other_quieting = Some((seq, Instant::now()));
+                        self.other_to_resume = true;
+                    }
+                } else {
+                    self.player.music_stop();
+                    self.music_gain = 0.0;
+                    self.player.play(id.clone(), &song.files);
+                }
+                self.playing = Some(id);
+                self.tex = None;
+            }
+            _ => {
+                self.show.cancel_current();
+                self.warn(format!(
+                    "\"{label}\" isn't in the library any more (moved or deleted?). It's back in the queue."
+                ));
+            }
+        }
+    }
+
+    pub fn start_next(&mut self, index: &LibraryIndex) {
+        self.countdown = None;
+        if self.show.current().is_some() {
+            self.show.finish_current(false);
+        }
+        if self.show.start_next().is_some() {
+            self.play_current(index);
+        } else {
+            self.player.stop();
+            self.playing = None;
+            self.tell("Nobody's up: add a song for someone.");
+        }
+    }
+
+    fn start_entry(&mut self, entry: EntryId, index: &LibraryIndex) {
+        self.countdown = None;
+        if self.show.current().is_some() {
+            self.show.finish_current(false);
+        }
+        if self.show.start_entry(entry).is_some() {
+            self.play_current(index);
+        }
+    }
+
+    /// Stops the song (counted as sung, but no auto-advance).
+    fn stop(&mut self) {
+        self.deferred = None;
+        self.player.stop();
+        self.playing = None;
+        self.countdown = None;
+        self.show.finish_current(false);
+    }
+
+    /// Undoes starting the song: back to the front of the singer's queue.
+    fn put_back(&mut self) {
+        self.deferred = None;
+        self.player.stop();
+        self.playing = None;
+        self.countdown = None;
+        self.show.cancel_current();
+    }
+
+    pub fn queue(&mut self, singer: SingerId, song: SongRef) {
+        let repeat = self.show.options.warn_repeats && self.show.sung_tonight(&song);
+        let title = song.title.clone();
+        match self.show.queue_song(singer, song.clone(), None, false) {
+            Ok(_) => {
+                let name = self
+                    .show
+                    .singer(singer)
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default();
+                if repeat {
+                    self.warn(format!(
+                        "Queued \"{title}\" for {name} - note it was already sung tonight."
+                    ));
+                } else {
+                    self.tell(format!("Queued \"{title}\" for {name}."));
+                }
+            }
+            Err(ShowError::QueueFull(n)) => {
+                // The operator can go over the limit: they asked for it.
+                let _ = self.show.queue_song(singer, song, None, true);
+                self.warn(format!(
+                    "Queued \"{title}\" (over the limit of {n} songs a singer)."
+                ));
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    pub fn queue_by_id(&mut self, singer: SingerId, id: &Path, index: &LibraryIndex) {
+        if let Some(s) = find_song(index, id) {
+            self.queue(singer, song_ref(s));
+        }
+    }
+
+    /// Asks for a new singer's name, then queues `song` for them.
+    pub fn queue_for_new_singer(&mut self, id: &Path, index: &LibraryIndex) {
+        if let Some(s) = find_song(index, id) {
+            self.new_singer = Some(NewSingerDialog {
+                song: song_ref(s),
+                name: String::new(),
+                focused: false,
+            });
+        }
+    }
+
+    /// Everyone, for the library's "Queue for…" menu.
+    pub fn singer_names(&self) -> Vec<(SingerId, String)> {
+        self.show
+            .rotation_order()
+            .into_iter()
+            .filter_map(|id| self.show.singer(id).map(|s| (id, s.name.clone())))
+            .collect()
+    }
+
+    // ---- every frame ------------------------------------------------------
+
+    /// Runs playback, auto-advance, preloading, saving and the singer
+    /// screen. Call every frame while Host mode is on.
+    /// `host_visible`: the Host screen is showing (background music only
+    /// plays while it is, or while the singer screen is open).
+    pub fn background(&mut self, ctx: &egui::Context, index: &LibraryIndex, host_visible: bool) {
+        for ev in self.player.poll() {
+            match ev {
+                PlayerEvent::Started(_) => self.tex = None,
+                PlayerEvent::Failed(id, e) => {
+                    if self.playing.as_ref() == Some(&id) {
+                        self.playing = None;
+                        let who = self
+                            .show
+                            .current()
+                            .and_then(|c| self.show.singer(c.singer))
+                            .map(|s| s.name.clone())
+                            .unwrap_or_default();
+                        self.show.cancel_current();
+                        self.warn(format!(
+                            "Couldn't play {who}'s song: {e} It's back in their queue."
+                        ));
+                    }
+                }
+                PlayerEvent::Ended(id) => {
+                    if self.playing.as_ref() == Some(&id) {
+                        self.playing = None;
+                        self.player.stop();
+                        self.tex = None;
+                        self.show.finish_current(true);
+                        if let Some(secs) = self.show.options.auto_advance_secs {
+                            if self.show.next().is_some() {
+                                self.countdown =
+                                    Some(Instant::now() + Duration::from_secs(secs as u64));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(at) = self.countdown {
+            if self.show.next().is_none() {
+                self.countdown = None;
+            } else if Instant::now() >= at {
+                self.start_next(index);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        }
+        // Get the next song ready while this one plays.
+        let next = self.show.next();
+        if next.map(|t| t.entry) != self.preloaded_for {
+            self.preloaded_for = next.map(|t| t.entry);
+            if let Some(e) = next.and_then(|t| self.show.entry(t.entry)) {
+                if let Some(song) = find_song(index, &e.song.id).filter(|s| s.files.playable()) {
+                    self.player.preload(song.id.clone(), &song.files);
+                }
+            }
+        }
+        if let Some(f) = self.player.frame() {
+            let opts = if f.pixel_art {
+                egui::TextureOptions::NEAREST
+            } else {
+                egui::TextureOptions::LINEAR
+            };
+            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            match &mut self.tex {
+                Some(t) => t.set(img, opts),
+                None => self.tex = Some(ctx.load_texture("host_screen", img, opts)),
+            }
+        }
+        if self.playing.is_some() {
+            ctx.request_repaint();
+        }
+        self.music_tick(ctx, host_visible);
+        self.phones_tick(ctx, index);
+        self.save_if_changed();
+        if self.screen_open {
+            self.singer_screen(ctx);
+        }
+    }
+
+    /// Music is playing and can be heard (so a karaoke song waits for it
+    /// to fade out).
+    fn music_audible(&self) -> bool {
+        self.player.music_active() && self.music_gain > 0.001
+    }
+
+    /// The host's music app is playing (and is the music source).
+    fn other_playing(&self) -> bool {
+        self.other
+            .as_ref()
+            .is_some_and(|o| o.status().apps.iter().any(|a| a.playing))
+    }
+
+    /// The karaoke song is loading or waiting for the music to fade.
+    fn karaoke_loading(&self) -> bool {
+        self.deferred.is_some() || self.player.is_loading()
+    }
+
+    /// Starts, fades and stops the background music. See the module docs
+    /// of `music.rs`.
+    fn music_tick(&mut self, ctx: &egui::Context, host_visible: bool) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f32();
+        self.last_tick = now;
+        let p = self.music_prefs.clone();
+        if self.other_tick(ctx, host_visible, now) {
+            return;
+        }
+        // The folder watcher runs while music is on and has folders.
+        let want_lib = p.enabled && p.source == MusicSource::Folders && !p.folders.is_empty();
+        match (&self.music_lib, want_lib) {
+            (None, true) => {
+                let c = ctx.clone();
+                self.music_lib = Some(MusicLibrary::start(
+                    p.folders.clone(),
+                    Box::new(move || c.request_repaint()),
+                ));
+            }
+            (Some(_), false) => self.music_lib = None,
+            _ => {}
+        }
+        let busy = self.playing.is_some();
+        if busy {
+            self.idle_since = now;
+        }
+        let allowed = p.enabled && (host_visible || self.screen_open);
+        if let Some(e) = self.player.music_poll() {
+            self.warn(e);
+        }
+        if !allowed || busy || self.music_skip {
+            self.music_target = 0.0;
+        } else if self.player.music_active() {
+            self.music_target = 1.0;
+            if self.player.music_ended() {
+                // Straight on to the next track, no gap.
+                self.start_track(1.0);
+            }
+        } else if now.duration_since(self.idle_since).as_secs() >= p.wait_secs as u64 {
+            if self.start_track(0.0) {
+                self.music_target = 1.0;
+            }
+        } else if self.music_lib.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+        // Fade towards the target.
+        if self.music_gain != self.music_target {
+            let secs = if self.music_target > self.music_gain {
+                p.fade_in_secs
+            } else if self.music_skip {
+                // Skipping a track shouldn't feel sluggish.
+                p.fade_out_secs.min(1.0)
+            } else {
+                p.fade_out_secs
+            };
+            let step = (dt / secs.max(0.05)).min(MAX_FADE_STEP);
+            self.music_gain = if self.music_target > self.music_gain {
+                (self.music_gain + step).min(self.music_target)
+            } else {
+                (self.music_gain - step).max(self.music_target)
+            };
+            ctx.request_repaint();
+        }
+        // Equal-loudness-ish curve: a linear volume ramp sounds like it
+        // drops off a cliff at the end.
+        let v = self.music_gain * self.music_gain * p.volume;
+        self.player.music_set_volume(v);
+        if self.music_gain <= 0.0 && self.music_target <= 0.0 && self.player.music_active() {
+            self.player.music_stop();
+            if self.music_skip {
+                self.music_skip = false;
+                if allowed && !busy && self.start_track(0.0) {
+                    self.music_target = 1.0;
+                }
+            }
+        }
+        // The karaoke song waiting on the fade-out goes now.
+        if !self.music_audible() {
+            if let Some((id, files)) = self.deferred.take() {
+                self.player.music_stop();
+                self.player.play(id, &files);
+            }
+        }
+    }
+
+    /// Background music from the host's own music app. Returns true when
+    /// that's the source (and folder music is off).
+    fn other_tick(&mut self, ctx: &egui::Context, host_visible: bool, now: Instant) -> bool {
+        let p = &self.music_prefs;
+        let use_other = p.enabled && p.source == MusicSource::OtherApp;
+        match (&self.other, use_other) {
+            (None, true) => {
+                let c = ctx.clone();
+                self.other = Some(OtherApps::start(Box::new(move || c.request_repaint())));
+            }
+            (Some(_), false) => {
+                self.other = None;
+                self.other_quieting = None;
+                self.other_to_resume = false;
+            }
+            _ => {}
+        }
+        let Some(other) = &self.other else {
+            return false;
+        };
+        // Folder music never plays alongside.
+        if self.player.music_active() {
+            self.player.music_stop();
+            self.music_gain = 0.0;
+        }
+        let status = other.status();
+        // The song waiting on the fade-out goes once the app is paused -
+        // or after a while regardless (an app that ignores the request
+        // mustn't hold up the singer).
+        if let Some((seq, asked)) = self.other_quieting {
+            let gave_up = now.duration_since(asked).as_secs_f32() > p.fade_out_secs + 4.0;
+            if status.quiet_done >= seq || gave_up {
+                self.other_quieting = None;
+                if let Some((id, files)) = self.deferred.take() {
+                    self.player.play(id, &files);
+                }
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+        }
+        if self.playing.is_some() {
+            self.idle_since = now;
+        }
+        let allowed = host_visible || self.screen_open;
+        if self.other_to_resume && allowed && self.playing.is_none() {
+            if now.duration_since(self.idle_since).as_secs() >= p.wait_secs as u64 {
+                self.other_to_resume = false;
+                other.resume(p.fade_in_secs);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        true
+    }
+
+    /// Starts the next shuffled track at fade level `gain`. False if
+    /// there's nothing to play.
+    fn start_track(&mut self, gain: f32) -> bool {
+        let Some(lib) = &self.music_lib else {
+            return false;
+        };
+        let ix = lib.index();
+        match self.shuffle.next(&ix) {
+            Some(path) => {
+                self.music_gain = gain;
+                self.player
+                    .music_play(path, gain * gain * self.music_prefs.volume);
+                true
+            }
+            None => {
+                // Nothing to play (yet): try again after the wait.
+                self.music_gain = 0.0;
+                self.idle_since = Instant::now();
+                false
+            }
+        }
+    }
+
+    /// Skips to another background track (fading this one out).
+    fn music_skip(&mut self) {
+        if let Some(o) = &self.other {
+            o.next();
+        } else if self.player.music_active() {
+            self.music_skip = true;
+        }
+    }
+
+    /// The folders changed in settings.
+    pub fn music_folders_changed(&mut self) {
+        if let Some(lib) = &self.music_lib {
+            lib.set_roots(self.music_prefs.folders.clone());
+        }
+    }
+
+    /// Track count and state for the settings window.
+    pub fn music_status(&self) -> String {
+        let p = &self.music_prefs;
+        if !p.enabled {
+            return "Background music is off.".into();
+        }
+        if p.source == MusicSource::OtherApp {
+            return match &self.other {
+                None => "Starting…".into(),
+                Some(o) => {
+                    let st = o.status();
+                    if let Some(pr) = st.problem {
+                        format!("⚠ Can't reach the system's media controls: {pr}")
+                    } else if st.apps.is_empty() {
+                        "No music app found yet. Open your music app and press play.".into()
+                    } else {
+                        let names: Vec<String> = st
+                            .apps
+                            .iter()
+                            .map(|a| {
+                                if a.playing {
+                                    format!("{} (playing)", a.name)
+                                } else {
+                                    a.name.clone()
+                                }
+                            })
+                            .collect();
+                        format!("Found: {}", names.join(", "))
+                    }
+                }
+            };
+        }
+        if p.folders.is_empty() {
+            return "Add a music folder to play background music.".into();
+        }
+        match &self.music_lib {
+            None => "Starting…".into(),
+            Some(lib) => {
+                let ix = lib.index();
+                let mut t = if ix.scanning {
+                    "Looking for music…".to_string()
+                } else {
+                    let n = ix.tracks.len();
+                    let mut t = format!(
+                        "{n} track{} · watching for changes",
+                        if n == 1 { "" } else { "s" }
+                    );
+                    if ix.network {
+                        t.push_str(&format!(
+                            " (network folders: changes made from other computers show up within {} minutes)",
+                            super::music::PERIODIC_RESCAN.as_secs() / 60
+                        ));
+                    }
+                    t
+                };
+                for pr in ix.problems {
+                    t.push_str(&format!("\n⚠ {pr}"));
+                }
+                t
+            }
+        }
+    }
+
+    fn save_if_changed(&mut self) {
+        if self.saved.as_ref() == Some(&self.show) {
+            return;
+        }
+        match showfile::save(self.data_dir.as_deref(), &self.show) {
+            Ok(()) => self.save_error = None,
+            Err(e) => {
+                if self.save_error.is_none() {
+                    self.warn(format!("Couldn't save the show ({e}). It carries on, but a crash would lose changes."));
+                }
+                self.save_error = Some(e.to_string());
+            }
+        }
+        self.saved = Some(self.show.clone());
+    }
+
+    fn screen(&self) -> Screen<'_> {
+        if self.playing.is_some() && !self.karaoke_loading() {
+            return Screen::Picture {
+                tex: self.tex.as_ref(),
+                error: self.player.picture_error(),
+            };
+        }
+        // Loading the current song, or between songs: who's up.
+        let (entry, singer) = match self.show.current() {
+            Some(c) if self.playing.is_some() => (Some(&c.entry), Some(c.singer)),
+            _ => match self.show.next() {
+                Some(t) => (self.show.entry(t.entry), Some(t.singer)),
+                None => (None, None),
+            },
+        };
+        match (entry, singer.and_then(|s| self.show.singer(s))) {
+            (Some(e), Some(s)) => Screen::UpNext {
+                singer: &s.name,
+                title: &e.song.title,
+                artist: &e.song.artist,
+                countdown: self.countdown.map(|at| {
+                    at.saturating_duration_since(Instant::now())
+                        .as_secs_f32()
+                        .ceil() as u32
+                }),
+            },
+            _ => Screen::Idle {
+                next: &[],
+                music: self.player.music_title(),
+            },
+        }
+    }
+
+    fn idle_names(&self) -> Vec<String> {
+        let mut seen = Vec::new();
+        for t in self.show.upcoming() {
+            if !seen.contains(&t.singer) {
+                seen.push(t.singer);
+            }
+        }
+        seen.iter()
+            .filter_map(|id| self.show.singer(*id).map(|s| s.name.clone()))
+            .collect()
+    }
+
+    fn draw_screen(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let names;
+        let screen = match self.screen() {
+            Screen::Idle { music, .. } => {
+                names = self.idle_names();
+                Screen::Idle {
+                    next: &names,
+                    music,
+                }
+            }
+            s => s,
+        };
+        let join = self
+            .qr
+            .as_ref()
+            .filter(|_| self.phone_prefs.qr_on_screen && self.phones.is_open())
+            .map(|(_, room)| display::JoinCodes {
+                room,
+                wifi: self.wifi_qr.as_ref().map(|(_, t)| t),
+            });
+        display::draw(painter, rect, &screen, join);
+    }
+
+    /// The singer screen's own window.
+    fn singer_screen(&mut self, ctx: &egui::Context) {
+        let id = egui::ViewportId::from_hash_of(SCREEN_ID);
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Abyssal - Singer screen")
+            .with_inner_size([960.0, 540.0])
+            .with_min_inner_size([320.0, 180.0]);
+        let mut close = false;
+        let mut toggle_full = false;
+        let mut exit_full = false;
+        ctx.show_viewport_immediate(id, builder, |ui, class| {
+            let ctx = ui.ctx().clone();
+            if class == egui::ViewportClass::EmbeddedWindow {
+                // No separate windows on this system: a small floating
+                // one inside the main window instead.
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(480.0, 270.0), egui::Sense::hover());
+                self.draw_screen(ui.painter(), rect);
+                return;
+            }
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(Color32::BLACK))
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    let r = ui.allocate_rect(rect, egui::Sense::click());
+                    self.draw_screen(ui.painter(), rect);
+                    if r.double_clicked() {
+                        toggle_full = true;
+                    }
+                    if r.hovered() {
+                        ctx.set_cursor_icon(egui::CursorIcon::None);
+                    }
+                });
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                exit_full = true;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+                toggle_full = true;
+            }
+            if ctx.input(|i| i.viewport().close_requested()) {
+                close = true;
+            }
+        });
+        if close {
+            self.screen_open = false;
+            self.fullscreen = false;
+        }
+        if toggle_full {
+            self.set_fullscreen(ctx, !self.fullscreen);
+        } else if exit_full && self.fullscreen {
+            self.set_fullscreen(ctx, false);
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        ctx.send_viewport_cmd_to(
+            egui::ViewportId::from_hash_of(SCREEN_ID),
+            egui::ViewportCommand::Fullscreen(on),
+        );
+    }
+
+    // ---- operator controls ------------------------------------------------
+
+    /// The transport bar: what's playing and the buttons to run it.
+    pub fn transport_ui(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        ui.horizontal(|ui| {
+            // Live preview of the singer screen.
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(160.0, 90.0), egui::Sense::click());
+            self.draw_screen(ui.painter(), rect);
+            if resp
+                .on_hover_text("What the singer screen shows. Click to open the singer screen.")
+                .clicked()
+            {
+                self.screen_open = true;
+            }
+            ui.vertical(|ui| {
+                self.now_line(ui, index);
+                ui.horizontal(|ui| self.buttons(ui, index));
+                ui.horizontal(|ui| self.music_row(ui));
+                if let Some((msg, warn)) = &self.message {
+                    let mut clear = false;
+                    ui.horizontal(|ui| {
+                        if *warn {
+                            ui.colored_label(Color32::from_rgb(230, 160, 60), format!("⚠ {msg}"));
+                        } else {
+                            ui.label(RichText::new(msg).weak());
+                        }
+                        clear = ui.small_button("✖").clicked();
+                    });
+                    if clear {
+                        self.message = None;
+                    }
+                }
+            });
+        });
+    }
+
+    /// Key and tempo buttons for the song playing. Changes are remembered
+    /// for this singer and song.
+    fn key_tempo_ui(&mut self, ui: &mut egui::Ui) {
+        use super::keyshift::{MAX_KEY, MAX_TEMPO, MIN_TEMPO, TEMPO_STEP};
+        let Some(c) = self.show.current() else { return };
+        let (singer, song) = (c.singer, c.entry.song.id.clone());
+        let mut adj = self.player.adjust();
+        let before = adj;
+        let small = |ui: &mut egui::Ui, text: &str, enabled: bool| {
+            ui.add_enabled(enabled, egui::Button::new(text).small())
+                .clicked()
+        };
+        ui.label("Key").on_hover_text(
+            "Moves the song up or down in semitones, at the same speed. Remembered for \
+             this singer and song.",
+        );
+        if small(ui, "−", adj.key > -MAX_KEY) {
+            adj.key -= 1;
+        }
+        ui.label(RichText::new(adj.key_label()).monospace());
+        if small(ui, "+", adj.key < MAX_KEY) {
+            adj.key += 1;
+        }
+        ui.label("Tempo").on_hover_text(
+            "Plays the song faster or slower, in the same key. Remembered for this singer \
+             and song.",
+        );
+        if small(ui, "−", adj.tempo > MIN_TEMPO) {
+            adj.tempo -= TEMPO_STEP;
+        }
+        ui.label(RichText::new(format!("{}%", adj.tempo)).monospace());
+        if small(ui, "+", adj.tempo < MAX_TEMPO) {
+            adj.tempo += TEMPO_STEP;
+        }
+        if !adj.is_none()
+            && ui
+                .small_button("↺")
+                .on_hover_text("Back to the original key and tempo.")
+                .clicked()
+        {
+            adj = Default::default();
+        }
+        if self.player.is_shifting() {
+            ui.spinner().on_hover_text(
+                "Working out the new key or tempo. The song carries on meanwhile and \
+                 switches over at the same point.",
+            );
+        }
+        if adj != before {
+            self.player.set_adjust(adj);
+            self.show.set_adjust(singer, &song, adj);
+        }
+    }
+
+    fn now_line(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        let Some(c) = self.show.current() else {
+            match self.show.next() {
+                Some(t) => {
+                    let who = self
+                        .show
+                        .singer(t.singer)
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("");
+                    let e = self.show.entry(t.entry);
+                    let what = e
+                        .map(|e| format!("{} ({})", e.song.title, e.song.artist))
+                        .unwrap_or_default();
+                    match self.countdown {
+                        Some(at) => ui.label(format!(
+                            "Up next: {who} - {what} · starting in {} s",
+                            at.saturating_duration_since(Instant::now()).as_secs() + 1
+                        )),
+                        None => ui.label(format!("Up next: {who} - {what}")),
+                    };
+                }
+                None if self.show.style == Style::Manual && !self.show.upcoming().is_empty() => {
+                    ui.label("Manual rotation: pick a song with \"Play next\" or \"Start now\".");
+                }
+                None => {
+                    ui.label(
+                        RichText::new("Nothing queued. Add a singer and a song on the right.")
+                            .weak(),
+                    );
+                }
+            }
+            return;
+        };
+        let who = self
+            .show
+            .singer(c.singer)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let what = format!("{} ({})", c.entry.song.title, c.entry.song.artist);
+        if self.playing.is_none() {
+            // The app closed (or crashed) mid-song.
+            ui.label(format!("{who} was singing {what} when Host mode closed."));
+            let mut again = false;
+            let mut done = false;
+            ui.horizontal(|ui| {
+                again = ui.button("▶ Play it again").clicked();
+                done = ui.button("✔ Mark as done").clicked();
+            });
+            if again {
+                self.play_current(index);
+            } else if done {
+                self.show.finish_current(true);
+            }
+            return;
+        }
+        if self.karaoke_loading() {
+            ui.label(format!("Loading {what} for {who}…"));
+            return;
+        }
+        ui.label(RichText::new(format!("🎤 {who}: {what}")).strong());
+    }
+
+    fn buttons(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        let singing = self.show.current().is_some() && self.playing.is_some();
+        if singing {
+            if self.player.is_paused() {
+                if ui.button("▶ Resume").clicked() {
+                    self.player.resume();
+                }
+            } else if ui.button("⏸ Pause").clicked() {
+                self.player.pause();
+            }
+            if ui
+                .button("⏹ Stop")
+                .on_hover_text("Stop this song. The next singer waits until you start them.")
+                .clicked()
+            {
+                self.stop();
+            }
+            if ui
+                .button("⏭ Next singer")
+                .on_hover_text("End this song and start the next singer now.")
+                .clicked()
+            {
+                self.start_next(index);
+            }
+            if ui
+                .button("↩ Put back")
+                .on_hover_text("Wrong song? Stops it and puts it back at the front of the singer's queue, as if it never started.")
+                .clicked()
+            {
+                self.put_back();
+            }
+            let dur = self.player.duration();
+            // While the mouse is down on the bar the song keeps playing and
+            // the bar follows the mouse; letting go jumps there.
+            let mut pos = self.scrub.unwrap_or_else(|| self.player.position());
+            ui.label(fmt_time(pos));
+            let r = ui.add(
+                egui::Slider::new(&mut pos, 0.0..=dur.max(0.1))
+                    .show_value(false)
+                    .trailing_fill(true),
+            );
+            if r.is_pointer_button_down_on() {
+                self.scrub = Some(pos);
+            } else if r.clicked() || r.drag_stopped() {
+                self.scrub = None;
+                self.player.seek(pos);
+            } else if let Some(t) = self.scrub.take() {
+                self.player.seek(t);
+            }
+            ui.label(fmt_time(dur));
+            ui.separator();
+            self.key_tempo_ui(ui);
+        } else if self.show.current().is_none() {
+            let can = self.show.next().is_some();
+            if ui
+                .add_enabled(
+                    can,
+                    egui::Button::new(RichText::new("▶ Start next singer").strong()),
+                )
+                .clicked()
+            {
+                self.start_next(index);
+            }
+            if self.countdown.is_some()
+                && ui
+                    .button("Wait")
+                    .on_hover_text("Cancel the countdown.")
+                    .clicked()
+            {
+                self.countdown = None;
+            }
+        }
+        ui.separator();
+        let mut vol = self.player.volume();
+        ui.label("🔊");
+        if ui
+            .add(egui::Slider::new(&mut vol, 0.0..=1.5).show_value(false))
+            .on_hover_text(format!("Volume {:.0}%", vol * 100.0))
+            .changed()
+        {
+            self.player.set_volume(vol);
+            self.prefs.volume = vol;
+        }
+        ui.separator();
+        let label = if self.screen_open {
+            "📺 Close singer screen"
+        } else {
+            "📺 Singer screen"
+        };
+        if ui
+            .button(label)
+            .on_hover_text("The window for the TV or projector. Drag it onto the TV, then make it fullscreen (double-click it, or F11; Esc leaves fullscreen).")
+            .clicked()
+        {
+            self.screen_open = !self.screen_open;
+            if !self.screen_open {
+                self.fullscreen = false;
+            }
+        }
+        if self.screen_open {
+            let ctx = ui.ctx().clone();
+            let full_label = if self.fullscreen {
+                "Leave fullscreen"
+            } else {
+                "⛶ Fullscreen"
+            };
+            if ui.button(full_label).clicked() {
+                self.set_fullscreen(&ctx, !self.fullscreen);
+            }
+        }
+    }
+
+    /// The background-music row of the transport bar: on/off, volume,
+    /// what's playing, skip.
+    fn music_row(&mut self, ui: &mut egui::Ui) {
+        let p = &mut self.music_prefs;
+        let label = if p.enabled {
+            "🎵 Music on"
+        } else {
+            "🎵 Music off"
+        };
+        if ui
+            .selectable_label(p.enabled, label)
+            .on_hover_text(
+                "Background music between singers, from your music folders (⚙ Host settings).",
+            )
+            .clicked()
+        {
+            p.enabled = !p.enabled;
+        }
+        if !p.enabled {
+            return;
+        }
+        if p.source == MusicSource::OtherApp {
+            self.other_row(ui);
+            return;
+        }
+        if p.folders.is_empty() {
+            ui.label(RichText::new("No music folder yet - add one in ⚙ Host settings.").weak());
+            return;
+        }
+        let mut vol = p.volume;
+        if ui
+            .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
+            .on_hover_text(format!("Music volume {:.0}%", vol * 100.0))
+            .changed()
+        {
+            p.volume = vol;
+        }
+        match self.player.music_title() {
+            Some(t) => {
+                let t = t.to_string();
+                if ui
+                    .small_button("⏭")
+                    .on_hover_text("Skip to another track")
+                    .clicked()
+                {
+                    self.music_skip();
+                }
+                ui.add(egui::Label::new(RichText::new(t).weak()).truncate());
+            }
+            None if self.playing.is_some() => {
+                ui.label(RichText::new("Waits while someone sings").weak());
+            }
+            None => {
+                ui.label(RichText::new("Starts when nobody's singing").weak());
+            }
+        }
+    }
+
+    /// The music row when the host's own music app is the source.
+    fn other_row(&mut self, ui: &mut egui::Ui) {
+        let Some(o) = &self.other else { return };
+        let st = o.status();
+        let playing: Vec<&str> = st
+            .apps
+            .iter()
+            .filter(|a| a.playing)
+            .map(|a| a.name.as_str())
+            .collect();
+        if !playing.is_empty() {
+            if ui
+                .small_button("⏭")
+                .on_hover_text("Next track in your music app")
+                .clicked()
+            {
+                o.next();
+            }
+            ui.label(RichText::new(format!("{} playing", playing.join(", "))).weak());
+        } else if self.other_to_resume || !st.paused_by_us.is_empty() {
+            let who = if st.paused_by_us.is_empty() {
+                "Your music app".to_string()
+            } else {
+                st.paused_by_us.join(", ")
+            };
+            let when = if self.playing.is_some() || self.karaoke_loading() {
+                "plays again when nobody's up"
+            } else {
+                "playing again…"
+            };
+            ui.label(RichText::new(format!("{who} paused - {when}")).weak());
+        } else if let Some(pr) = st.problem {
+            ui.label(RichText::new(format!("⚠ Media controls unavailable: {pr}")).weak());
+        } else {
+            ui.label(
+                RichText::new("Press play in your music app - it's paused for each singer").weak(),
+            );
+        }
+    }
+
+    /// The Playback tab of the Host settings window. Returns true if a
+    /// setting changed (to save).
+    pub fn playback_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        ui.strong("Sound output");
+        let devices = self
+            .devices
+            .get_or_insert_with(player::output_devices)
+            .clone();
+        let mut device_changed = false;
+        if ui
+            .radio(self.prefs.device.is_none(), "System default")
+            .clicked()
+        {
+            self.prefs.device = None;
+            device_changed = true;
+        }
+        for d in devices {
+            if ui
+                .radio(self.prefs.device.as_deref() == Some(d.as_str()), &d)
+                .clicked()
+            {
+                self.prefs.device = Some(d);
+                device_changed = true;
+            }
+        }
+        if ui.button("🔄 Look for devices again").clicked() {
+            self.devices = None;
+        }
+        if device_changed {
+            changed = true;
+            if let Err(e) = self.player.set_device(self.prefs.device.clone()) {
+                self.warn(e);
+            }
+        }
+        ui.add_space(8.0);
+        ui.strong("Video quality");
+        for (h, label) in [
+            (720u32, "720p (lighter on older computers)"),
+            (1080, "1080p"),
+        ] {
+            if ui.radio(self.prefs.video_height == h, label).clicked() {
+                self.prefs.video_height = h;
+                self.player.set_video_height(h as usize);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The Background music tab of the Host settings window. Returns true
+    /// if a setting changed (to save).
+    pub fn music_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = self.music_prefs.clone();
+        let p = &mut self.music_prefs;
+        ui.checkbox(&mut p.enabled, "Play background music between singers");
+        ui.label(
+            RichText::new(
+                "It fades out before each karaoke song and fades back in when nobody's up.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(6.0);
+        ui.strong("Music from");
+        ui.radio_value(&mut p.source, MusicSource::Folders, "My music folders")
+            .on_hover_text(
+                "Shuffled from folders of music files on this computer or a network share.",
+            );
+        ui.radio_value(
+            &mut p.source,
+            MusicSource::OtherApp,
+            "My music app (Spotify, Apple Music, a browser…)",
+        )
+        .on_hover_text(
+            "Play music in your own app as usual. Abyssal pauses it through the system's media \
+             controls for each singer and presses play again afterwards. No login needed.",
+        );
+        if p.source == MusicSource::OtherApp {
+            ui.label(RichText::new(OTHER_APP_NOTE).small().weak());
+            ui.add_space(6.0);
+            Self::fade_grid(ui, p, false);
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.music_status()).weak());
+            return self.music_prefs != before;
+        }
+        ui.add_space(6.0);
+        ui.strong("Music folders");
+        let mut remove = None;
+        for (i, f) in p.folders.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(f.display().to_string());
+                if ui
+                    .small_button("Remove")
+                    .on_hover_text("Stop using this folder. Your files aren't touched.")
+                    .clicked()
+                {
+                    remove = Some(i);
+                }
+            });
+        }
+        if let Some(i) = remove {
+            p.folders.remove(i);
+        }
+        if ui.button("➕ Add music folder…").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title("Choose a folder of music")
+                .pick_folder()
+            {
+                if !p.folders.contains(&path) {
+                    p.folders.push(path);
+                }
+            }
+        }
+        ui.add_space(6.0);
+        Self::fade_grid(ui, p, true);
+        ui.add_space(6.0);
+        ui.label(RichText::new(self.music_status()).weak());
+        let changed = self.music_prefs != before;
+        if self.music_prefs.folders != before.folders {
+            self.music_folders_changed();
+        }
+        changed
+    }
+
+    fn fade_grid(ui: &mut egui::Ui, p: &mut MusicPrefs, volume: bool) {
+        egui::Grid::new("host_music_settings")
+            .num_columns(2)
+            .show(ui, |ui| {
+                if volume {
+                    ui.label("Volume");
+                    ui.add(egui::Slider::new(&mut p.volume, 0.0..=1.0).show_value(false));
+                    ui.end_row();
+                }
+                ui.label("Fade out before a song");
+                ui.add(
+                    egui::Slider::new(&mut p.fade_out_secs, 0.5..=10.0)
+                        .suffix(" s")
+                        .step_by(0.5),
+                );
+                ui.end_row();
+                ui.label("Fade in");
+                ui.add(
+                    egui::Slider::new(&mut p.fade_in_secs, 0.5..=10.0)
+                        .suffix(" s")
+                        .step_by(0.5),
+                );
+                ui.end_row();
+                ui.label("Wait after a song before music")
+                    .on_hover_text("So music doesn't jump in between one singer and the next.");
+                ui.add(egui::Slider::new(&mut p.wait_secs, 0..=60).suffix(" s"));
+                ui.end_row();
+            });
+    }
+
+    /// The rotation panel: add singers and songs, see and change the order.
+    pub fn rotation_ui(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        ui.horizontal(|ui| {
+            ui.heading("Singers");
+            // Stays open while settings are changed (a plain menu closes
+            // on every click).
+            egui::containers::menu::MenuButton::new("⚙ Rotation")
+                .config(
+                    egui::containers::menu::MenuConfig::new()
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                )
+                .ui(ui, |ui| self.rotation_menu(ui));
+        });
+        ui.label(RichText::new(self.show.style.label()).small().weak())
+            .on_hover_text(self.show.style.help());
+        self.quick_add_ui(ui, index);
+        ui.separator();
+        egui::ScrollArea::vertical()
+            .id_salt("host_rotation_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.singers_list(ui, index));
+        self.dialogs(ui.ctx());
+    }
+
+    fn rotation_menu(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Rotation style").strong());
+        for st in Style::ALL {
+            if ui
+                .radio(self.show.style == st, st.label())
+                .on_hover_text(st.help())
+                .clicked()
+            {
+                self.show.set_style(st);
+            }
+        }
+        ui.separator();
+        let o = &mut self.show.options;
+        match self.show.style {
+            Style::RoundRobinFairEntry => {
+                ui.label("A new singer goes:");
+                ui.radio_value(
+                    &mut o.newcomer_slot,
+                    NewcomerSlot::Next,
+                    "Right after the current song",
+                );
+                ui.radio_value(
+                    &mut o.newcomer_slot,
+                    NewcomerSlot::AfterOne,
+                    "After one more singer",
+                );
+            }
+            Style::RoundRobin => {
+                ui.label("A new singer goes:");
+                ui.radio_value(&mut o.join_at, JoinAt::End, "At the end of the rotation");
+                ui.radio_value(
+                    &mut o.join_at,
+                    JoinAt::Next,
+                    "Right after the current singer",
+                );
+            }
+            _ => {}
+        }
+        if matches!(
+            self.show.style,
+            Style::RoundRobinFairEntry | Style::RoundRobin
+        ) {
+            ui.horizontal(|ui| {
+                ui.label("Songs per turn:");
+                ui.radio_value(&mut o.songs_per_turn, 1, "1");
+                ui.radio_value(&mut o.songs_per_turn, 2, "2");
+            });
+        }
+        ui.horizontal(|ui| {
+            let mut limit = o.max_queued.is_some();
+            ui.checkbox(&mut limit, "Most songs a singer can queue:");
+            let mut n = o.max_queued.unwrap_or(3);
+            ui.add_enabled(limit, egui::DragValue::new(&mut n).range(1..=20));
+            o.max_queued = limit.then_some(n);
+        });
+        ui.horizontal(|ui| {
+            let mut auto = o.auto_advance_secs.is_some();
+            ui.checkbox(&mut auto, "Start the next singer by itself after")
+                .on_hover_text(
+                    "When a song ends, the singer screen shows who's up and counts down.",
+                );
+            let mut n = o.auto_advance_secs.unwrap_or(30);
+            ui.add_enabled(
+                auto,
+                egui::DragValue::new(&mut n).range(5..=300).suffix(" s"),
+            );
+            o.auto_advance_secs = auto.then_some(n);
+        });
+        ui.checkbox(
+            &mut o.warn_repeats,
+            "Warn when a song was already sung tonight",
+        );
+        ui.checkbox(
+            &mut o.duet_counts_for_both,
+            "A duet counts as a song for both singers",
+        );
+        ui.separator();
+        if ui
+            .button("🌙 New night…")
+            .on_hover_text(
+                "Clears all singers, queues and tonight's history. Keeps these settings.",
+            )
+            .clicked()
+        {
+            self.confirm_new_night = true;
+            ui.close();
+        }
+    }
+
+    fn quick_add_ui(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        let mut add: Option<Option<usize>> = None;
+        egui::Grid::new("host_quick_add")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Singer");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.quick.singer)
+                        .hint_text("Name")
+                        .desired_width(200.0),
+                );
+                ui.end_row();
+                ui.label("Song");
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.quick.song)
+                        .hint_text("Song number or search")
+                        .desired_width(200.0),
+                );
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    add = Some(None);
+                }
+                ui.end_row();
+            });
+        let q = self.quick.song.trim().to_string();
+        let key = (index.generation, q.clone());
+        if self.quick.key.as_ref() != Some(&key) {
+            self.quick.results = if q.is_empty() {
+                Vec::new()
+            } else {
+                let mut r = filter_sort(index, &q, SortCol::Artist, true);
+                r.truncate(8);
+                r
+            };
+            self.quick.key = Some(key);
+        }
+        for (i, &si) in self.quick.results.iter().enumerate() {
+            let s = &index.songs[si];
+            let text = format!("{}  {} - {}", s.number, s.artist, s.title);
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(text).small())
+                        .frame(false)
+                        .truncate(),
+                )
+                .on_hover_text("Queue this song for the singer above")
+                .clicked()
+            {
+                add = Some(Some(i));
+            }
+        }
+        if !q.is_empty() && self.quick.results.is_empty() {
+            ui.label(RichText::new("No songs match.").small().weak());
+        }
+        let Some(pick) = add else { return };
+        let Some(&si) = self.quick.results.get(pick.unwrap_or(0)) else {
+            return;
+        };
+        let song = song_ref(&index.songs[si]);
+        match self.show.singer_or_add(&self.quick.singer) {
+            Ok(id) => {
+                self.queue(id, song);
+                self.quick.song.clear();
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    fn singers_list(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        let upcoming = self.show.upcoming();
+        let current = self.show.current().map(|c| c.singer);
+        let order = self.show.rotation_order();
+        if order.is_empty() {
+            ui.label(
+                RichText::new(
+                    "No singers yet. Type a name and a song above, or right-click a song in the \
+                     library (or drag it here).",
+                )
+                .weak(),
+            );
+        }
+        // Where each singer is up next (1 = next).
+        let place = |id: SingerId| upcoming.iter().position(|t| t.singer == id).map(|p| p + 1);
+        let mut sorted: Vec<SingerId> = order.clone();
+        sorted.sort_by_key(|&id| {
+            (
+                place(id).unwrap_or(usize::MAX),
+                order.iter().position(|&x| x == id),
+            )
+        });
+        let mut action: Option<Deferred> = None;
+        for id in sorted {
+            let Some(s) = self.show.singer(id) else {
+                continue;
+            };
+            let n = s.queue.len();
+            let status = if Some(id) == current && self.playing.is_some() {
+                "🎤 singing".to_string()
+            } else if s.away {
+                "away".to_string()
+            } else if n == 0 {
+                "no songs".to_string()
+            } else {
+                match place(id) {
+                    Some(1) => "next".into(),
+                    Some(p) => format!("#{p}"),
+                    None => String::new(),
+                }
+            };
+            let open = self.expanded == Some(id);
+            let frame = egui::Frame::group(ui.style()).inner_margin(4.0);
+            let (_, dropped) = ui.dnd_drop_zone::<DraggedSong, _>(frame, |ui| {
+                ui.set_min_width(ui.available_width());
+                let head = ui.horizontal(|ui| {
+                    let arrow = if open { "⏷" } else { "⏵" };
+                    let phone = if self.phones.logic.guests.for_singer(s.id).is_some() {
+                        " 📱"
+                    } else {
+                        ""
+                    };
+                    let mut name = RichText::new(format!("{arrow} {}{phone}", s.name)).strong();
+                    if s.away {
+                        name = name.weak();
+                    }
+                    let r = ui.add(
+                        egui::Label::new(name)
+                            .selectable(false)
+                            .sense(egui::Sense::click()),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{status} · {n} song{}",
+                            if n == 1 { "" } else { "s" }
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                    r
+                });
+                let r = head.inner;
+                if r.clicked() {
+                    self.expanded = if open { None } else { Some(id) };
+                }
+                r.context_menu(|ui| {
+                    let pos = order.iter().position(|&x| x == id).unwrap_or(0);
+                    if let Some(first) = s.queue.first().map(|e| e.id) {
+                        if ui
+                            .button("⏫ Sing next")
+                            .on_hover_text("Moves them up to next.")
+                            .clicked()
+                        {
+                            action = Some(Box::new(move |n: &mut Night| {
+                                let _ = n.show.play_next(first);
+                            }));
+                            ui.close();
+                        }
+                    }
+                    if pos > 0 && ui.button("⬆ Move up").clicked() {
+                        action = Some(Box::new(move |n: &mut Night| {
+                            let _ = n.show.move_singer(id, pos - 1);
+                        }));
+                        ui.close();
+                    }
+                    if ui.button("⬇ Move down").clicked() {
+                        action = Some(Box::new(move |n: &mut Night| {
+                            let _ = n.show.move_singer(id, pos + 1);
+                        }));
+                        ui.close();
+                    }
+                    let away = s.away;
+                    let label = if away {
+                        "✔ Back"
+                    } else {
+                        "☕ Away (skip for now)"
+                    };
+                    if ui.button(label).clicked() {
+                        action = Some(Box::new(move |n: &mut Night| {
+                            let _ = n.show.set_away(id, !away);
+                        }));
+                        ui.close();
+                    }
+                    if ui.button("✏ Rename…").clicked() {
+                        self.rename = Some(RenameDialog {
+                            singer: id,
+                            name: s.name.clone(),
+                        });
+                        ui.close();
+                    }
+                    let label = if n == 0 {
+                        format!("🗑 Remove {}", s.name)
+                    } else {
+                        format!(
+                            "🗑 Remove {} and their {n} song{}",
+                            s.name,
+                            if n == 1 { "" } else { "s" }
+                        )
+                    };
+                    if ui.button(label).clicked() {
+                        action = Some(Box::new(move |n: &mut Night| {
+                            let _ = n.show.remove_singer(id);
+                        }));
+                        ui.close();
+                    }
+                });
+                if open {
+                    if s.queue.is_empty() {
+                        ui.label(RichText::new("No songs queued.").small().weak());
+                    }
+                    for (qi, e) in s.queue.iter().enumerate() {
+                        let eid = e.id;
+                        let repeat =
+                            self.show.options.warn_repeats && self.show.sung_tonight(&e.song);
+                        ui.horizontal(|ui| {
+                            let mut t = format!("{}. {} - {}", qi + 1, e.song.title, e.song.artist);
+                            if let Some(d) = e.duet_with.and_then(|d| self.show.singer(d)) {
+                                t.push_str(&format!(" (with {})", d.name));
+                            }
+                            let r = ui.add(
+                                egui::Label::new(RichText::new(t).small())
+                                    .selectable(false)
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            );
+                            if repeat {
+                                ui.label(
+                                    RichText::new("⚠")
+                                        .small()
+                                        .color(Color32::from_rgb(230, 160, 60)),
+                                )
+                                .on_hover_text("Already sung tonight");
+                            }
+                            r.context_menu(|ui| {
+                                if ui.button("▶ Start now").clicked() {
+                                    let idx = index.clone();
+                                    action = Some(Box::new(move |n: &mut Night| {
+                                        n.start_entry(eid, &idx)
+                                    }));
+                                    ui.close();
+                                }
+                                if ui.button("⏫ Play next").clicked() {
+                                    action = Some(Box::new(move |n: &mut Night| {
+                                        let _ = n.show.play_next(eid);
+                                    }));
+                                    ui.close();
+                                }
+                                if qi > 0 && ui.button("⬆ Earlier").clicked() {
+                                    action = Some(Box::new(move |n: &mut Night| {
+                                        let _ = n.show.move_entry(eid, qi - 1);
+                                    }));
+                                    ui.close();
+                                }
+                                if qi + 1 < s.queue.len() && ui.button("⬇ Later").clicked() {
+                                    action = Some(Box::new(move |n: &mut Night| {
+                                        let _ = n.show.move_entry(eid, qi + 1);
+                                    }));
+                                    ui.close();
+                                }
+                                let others: Vec<(SingerId, String)> = self
+                                    .show
+                                    .singers()
+                                    .iter()
+                                    .filter(|o| o.id != id)
+                                    .map(|o| (o.id, o.name.clone()))
+                                    .collect();
+                                if !others.is_empty() {
+                                    ui.menu_button("👥 Give to…", |ui| {
+                                        for (oid, oname) in &others {
+                                            let oid = *oid;
+                                            if ui.button(oname).clicked() {
+                                                action = Some(Box::new(move |n: &mut Night| {
+                                                    let _ = n.show.reassign_entry(eid, oid);
+                                                }));
+                                                ui.close();
+                                            }
+                                        }
+                                    });
+                                }
+                                if ui.button("🗑 Remove").clicked() {
+                                    action = Some(Box::new(move |n: &mut Night| {
+                                        let _ = n.show.remove_entry(eid);
+                                    }));
+                                    ui.close();
+                                }
+                            });
+                        });
+                    }
+                }
+            });
+            if let Some(d) = dropped {
+                let path = d.0.clone();
+                let idx = index.clone();
+                action = Some(Box::new(move |n: &mut Night| {
+                    n.queue_by_id(id, &path, &idx)
+                }));
+            }
+        }
+        if !self.show.history().is_empty() {
+            let n = self.show.history().len();
+            egui::CollapsingHeader::new(format!(
+                "Tonight: {n} song{}",
+                if n == 1 { "" } else { "s" }
+            ))
+            .id_salt("host_history")
+            .show(ui, |ui| {
+                for p in self.show.history().iter().rev().take(100) {
+                    let t = format!("{} - {} ({})", p.singer_name, p.song.title, p.song.artist);
+                    let t = if p.completed {
+                        RichText::new(t)
+                    } else {
+                        RichText::new(format!("{t} · stopped")).weak()
+                    };
+                    ui.label(t.small());
+                }
+            });
+        }
+        if let Some(a) = action {
+            a(self);
+        }
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(d) = &mut self.rename {
+            let mut close = false;
+            let mut save = false;
+            egui::Window::new("Rename singer")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    let r = ui.add_sized([260.0, 22.0], egui::TextEdit::singleline(&mut d.name));
+                    save = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        save |= ui.button("Save").clicked();
+                        close = ui.button("Cancel").clicked();
+                    });
+                });
+            if save {
+                let (id, name) = (d.singer, d.name.clone());
+                match self.show.rename_singer(id, &name) {
+                    Ok(()) => close = true,
+                    Err(e) => self.warn(e.to_string()),
+                }
+            }
+            if close {
+                self.rename = None;
+            }
+        }
+        if let Some(d) = &mut self.new_singer {
+            let mut close = false;
+            let mut save = false;
+            egui::Window::new("Queue for a new singer")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(format!("{} - {}", d.song.title, d.song.artist));
+                    let r = ui.add_sized(
+                        [260.0, 22.0],
+                        egui::TextEdit::singleline(&mut d.name).hint_text("Singer's name"),
+                    );
+                    if !d.focused {
+                        r.request_focus();
+                        d.focused = true;
+                    }
+                    save = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        save |= ui.button("Queue").clicked();
+                        close = ui.button("Cancel").clicked();
+                    });
+                });
+            if save {
+                let (song, name) = (d.song.clone(), d.name.clone());
+                match self.show.singer_or_add(&name) {
+                    Ok(id) => {
+                        self.queue(id, song);
+                        close = true;
+                    }
+                    Err(e) => self.warn(e.to_string()),
+                }
+            }
+            if close {
+                self.new_singer = None;
+            }
+        }
+        if self.confirm_new_night {
+            let mut close = false;
+            egui::Window::new("Start a new night?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label("This clears every singer, their queued songs and tonight's history. Rotation settings are kept.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Clear and start fresh").clicked() {
+                            self.player.stop();
+                            self.playing = None;
+                            self.countdown = None;
+                            self.show.new_night();
+                            self.phones.logic.new_night();
+                            close = true;
+                        }
+                        close |= ui.button("Cancel").clicked();
+                    });
+                });
+            if close {
+                self.confirm_new_night = false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::library::tests::TempDir;
+    use crate::host::library::SongFiles;
+
+    fn index_with(songs: &[(&str, &str, &Path)]) -> Arc<LibraryIndex> {
+        Arc::new(LibraryIndex {
+            songs: songs
+                .iter()
+                .enumerate()
+                .map(|(i, (a, t, p))| Song {
+                    number: i as u32 + 1,
+                    artist: a.to_string(),
+                    title: t.to_string(),
+                    disc_id: None,
+                    files: SongFiles {
+                        video: Some(p.to_path_buf()),
+                        ..Default::default()
+                    },
+                    id: p.to_path_buf(),
+                    folder: PathBuf::new(),
+                    folder_label: String::new(),
+                    root: 0,
+                    overridden: false,
+                    folder_swapped: false,
+                    search_key: format!("{} {}", a.to_lowercase(), t.to_lowercase()),
+                    sort_artist: a.to_lowercase(),
+                    sort_title: t.to_lowercase(),
+                    copies: 1,
+                    copy_of: None,
+                })
+                .collect(),
+            skipped: Vec::new(),
+            generation: 1,
+        })
+    }
+
+    #[test]
+    fn the_show_is_saved_as_it_changes_and_comes_back() {
+        let d = TempDir::new("night-save");
+        let idx = index_with(&[("Toto", "Africa", Path::new("/nope/a.mp4"))]);
+        let ctx = egui::Context::default();
+        let mut n = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        let a = n.show.add_singer("Alex").unwrap();
+        n.queue_by_id(a, Path::new("/nope/a.mp4"), &idx);
+        n.background(&ctx, &idx, true);
+        let back = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        assert_eq!(back.show, n.show);
+    }
+
+    #[test]
+    fn a_song_that_wont_play_goes_back_in_the_queue() {
+        let d = TempDir::new("night-fail");
+        let bad = d.file("A - B.mp4", b"not a video");
+        let idx = index_with(&[("A", "B", &bad)]);
+        let ctx = egui::Context::default();
+        let mut n = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        let a = n.show.add_singer("Alex").unwrap();
+        n.queue_by_id(a, &bad, &idx);
+        n.start_next(&idx);
+        assert!(n.show.current().is_some());
+        let until = Instant::now() + Duration::from_secs(10);
+        while n.show.current().is_some() && Instant::now() < until {
+            n.background(&ctx, &idx, true);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(n.show.current().is_none());
+        assert_eq!(
+            n.show.singer(a).unwrap().queue.len(),
+            1,
+            "back in the queue"
+        );
+        assert_eq!(n.show.singer(a).unwrap().sung, 0);
+        assert!(n
+            .message
+            .as_ref()
+            .is_some_and(|(m, warn)| *warn && m.contains("Alex")));
+    }
+
+    #[test]
+    fn a_song_gone_from_the_library_goes_back_in_the_queue() {
+        let idx = index_with(&[("A", "B", Path::new("/nope/b.mp4"))]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let a = n.show.add_singer("Alex").unwrap();
+        n.queue_by_id(a, Path::new("/nope/b.mp4"), &idx);
+        let empty = index_with(&[]);
+        n.start_next(&empty);
+        assert!(n.show.current().is_none());
+        assert_eq!(n.show.singer(a).unwrap().queue.len(), 1);
+    }
+
+    /// Music playing when a singer starts: the song waits for the fade-out,
+    /// then starts; with nobody up again, music comes back. Needs a sound
+    /// device (skipped without one, e.g. in CI).
+    #[test]
+    fn music_fades_out_before_a_song_and_comes_back() {
+        let d = TempDir::new("night-music");
+        let music_dir = d.0.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let fx = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone-440hz-1s.mp3");
+        std::fs::copy(&fx, music_dir.join("Tone.mp3")).unwrap();
+        let song = d.0.join("A - B.mp3");
+        std::fs::copy(&fx, &song).unwrap();
+        let idx = Arc::new(LibraryIndex {
+            songs: vec![Song {
+                files: SongFiles {
+                    video: Some(song.clone()), // decoded for its audio
+                    ..Default::default()
+                },
+                id: song.clone(),
+                ..index_with(&[("A", "B", &song)]).songs[0].clone()
+            }],
+            ..Default::default()
+        });
+        let prefs = MusicPrefs {
+            folders: vec![music_dir],
+            wait_secs: 0,
+            fade_out_secs: 0.5,
+            fade_in_secs: 0.5,
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut n = Night::new(Some(d.0.clone()), PlayerPrefs::default(), prefs);
+        let tick = |n: &mut Night| {
+            n.background(&ctx, &idx, true);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Music starts by itself (when there's a sound device).
+        let until = Instant::now() + Duration::from_secs(10);
+        while n.player.music_title().is_none() && Instant::now() < until {
+            tick(&mut n);
+            if n.message
+                .as_ref()
+                .is_some_and(|(m, _)| m.contains("No sound output"))
+            {
+                eprintln!("no sound device here - skipped");
+                return;
+            }
+        }
+        assert!(n.player.music_title().is_some(), "music started");
+        while n.music_gain < 0.5 {
+            tick(&mut n);
+        }
+        // A singer is up: the song waits for the fade.
+        let a = n.show.add_singer("Alex").unwrap();
+        n.queue_by_id(a, &song, &idx);
+        n.start_next(&idx);
+        assert!(n.deferred.is_some(), "waits for the music to fade");
+        assert!(n.karaoke_loading());
+        let until = Instant::now() + Duration::from_secs(5);
+        while n.deferred.is_some() && Instant::now() < until {
+            tick(&mut n);
+        }
+        assert!(
+            n.deferred.is_none() && !n.player.music_active(),
+            "faded, then the song"
+        );
+        // The 1 s song ends; nobody's up, so music comes back.
+        let until = Instant::now() + Duration::from_secs(15);
+        while (n.playing.is_some() || n.player.music_title().is_none()) && Instant::now() < until {
+            tick(&mut n);
+        }
+        assert!(
+            n.playing.is_none() && n.player.music_title().is_some(),
+            "music is back"
+        );
+        // Turned off: fades out and stops.
+        n.music_prefs.enabled = false;
+        let until = Instant::now() + Duration::from_secs(5);
+        while n.player.music_active() && Instant::now() < until {
+            tick(&mut n);
+        }
+        assert!(!n.player.music_active());
+    }
+
+    #[test]
+    fn repeat_warning() {
+        let idx = index_with(&[("A", "B", Path::new("/x/b.mp4"))]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let a = n.show.add_singer("Alex").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        n.queue_by_id(a, Path::new("/x/b.mp4"), &idx);
+        n.show.start_next();
+        n.show.finish_current(true);
+        n.queue_by_id(b, Path::new("/x/b.mp4"), &idx);
+        assert!(n
+            .message
+            .as_ref()
+            .is_some_and(|(m, warn)| *warn && m.contains("already sung")));
+    }
+}

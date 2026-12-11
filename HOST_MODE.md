@@ -1,0 +1,531 @@
+# Host Mode (beta)
+
+Abyssal CDG Creator can also **run a karaoke night**. Point it at the
+folder that holds your karaoke files, and it keeps a searchable song
+library, runs the singer rotation, plays the songs on a TV or projector,
+plays background music between singers and prints a songbook for the
+tables.
+
+Host mode is **new and in beta**. It has been tested on large real
+libraries (16,000 songs on a network drive), but not yet at many real
+karaoke nights. If something goes wrong during a show, please
+[report it](https://github.com/AbyssalOath/abyssal-cdg/issues).
+
+Guests can also **request songs from their own phones**: they scan a QR
+code, search your song list and get in line, while the rotation stays
+yours. See [Song requests from phones](#song-requests-from-phones).
+
+## Contents
+
+- [Turning it on and off](#turning-it-on-and-off)
+- [Your song library](#your-song-library)
+- [Running a night](#running-a-night)
+- [The singer screen](#the-singer-screen)
+- [Song requests from phones](#song-requests-from-phones)
+- [Background music](#background-music)
+- [The songbook](#the-songbook)
+- [Settings and your data](#settings-and-your-data)
+- [Known limitations](#known-limitations)
+
+## Turning it on and off
+
+Host mode is **off until you turn it on**. Just making karaoke files? You
+never need it, and nothing in it runs while it's off: no library
+scanning, no folder watching, no music.
+
+- After the first-launch disclaimer the app asks once whether you'd like
+  it. **Not now** is fine; you won't be asked again.
+- The **🎤 Host** button in the top bar turns it on later and switches
+  between making files and hosting. Switching back to the editor never
+  loses anything in Host mode.
+- **⚙ Host settings** has **Turn off Host mode**, and **Turn off and
+  remove Host data…**, which deletes Host mode's own saved files (see
+  [Settings and your data](#settings-and-your-data)). Your song files and
+  your editor projects are never touched.
+
+## Your song library
+
+Click **📁 Add your karaoke folder…** and pick the folder with your songs.
+Add as many folders as you like (**➕ Add folder…** in ⚙ Host settings).
+Subfolders are included, up to 16 levels deep.
+
+### What it plays
+
+- **CD+G**: a `.cdg` with an audio file of the same name next to it
+  (`.mp3`, `.ogg`, `.flac`, `.wav` or `.m4a`).
+- **MP3+G zips**: a `.zip` holding a `.cdg` and its audio. It plays
+  straight from the zip; nothing is unpacked into your folder.
+- **Karaoke videos**: `.mp4`, `.mkv`, `.webm`, `.avi`, `.mov` and `.m4v`
+  (H.264, H.265/HEVC, VP9, AV1 and other common formats, decoded by the
+  bundled ffmpeg).
+- **Abyssal projects** (`.abyzl`), with no export needed: Host mode makes
+  the same CD+G an export would, while the song loads, and plays it with
+  the project's audio. It looks and sounds exactly like the exported
+  file, including the silence an export adds before the lyrics (the
+  project's **Intro lead-in** setting). The project's audio file has to
+  still be where the project says, and every line has to be timed.
+- **Timed lyrics files**: an `.lrc` or UltraStar `.txt` with an audio
+  file of the same name next to it, played the same way, as a new
+  project would export them (default colours, the title and artist from
+  the file's tags or its name, and a lead-in when the lyrics start
+  right away). A `.txt` only counts if it starts with UltraStar's
+  `#TITLE:`-style header.
+
+A project or lyrics file only becomes a song by itself when there's no
+`.cdg`, zip or video with the same name: if you export next to the
+project, the library plays the exported file (and **Open in the editor**
+still finds the project).
+
+Third-party `.cdg` files that scroll, or that set a transparent colour,
+play correctly. Damaged packets in old rips are skipped instead of
+garbling the screen.
+
+### How songs are named
+
+Songs are listed by **artist and title, read from the file name**: the
+app doesn't open the files to scan them, which is what makes large
+libraries quick. It understands the common styles:
+
+- `Artist - Title.cdg`, and `Title - Artist` too.
+- Disc IDs in front, such as `SC8125-03 - Artist - Title`. The disc ID is
+  searchable and can be shown in the songbook.
+- Noise such as `[Karaoke]`, `(Instrumental)`, `[MP3+G]` or a leading
+  track number is dropped.
+
+When a folder mixes orders, **Auto (guess per folder)** decides for each
+folder: a side that matches the folder's name, or that repeats more often
+(artists repeat, titles mostly don't), is taken as the artist. You can
+choose **Artist - Title** or **Title - Artist** for a folder instead, next
+to it in the folder list.
+
+Something read wrong? Right-click the song and choose **✏ Fix artist /
+title…** or **↔ Swap artist and title** (for one song, or every song in
+that folder). This only changes how the song is listed: **the file isn't
+renamed**. A fixed name stays fixed when the library is rescanned, and
+**↺ Back to the name from the file** undoes it.
+
+Each song gets a **song number** that never changes, so a number written
+on a request slip or printed in the songbook still means the same song
+next month.
+
+### Search
+
+Type in the search box: artist, title, disc ID or song number. Capitals,
+accents (`beyonce` finds Beyoncé), `&` or "and", "feat." or "ft.", and
+punctuation don't matter.
+
+### Duplicates
+
+A song that's in the library more than once (the same artist and title,
+whatever the capitals and punctuation) shows **×2**, **×3**... after its
+title, and **Duplicates** next to the search box lists only those. Hover
+the mark to see which copy guests see: the songbook and the phones list
+each song once, choosing a copy that plays, a video before a zip before a
+CDG, then the lowest song number. Every copy stays in the library for you,
+and nothing is deleted.
+
+### Fixing a song in the editor
+
+Hear a timing mistake during the night? Right-click the song and choose
+**🎬 Open in the editor**. Host mode keeps running (the singer screen,
+the music and the phone room carry on), and **🎤 Host** brings you back.
+
+- If the song was made in Abyssal, it opens its project: an `.abyzl` with
+  the same name next to the song (`Queen - One Vision.abyzl` beside
+  `Queen - One Vision.cdg`), or one of the editor's **Recent** projects
+  with the same artist and title. Fix it, export it over the old files,
+  and the library picks the new version up by itself.
+- A CDG made somewhere else opens as a new project with its audio. Paste
+  or load the lyrics, click **Parse lyrics**, then **Import timing from
+  this song's .cdg** to copy its timing onto them.
+- An `.lrc` or UltraStar song opens with its audio and its lyrics, timing
+  included.
+- A video or zip with no project can't be opened (there's no timing in it
+  the editor can read).
+
+### Keeping it up to date
+
+The library **watches your folders**: add, rename or delete a song and the
+list updates by itself within a few seconds. As a backup, every folder is
+also checked every 5 minutes, and **🔄 Rescan now** checks everything at
+once.
+
+The library is **remembered between launches**: it appears at once when
+Host mode opens, and only folders that changed since are read again. On a
+16,000-song network library that took the first visible song from 25
+seconds to a fraction of a second.
+
+### Network folders (SMB / NAS)
+
+A folder on a network share works like any other: a NAS, a Windows share,
+or a Mac's shared folder.
+
+- **Windows:** a mapped drive (`Z:\Karaoke`) or a network path
+  (`\\nas\media\Karaoke`).
+- **macOS:** connect in Finder (Go → Connect to Server, `smb://nas`); the
+  share appears under `/Volumes`.
+- **Linux:** mount it (your file manager's "Other Locations", or a `cifs`
+  entry in `/etc/fstab`).
+
+Network folders show a 🌐 in the folder list. Over a network, change
+notices from the share don't always arrive, so the regular checks are
+what keep the list current. Host mode only ever **reads** your song
+folders: it never writes, renames or deletes anything in them.
+
+## Running a night
+
+The **🎤 Host mode** screen has three parts: the library on the left,
+what's playing and the controls in the middle, and the singers on the
+right.
+
+### Singers and songs
+
+1. **➕ New singer…** and type a name, or type a new name when queuing a
+   song.
+2. Find a song and right-click it for **🎤 Queue for…**, or drag it onto a
+   singer. For a quick add, type the singer's name and a song number (or
+   search) in **Singer** and **Song**, and press Enter.
+3. Press **▶ Start next singer**.
+
+Each singer has their own queue. Right-click a singer or a song for more:
+**⬆ Earlier / ⬇ Later** to reorder a queue, **👥 Give to…** to move a
+song to someone else, **⏫ Play next** to jump one song to the front, and
+**⏫ Sing next** to move a singer up to next. **☕ Away (skip for now)**
+skips a singer until they're **✔ Back**, and **↩ Put back** returns a
+song that was started to its singer's queue.
+
+While a song plays: **⏸ Pause / ▶ Resume**, **⏹ Stop** (the next singer
+waits until you start them), and **⏭ Next singer** (end this song and
+start the next one now). **▶ Play it again** replays a song from the
+"Already sung tonight" list.
+
+### Key and tempo
+
+Next to the song's progress bar:
+
+- **Key − / +** moves the song down or up a semitone at a time, as far as
+  6 either way, at the same speed.
+- **Tempo − / +** plays it slower or faster, from 75% to 125%, in the
+  same key.
+- **↺** goes back to the original.
+
+It works for every kind of song, CDG, zip or video, and the lyrics or
+video stay in time. The song carries on while the change is worked out (a
+second or two, on a typical computer: a spinner shows meanwhile), then
+continues from the same point. The change is remembered for that singer
+and song: the next time they sing it, tonight or after a restart, it
+starts in their key.
+
+Big changes sound less natural, as with any key changer: a couple of
+semitones is usually fine, six is a stretch.
+
+### Rotation styles
+
+Choose one in **⚙ Rotation**. The default is the first.
+
+| Style | Who goes next |
+|---|---|
+| **Round robin, newcomers up next** | Everyone takes turns in a fixed order. A new singer goes right after the current one (or after one more singer, or at the end: your choice), then rotates with the regulars. |
+| **Round robin** | Everyone takes turns in a fixed order. New singers join the end. |
+| **Fair play (fewest songs first)** | Whoever has sung the fewest songs tonight; ties go to whoever has waited longest. |
+| **First come, first served** | Songs play in the order they were added, whoever added them. |
+| **Manual** | Nothing is automatic: you pick every song with **Play next**. |
+
+Also in ⚙ Rotation:
+
+- **Songs per turn** (1 or 2) and **Most songs a singer can queue**.
+- **Start the next singer by itself after** a countdown (5 to 300
+  seconds). When a song ends, the singer screen shows who's up and counts
+  down.
+- **Warn when a song was already sung tonight.**
+- **A duet counts as a song for both singers** (for Fair play).
+
+### The night is saved as you go
+
+Singers, queues and tonight's history are saved after every change. If
+the computer or the app crashes mid-show, start the app again and the
+night is right where it was. **🌙 New night…** clears singers, queues and
+history to start fresh; your rotation settings are kept. An open phone
+room stays open with the same QR code, and phone guests who have left are
+forgotten, so their names are free again.
+
+## The singer screen
+
+**📺 Singer screen** opens a second window for the TV or projector. Drag
+it onto the TV, then make it fullscreen: **⛶ Fullscreen**, double-click
+it, or press **F11**. **Esc** leaves fullscreen.
+
+It shows the lyrics while a song plays, and between songs who's up next
+and the countdown, if you use one. You keep the controls on your own
+screen.
+
+**🔈 Playback** settings (in ⚙ Host settings):
+
+- **Sound output**: the system default, or a specific device (for example
+  the TV over HDMI, or a mixer's USB input). **🔄 Look for devices again**
+  after plugging one in.
+- **Volume** for karaoke songs.
+- **Video quality**: 1080p, or **720p (lighter on older computers)** if
+  videos stutter.
+
+## Song requests from phones
+
+Guests scan a QR code, search your song list on their phone and put
+themselves in line. They don't install anything, and they can be on any
+network: your Wi-Fi, the venue's guest Wi-Fi or mobile data. You approve or
+remove anyone, and the rotation stays yours: phones only add songs for
+the guest holding them. With no internet at all, the app can serve phones
+on its own Wi-Fi instead ([local-only mode](#with-no-internet-local-only-mode)).
+
+### Setting it up (once)
+
+Phones and the app talk through a small **relay** on the internet, so
+nothing needs setting up on your router. In **⚙ Host settings → 📱
+Phones**, choose one:
+
+- **Set one up on my Cloudflare account (free).** Abyssal puts its relay
+  on your own Cloudflare account for you. Make a free account at
+  dash.cloudflare.com, create an API token from the **"Edit Cloudflare
+  Workers"** template (My Profile > API Tokens > Create Token), paste it
+  and press **Set up the relay**. It takes about a minute. You get a free
+  `workers.dev` address, or you can use a domain of your own that's on the
+  same Cloudflare account. The token is kept in your computer's password
+  store (Keychain, Windows Credential Manager or the Secret Service), so
+  Abyssal can update the relay later; it's only ever sent to Cloudflare.
+  The free Workers plan is plenty for karaoke nights.
+- **My own relay.** If you run the relay yourself (it's in the `relay`
+  folder of Abyssal's source, with instructions), enter its address and
+  press **Test connection**.
+- **Abyssal's shared relay**: not online yet.
+- **Only this computer's Wi-Fi (no internet).** See
+  [local-only mode](#with-no-internet-local-only-mode) below.
+
+**Wi-Fi code (optional).** Fill in your Wi-Fi's name and password, and a
+second QR code appears next to the room's code (and on the singer screen
+with it): "1. Join the Wi-Fi", "2. Scan to request songs". Phone cameras
+join a network from a code like this in one tap.
+
+### During the night
+
+Press **📱 Phones** at the top of the Host screen and **Open the room**.
+The window shows the QR code (also **📋 Copy the link**, for a group chat
+or a poster). With **Show it on the singer screen** ticked, the code also
+appears in a corner of the TV between songs.
+
+On their phone, a guest:
+
+- types their name and is in (or waits, if you ticked **New guests wait
+  for me to let them in**);
+- searches your whole song list by artist, title or song number, even
+  with a weak signal: the list is kept on the phone;
+- adds songs, reorders or removes their own, and can say they're
+  taking a break;
+- sees the line-up (names only) and how many singers are before them;
+- can show you a big **Show the KJ** card with their name and next song.
+
+In the **📱 Phones** window:
+
+- **Waiting to be let in**: **✔ Let in** or **✖ Turn away**. If someone
+  joins with the name of a singer you already added by hand, letting them
+  in links that phone to that singer. The window says so before you
+  click. If you add that singer while the phone is still waiting, the
+  first **✔ Let in** only shows the warning, and a second click links
+  them.
+- **Guests**, with a green dot for phones connected right now. Each
+  guest's **…** menu (or right-click) has **Rename…**, **Away**, **This is
+  really…** (link the phone to a singer you added by hand; their songs
+  merge) and **Remove from the room** (disconnects the phone for good;
+  their singer and songs stay in the rotation).
+- **✔ Let everyone in** appears when two or more guests are waiting.
+- **Taking song requests**: untick it to pause requests (for example at
+  last call). Guests can still look through songs.
+- **Close the room…** disconnects every phone and the QR code stops
+  working. Opening the room again makes a new code.
+
+The **📱 Phones** button shows a light (green: phones can connect;
+amber: connecting to the relay; red: something needs you, with the
+reason when you point at it) and how many guests are waiting to be let
+in. The room survives restarts: if the app or the computer restarts, the
+same QR code keeps working and phones reconnect on their own. Requests
+made while a phone was offline are sent when it's back.
+
+Singers you add by hand work exactly as before, and phones and
+hand-added singers share one rotation.
+
+### With no internet: local-only mode
+
+Choose **Only this computer's Wi-Fi (no internet)** in **⚙ Host settings
+→ 📱 Phones**, and the app serves the phone page itself. No relay and no
+internet are involved. Guests join the same Wi-Fi as this computer and
+scan the code as usual. Everything above works the same way.
+
+- **Address phones use** is picked automatically (the network this
+  computer uses, preferring a home network address and skipping virtual
+  adapters such as Docker's). If the computer has several, choose one.
+  If the address in use is a public internet address, the settings warn
+  you: people outside your Wi-Fi could reach the page too, though they'd
+  still need the room's code. **Port** is 8765 unless you change it.
+- The code contains this computer's address. If you print it for the
+  tables, give the computer a fixed address in your router's settings, so
+  the code still works next time.
+- Under the status line, the window says when **a phone has opened the
+  page**. Until then it lists what to check:
+  - The phone must be on the same Wi-Fi, not mobile data.
+  - Some guest Wi-Fi networks keep devices apart ("client isolation"):
+    use the main Wi-Fi, or a phone's hotspot for everyone.
+  - The computer's firewall must let the app accept connections. Windows
+    asks the first time: allow it on private networks. macOS asks too, if
+    its firewall is on. On Linux, open the port: on Fedora, for example,
+    `sudo firewall-cmd --add-port=8765/tcp` (add `--permanent` to keep it).
+- **It isn't encrypted.** Browsers only allow encryption on `https`
+  pages, and a computer on a home network has no certificate for one. So
+  a device on the same Wi-Fi that watches its traffic could see guests'
+  names and songs. The long code in the link keeps everyone else out.
+  It's fine on your own or a private Wi-Fi; on a big open one, prefer a
+  relay.
+
+**When the internet goes down mid-night.** If a relay room can't reach
+its relay for 20 seconds, the **📱 Phones** window offers **📶 Switch to
+local mode**. Guests on this computer's Wi-Fi scan the new code. Their
+singers and songs stay, and since their names match singers already in
+the show, you let each one back in (**✔ Let everyone in** helps). The
+relay room is kept: when the internet is back, **🌐 Back to the relay**
+makes the code on the tables work again. Guests then scan that one, and
+you let them in again.
+
+### Privacy and safety
+
+- **Everything is encrypted** on the phones and in the app (AES-256-GCM)
+  with a key that's only in the QR code. The relay passes along messages
+  it can't read, and it stores nothing: no names, no songs, no logs of
+  them. (Local-only mode is the exception; see above.)
+- Guests see your song list (artist, title, song number, disc ID: never file names
+  or folders), the line-up's names, and their own songs. Never anyone
+  else's songs.
+- **Anyone with the code can join**, including someone who photographs
+  it or gets sent the link. That's what **New guests wait for me to let
+  them in**, **Remove from the room** and **Close the room** are for.
+- Guests are limited in how fast they can ask for things, and names are
+  cleaned of invisible and control characters.
+
+## Background music
+
+Music between singers keeps the room going. Turn it on with **🎵 Music
+on** on the Host screen, and choose where it comes from in **⚙ Host
+settings → 🎵 Background music → Music from**.
+
+### My music folders
+
+Shuffled from folders of music files on this computer or a network share
+(`.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.wav`, `.aiff`). It fades out before each
+karaoke song and fades back in when nobody's up. You can set:
+
+- **Music volume**, separate from the karaoke volume.
+- **Fade out before a song** and **Fade in** times.
+- **Wait after a song before music**, so music doesn't jump in between
+  one singer and the next.
+
+New files in the music folders are noticed by themselves (checked every
+10 minutes).
+
+### My music app (Spotify, Apple Music, a browser…)
+
+Use the music app you already have, with its own playlists. Start your
+playlist and press play: Abyssal turns the app down and **pauses** it
+before each singer, then **plays it again** and fades it back up when
+nobody's up. If you paused the app yourself, it stays paused.
+
+- **Windows:** works with any app that shows in Windows' media controls
+  (Spotify, browsers, Apple Music, VLC…).
+- **macOS:** works with Spotify and Apple Music. The first time, macOS
+  asks whether Abyssal may control them: choose **Allow**. (If you chose
+  Don't Allow, change it in System Settings → Privacy & Security →
+  Automation.)
+- **Linux:** works with any player that shows in your desktop's media
+  controls (Spotify, browsers, Rhythmbox, VLC, mpv with mpris…).
+
+**Next track in your music app** skips a song you don't want. Nothing is
+sent to any online service: Abyssal only talks to the app on your own
+computer, through the operating system's media controls.
+
+## The songbook
+
+**📚 Songbook…** in the library makes a list of every song for guests to
+browse:
+
+- **💾 Save PDF…** to print: a cover page, then songs in columns with a
+  heading on every page (for example "By artist · F–G"), on Letter or A4
+  paper.
+- **💾 Save web page…**: one file that opens in any browser and works
+  offline, with a search box and A–Z jump links. Put it on a tablet at the
+  bar, or share it.
+
+Options: the songbook's title, **Songs listed** by artist, by title or
+both, **Show disc IDs**, and **Add a page of request slips** (8 slips per
+page, with spaces for the singer's name, song number, artist and title).
+Every song shows its song number, so a guest can just write the number
+down.
+
+A 16,000-song library makes a 311-page PDF in under half a second.
+
+## Settings and your data
+
+Host mode keeps a few files in the app's own data folder, next to the
+editor's preferences:
+
+| File | What's in it |
+|---|---|
+| `host.json` | Host settings: library folders, sound output, music, songbook and phone options (including the Wi-Fi name and password, if you set up a Wi-Fi code). |
+| `host-library.json` | Song numbers and the names you fixed by hand. |
+| `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
+| `show.json` | Tonight's singers, queues and history. |
+| `host-phones.json` | The phone room (its address and key) and its guests' names. |
+
+**Turn off and remove Host data…** deletes all of these, closes the phone
+room and deletes a Cloudflare token from the password store. Nothing is
+ever written into your song or music folders. Host mode has no account
+and no tracking. Until you open a phone room, nothing leaves your
+computer. With one open, only the encrypted messages above go to the
+relay you chose. In local-only mode, nothing goes to the internet: the
+app answers phones on your Wi-Fi itself.
+
+## Known limitations
+
+- Host mode is a beta: please keep the files you need for a paid show
+  backed up, and [report anything odd](https://github.com/AbyssalOath/abyssal-cdg/issues).
+- **Not yet proven at a real show.** It has been tested on large
+  libraries and on test computers, but not yet with a real TV over HDMI,
+  a PA and a full room. Try a run-through on your own setup before the
+  first night.
+- **Phone requests are brand new.** They've been tested in phone
+  browsers on a test relay and in local-only mode, not yet at a busy
+  night. Keep a pen and paper handy the first time.
+- **Phone requests over the internet need your own relay.** The app sets
+  one up on your own (free) Cloudflare account, or you can run one
+  yourself. There's no shared relay to use instead yet.
+- **Local-only mode isn't encrypted** (browsers only allow that on
+  `https` pages): a device on the same Wi-Fi watching its traffic could
+  see names and songs. Fine for a home or private Wi-Fi; see
+  [With no internet](#with-no-internet-local-only-mode).
+- **One phone room at a time**, with up to 150 phones in it.
+- **The singer screen doesn't remember its monitor.** Drag it onto the
+  TV and make it fullscreen each night.
+- Videos are decoded in software. A very old computer may need **720p**
+  for 4K videos.
+- **Key and tempo changes take a moment** (a second or two on a typical
+  computer, longer on a slow one) and big changes sound less natural, as
+  with any key changer.
+- **Duplicates are matched by artist and title only.** Two different
+  tracks with the same name (a live version, another maker's track) count
+  as copies, and guests see only one of them. Tick **Duplicates** to
+  check, and rename one of the files if both should be listed.
+- **Projects and lyrics files play as their CD+G export**, not their
+  video export: no background picture, and the CD+G's own limits apply
+  (a bitmap font for Latin letters only, lines over 48 characters
+  clipped). Every line has to be timed and the audio file has to be
+  where the project says.
+- **A video or zip can't be opened in the editor** unless there's an
+  Abyssal project for it: there's no timing in it to import.
+- **Pausing your music app on macOS** works with Spotify and Apple Music
+  only (Windows and Linux work with any app in the system's media
+  controls).

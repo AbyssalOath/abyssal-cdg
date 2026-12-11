@@ -18,6 +18,8 @@ mod ffmpeg_path;
 mod font;
 mod fonts;
 mod formats;
+#[cfg(feature = "host")]
+mod host;
 mod lyrics;
 mod mdx;
 mod model_assets;
@@ -27,6 +29,8 @@ mod prefs;
 mod project;
 mod recent;
 mod stft;
+#[cfg(test)]
+mod test_support;
 mod timeline;
 mod video;
 mod vocals;
@@ -804,7 +808,7 @@ const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
     (
         "Playback",
         &[
-            ("← / →", "Skip back / forward 2 seconds"),
+            ("⬅ / ➡", "Skip back / forward 2 seconds"),
             ("Home", "Back to the start"),
             ("L", "Loop the current line on / off"),
         ],
@@ -1015,6 +1019,17 @@ fn timeline_cursor_icon(
 enum PendingUnsavedAction {
     NewProject,
     LoadProject(PathBuf),
+    /// "Open in the editor" from the Host library, for a song with no
+    /// project: its audio, and its `.cdg` or its `.lrc` / UltraStar file
+    /// (see `host::to_editor`).
+    #[cfg_attr(not(feature = "host"), allow(dead_code))]
+    OpenSong {
+        audio: PathBuf,
+        cdg: Option<PathBuf>,
+        lyrics: Option<PathBuf>,
+        artist: String,
+        title: String,
+    },
 }
 
 struct KaraokeApp {
@@ -1302,6 +1317,13 @@ struct KaraokeApp {
     /// Whether the in-app documentation ("Codex") window is open - see
     /// `codex.rs`/`draw_codex`.
     codex_open: bool,
+    /// The `.cdg` of a song opened from the Host library without a project
+    /// (see `host::to_editor`): "Import timing from this song's .cdg" reads
+    /// it.
+    song_cdg: Option<PathBuf>,
+    /// Host mode (beta) - see `host/mod.rs`. Only in `host` feature builds.
+    #[cfg(feature = "host")]
+    host: host::HostState,
     /// Index into [`codex::all_articles`] of the currently-shown article.
     codex_selected: usize,
     /// `egui_commonmark`'s own per-viewer cache (parsed markdown, loaded
@@ -1598,6 +1620,29 @@ impl ExportColors {
         }
     }
 
+    /// A new project's colors (from a palette).
+    #[cfg(feature = "host")]
+    fn from_palette(p: &Palette) -> Self {
+        Self {
+            bg: color32_from_cdg(p.background),
+            default_unsung: color32_from_cdg(p.default_unsung),
+            default_highlight: color32_from_cdg(p.default_highlight),
+            male_unsung: color32_from_cdg(p.male_unsung),
+            male_highlight: color32_from_cdg(p.male_highlight),
+            female_unsung: color32_from_cdg(p.female_unsung),
+            female_highlight: color32_from_cdg(p.female_highlight),
+            duet_unsung: color32_from_cdg(p.duet_unsung),
+            duet_highlight: color32_from_cdg(p.duet_highlight),
+            preview: color32_from_cdg(p.preview),
+            title: color32_from_cdg(p.title),
+            artist: color32_from_cdg(p.artist),
+            screaming_unsung: color32_from_cdg(p.screaming_unsung),
+            screaming_highlight: color32_from_cdg(p.screaming_highlight),
+            backing_unsung: color32_from_cdg(p.backing_unsung),
+            backing_highlight: color32_from_cdg(p.backing_highlight),
+        }
+    }
+
     /// A voice's (upcoming, sung) colors.
     fn singer_pair(&self, s: Singer) -> (egui::Color32, egui::Color32) {
         match s {
@@ -1804,6 +1849,147 @@ impl ExportInputs {
         shifted.audio_duration = shifted.audio_duration.map(|d| d + secs);
         shifted
     }
+}
+
+/// Host mode plays an Abyssal project (`.abyzl`), or an `.lrc` / UltraStar
+/// file with its audio, by rendering the `.cdg` an export would write, in
+/// memory, and playing that (see `host::player::load_media`). This is that
+/// render: the same steps as `run_export`'s CD+G, lead-in included, so a
+/// hosted project looks and sounds exactly like its exported file.
+#[cfg(feature = "host")]
+pub(crate) fn render_for_host(
+    source: &host::player::RenderSource,
+) -> Result<host::player::RenderedSong, String> {
+    use host::player::RenderSource;
+    let inputs = match source {
+        RenderSource::Project(path) => {
+            let p = project::ProjectFile::load_from_file(path).map_err(|e| format!("{e:#}"))?;
+            let missing = p.audio_path.clone();
+            let inputs = ExportInputs::from_project(p);
+            if inputs.audio_path.is_none() {
+                return Err(match missing {
+                    Some(a) => format!("This project's audio file is missing: {}", a.display()),
+                    None => "This project has no audio file.".to_string(),
+                });
+            }
+            inputs
+        }
+        RenderSource::Lyrics { lyrics, audio } => lyric_file_inputs(lyrics, audio)?,
+    };
+    let timed_count = inputs.lines.iter().filter(|l| l.start.is_some()).count();
+    if timed_count == 0 {
+        return Err("No lines are timed yet: finish it in the editor first.".to_string());
+    }
+    if timed_count < inputs.lines.len() {
+        return Err(format!(
+            "{} of {} lines aren't timed yet: finish it in the editor first.",
+            inputs.lines.len() - timed_count,
+            inputs.lines.len()
+        ));
+    }
+    let audio = inputs.audio_path.clone().expect("checked above");
+    // As `run_export`: the lead-in moves every time later (the player pads
+    // the audio to match).
+    let lead_in = inputs.lead_in_secs();
+    let inputs = if lead_in > 0.0 {
+        inputs.shifted_by(lead_in)
+    } else {
+        inputs
+    };
+    let (timed, total_duration) = inputs.resolved();
+    let backing = inputs.resolved_backing();
+    let title = (!inputs.title.trim().is_empty()).then(|| inputs.title.trim().to_string());
+    let artist = (!inputs.artist.trim().is_empty()).then(|| inputs.artist.trim().to_string());
+    let outro = export::resolve_outro(
+        &inputs.outro,
+        &timed,
+        &backing,
+        total_duration,
+        title.is_some() || artist.is_some(),
+    );
+    let cdg = export::render_cdg_with_settings(
+        &timed,
+        &backing,
+        total_duration,
+        &inputs.colors.palette(),
+        title.as_deref(),
+        artist.as_deref(),
+        &inputs.timing_settings,
+        outro.as_ref(),
+        inputs.cdg_layout,
+    );
+    Ok(host::player::RenderedSong {
+        cdg,
+        audio,
+        lead_in,
+    })
+}
+
+/// An `.lrc` or UltraStar `.txt` as a new project would export it: default
+/// colors and settings, the title and artist from its tags (or else from
+/// its file name, "Artist - Title").
+#[cfg(feature = "host")]
+fn lyric_file_inputs(lyrics: &Path, audio: &Path) -> Result<ExportInputs, String> {
+    let bytes =
+        std::fs::read(lyrics).map_err(|e| format!("Couldn't read {}: {e}", lyrics.display()))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let text = text.trim_start_matches('\u{feff}');
+    let is_lrc = lyrics
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("lrc"));
+    let tag = |prefixes: &[&str]| {
+        text.lines().find_map(|l| {
+            let l = l.trim();
+            prefixes.iter().find_map(|p| {
+                let rest = l.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p))?;
+                let v = l[rest.len()..].trim().trim_end_matches(']').trim();
+                (!v.is_empty()).then(|| v.to_string())
+            })
+        })
+    };
+    let (lines, title, artist) = if is_lrc {
+        (formats::import_lrc(text), tag(&["[ti:"]), tag(&["[ar:"]))
+    } else {
+        (
+            formats::import_ultrastar(text)?,
+            tag(&["#TITLE:"]),
+            tag(&["#ARTIST:"]),
+        )
+    };
+    if lines.is_empty() {
+        return Err(format!("Found no timed lyrics in {}.", lyrics.display()));
+    }
+    let (file_artist, file_title) = lyrics
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .and_then(|s| {
+            s.split_once(" - ")
+                .map(|(a, t)| (a.trim().to_string(), t.trim().to_string()))
+        })
+        .unwrap_or_default();
+    let p = Palette::default();
+    Ok(ExportInputs {
+        lines,
+        title: title.unwrap_or(file_title),
+        artist: artist.unwrap_or(file_artist),
+        colors: ExportColors::from_palette(&p),
+        timing_settings: lyrics::TimingSettings::default(),
+        video_resolution: Resolution::Hd1080,
+        video_codec: VideoCodec::default(),
+        video_style: video::VideoStyle::default(),
+        outro: lyrics::OutroSettings::default(),
+        lead_in: lyrics::LeadInSettings::default(),
+        cdg_layout: export::CdgLayout::default(),
+        show_credit_line: true,
+        background: None,
+        background_fit: video::BackgroundFit::default(),
+        background_dim: 0.4,
+        font_family: None,
+        font_bytes: None,
+        keep_sections: Vec::new(),
+        audio_path: Some(audio.to_path_buf()),
+        audio_duration: audio::probe_duration_secs(audio).ok().flatten(),
+    })
 }
 
 /// A fresh temp file path for one export's lead-in audio - unique per
@@ -2629,6 +2815,9 @@ impl KaraokeApp {
             remove_vocals_for_video: false,
             show_export_dialog: false,
             codex_open: false,
+            song_cdg: None,
+            #[cfg(feature = "host")]
+            host: host::HostState::new(APP_ID),
             codex_selected: 0,
             codex_cache: egui_commonmark::CommonMarkCache::default(),
             show_disclaimer_modal: !onboarding::disclaimer_acknowledged(APP_ID),
@@ -3249,12 +3438,101 @@ impl KaraokeApp {
     /// Project, even right after an explicit save.
     fn start_new_project(&mut self) {
         project::clear_autosave(APP_ID);
+        // Host mode isn't part of the project: a night in progress (player,
+        // music, the phone room) carries on.
+        #[cfg(feature = "host")]
+        let host = std::mem::replace(&mut self.host, host::HostState::with_data_dir(None));
         *self = KaraokeApp::new();
+        #[cfg(feature = "host")]
+        {
+            self.host = host;
+        }
+    }
+
+    /// "Open in the editor" from the Host library (see `host::to_editor`).
+    /// Asks first if there's unsaved work, like loading a project.
+    #[cfg(feature = "host")]
+    fn open_from_library(&mut self, source: host::to_editor::EditorSource) {
+        use host::to_editor::EditorSource;
+        if self.project_busy() {
+            self.status = "Can't open a song while an export is running.".to_string();
+            return;
+        }
+        let action = match source {
+            EditorSource::Project(path) => PendingUnsavedAction::LoadProject(path),
+            EditorSource::Cdg {
+                audio,
+                cdg,
+                artist,
+                title,
+            } => PendingUnsavedAction::OpenSong {
+                audio,
+                cdg: Some(cdg),
+                lyrics: None,
+                artist,
+                title,
+            },
+            EditorSource::Lyrics {
+                audio,
+                lyrics,
+                artist,
+                title,
+            } => PendingUnsavedAction::OpenSong {
+                audio,
+                cdg: None,
+                lyrics: Some(lyrics),
+                artist,
+                title,
+            },
+        };
+        if self.has_unsaved_changes() {
+            self.pending_unsaved_action = Some(action);
+        } else {
+            self.run_pending_unsaved_action(action);
+        }
+    }
+
+    /// A new project with a library song's audio, and either its lyrics
+    /// file (timing included) or its `.cdg`, kept for "Import timing from
+    /// this song's .cdg".
+    fn open_song(
+        &mut self,
+        audio: PathBuf,
+        cdg: Option<PathBuf>,
+        lyrics: Option<PathBuf>,
+        artist: String,
+        title: String,
+    ) {
+        self.start_new_project();
+        self.load_audio(audio);
+        if !self.audio.as_ref().is_some_and(|a| a.is_loaded()) {
+            return;
+        }
+        if let Some(lyrics) = lyrics {
+            self.load_lyrics_file(&lyrics);
+            self.artist = artist;
+            self.title = title;
+            return;
+        }
+        if let Some(cdg) = cdg {
+            self.artist = artist;
+            self.title = title;
+            self.status = format!(
+                "Opened {} from the library. Paste or load its lyrics and click \"Parse \
+                 lyrics\", then \"Import timing from this song's .cdg\" copies its timing \
+                 onto them.",
+                cdg.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            );
+            self.song_cdg = Some(cdg);
+        }
     }
 
     fn load_project_file(&mut self, path: PathBuf) {
         match project::ProjectFile::load_from_file(&path) {
             Ok(loaded) => {
+                self.song_cdg = None;
                 self.apply_project_file(loaded.clone());
                 recent::record_project(APP_ID, &path);
                 self.recent_files = recent::load(APP_ID);
@@ -3446,6 +3724,15 @@ impl KaraokeApp {
                 "Save and Start New",
                 "Start New Without Saving",
             ),
+            Some(PendingUnsavedAction::OpenSong { .. }) => (
+                "Open the song without saving?",
+                "You have changes that haven't been saved to a project file yet. Opening this \
+                 song starts a new project and will replace them - they're protected by \
+                 autosave and can be recovered next time you open the app, but you can also \
+                 save for real right now.",
+                "Save and Open",
+                "Open Without Saving",
+            ),
             Some(PendingUnsavedAction::LoadProject(_)) => (
                 "Load without saving?",
                 "You have changes that haven't been saved to a project file yet. Loading a \
@@ -3498,6 +3785,13 @@ impl KaraokeApp {
         match action {
             PendingUnsavedAction::NewProject => self.start_new_project(),
             PendingUnsavedAction::LoadProject(path) => self.load_project_file(path),
+            PendingUnsavedAction::OpenSong {
+                audio,
+                cdg,
+                lyrics,
+                artist,
+                title,
+            } => self.open_song(audio, cdg, lyrics, artist, title),
         }
     }
 
@@ -4485,7 +4779,7 @@ impl KaraokeApp {
             "✔ Every line is word-tapped".to_string()
         } else if held {
             format!(
-                "● Holding \"{}\" - let go when it ends",
+                "⚫ Holding \"{}\" - let go when it ends",
                 self.word_pass_held
                     .map(|(c, _, _)| self.word_pass_unit_label(c))
                     .unwrap_or_default()
@@ -5981,7 +6275,7 @@ impl KaraokeApp {
                                 .weak(),
                             );
                             ui.label(format!(
-                                "→ {}. {}",
+                                "➡ {}. {}",
                                 first_target + k + 1,
                                 lyrics::normalize_text(&dst.text)
                             ));
@@ -6136,7 +6430,7 @@ impl KaraokeApp {
                     StepStatus::Optional => (
                         ui.visuals().faint_bg_color,
                         ui.visuals().weak_text_color(),
-                        "◇".to_string(),
+                        "○".to_string(),
                     ),
                     StepStatus::Todo => (
                         ui.visuals().faint_bg_color,
@@ -8858,6 +9152,32 @@ impl eframe::App for KaraokeApp {
         self.apply_loop();
         self.auto_follow_word_tap_line();
 
+        // Host mode (beta): its first-launch prompt, and its own screen in
+        // place of the editor when it's showing. Returns before the
+        // editor's keyboard shortcuts, so Space etc. never tap lyrics
+        // behind the Host screen.
+        #[cfg(feature = "host")]
+        {
+            self.host.draw_prompt(ctx, self.show_disclaimer_modal);
+            self.host.background(ctx);
+            if self.host.is_active() {
+                if let Some(audio) = self.audio.as_mut() {
+                    if audio.is_playing() {
+                        audio.pause();
+                    }
+                }
+                for request in self.host.ui(ui) {
+                    match request {
+                        host::HostRequest::OpenCodex => self.codex_open = true,
+                        host::HostRequest::OpenInEditor(source) => self.open_from_library(source),
+                    }
+                }
+                self.draw_codex(ctx);
+                self.draw_disclaimer_modal(ctx);
+                return;
+            }
+        }
+
         self.handle_keyboard_shortcuts(ctx);
         if self
             .word_pass_held
@@ -8896,12 +9216,12 @@ impl eframe::App for KaraokeApp {
                 self.draw_recent_files_menu(ui);
                 ui.separator();
                 ui.add_enabled_ui(self.can_undo(), |ui| {
-                    if ui.button("↶ Undo").clicked() {
+                    if ui.button("⟲ Undo").clicked() {
                         self.undo();
                     }
                 });
                 ui.add_enabled_ui(self.can_redo(), |ui| {
-                    if ui.button("↷ Redo").clicked() {
+                    if ui.button("⟳ Redo").clicked() {
                         self.redo();
                     }
                 });
@@ -8909,6 +9229,8 @@ impl eframe::App for KaraokeApp {
                 if ui.button("📖 Codex").clicked() {
                     self.codex_open = true;
                 }
+                #[cfg(feature = "host")]
+                self.host.top_bar_button(ui);
                 match &self.current_project_path {
                     Some(path) => {
                         let name = path
@@ -9143,7 +9465,7 @@ impl eframe::App for KaraokeApp {
             help_text(
                 ui,
                 self.prefs.show_tips,
-                "Drag to jump · click the time to type one · ←/→ keys skip.",
+                "Drag to jump · click the time to type one · ⬅/➡ keys skip.",
                 "Drag the bar (or use ⏪/⏩, or the left/right arrow keys) to jump anywhere in \
                  the song - handy for redoing a line without replaying from the start. Or \
                  click the time readout, type a time (1:23.5, or seconds) and press Enter.",
@@ -9478,6 +9800,25 @@ impl eframe::App for KaraokeApp {
                     .clicked()
                 {
                     self.import_cdg_timing_dialog();
+                }
+                if let Some(cdg) = self.song_cdg.clone() {
+                    if ui
+                        .add_enabled(
+                            !self.lines.is_empty(),
+                            egui::Button::new("Import timing from this song's .cdg"),
+                        )
+                        .on_hover_text(format!(
+                            "The song opened from the Host library: {}",
+                            cdg.display()
+                        ))
+                        .on_disabled_hover_text(
+                            "Paste (and parse) or load the lyrics first - a .cdg has no text \
+                             in it, only the timing to match onto them.",
+                        )
+                        .clicked()
+                    {
+                        self.import_cdg_timing(&cdg);
+                    }
                 }
                 help_text(
                     ui,
@@ -10194,7 +10535,7 @@ impl eframe::App for KaraokeApp {
                     );
                     let visuals = ui.visuals().clone();
                     let part = |ui: &mut egui::Ui, k: LineStatus, text: String| {
-                        ui.label(egui::RichText::new("●").color(k.color(&visuals)));
+                        ui.label(egui::RichText::new("⚫").color(k.color(&visuals)));
                         ui.label(text).on_hover_text(k.describe());
                     };
                     part(ui, LineStatus::Untimed, format!("{timed}/{} timed", statuses.len()));
@@ -10635,7 +10976,7 @@ impl eframe::App for KaraokeApp {
                                     let cell = ui.horizontal(|ui| {
                                         let status = statuses[i];
                                         ui.label(
-                                            egui::RichText::new("●")
+                                            egui::RichText::new("⚫")
                                                 .color(status.color(ui.visuals())),
                                         )
                                         .on_hover_text(status.describe());
@@ -10749,7 +11090,7 @@ impl eframe::App for KaraokeApp {
                                     // the main lyrics around it.
                                     let shown_text: std::borrow::Cow<str> =
                                         if self.lines[i].is_backing {
-                                            std::borrow::Cow::Owned(format!("↳ {shown_text}"))
+                                            std::borrow::Cow::Owned(format!("↪ {shown_text}"))
                                         } else {
                                             shown_text
                                         };
@@ -11640,6 +11981,111 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Host mode plays a project by rendering it (`render_for_host`): the
+    /// `.cdg` must be exactly the one an export writes, lead-in and all.
+    #[cfg(feature = "host")]
+    #[test]
+    fn a_hosted_project_is_byte_for_byte_its_export() {
+        use host::player::RenderSource;
+        let dir = std::env::temp_dir().join(format!("abyssal-host-render-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("tone.mp3");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone-440hz-1s.mp3"),
+            &audio,
+        )
+        .unwrap();
+        let path = write_test_project(
+            &dir,
+            "song",
+            "Song",
+            Some(&audio),
+            &[timed_line("right away", 0.3, 0.9)],
+        );
+        // A lead-in, as a new project has: the lyrics start too soon.
+        let mut p = project::ProjectFile::load_from_file(&path).unwrap();
+        p.lead_in = lyrics::LeadInSettings::default();
+        std::fs::write(&path, serde_json::to_string(&p).unwrap()).unwrap();
+
+        let r = render_for_host(&RenderSource::Project(path.clone())).unwrap();
+        assert_eq!(r.audio, audio);
+        assert_eq!(r.lead_in, lyrics::DEFAULT_LEAD_IN_SECS);
+        let opts = ExportOptions {
+            lrc: false,
+            ..text_only_options()
+        };
+        let inputs =
+            ExportInputs::from_project(project::ProjectFile::load_from_file(&path).unwrap());
+        let outcomes = run_export(&inputs, &opts, &dir, "exported", &|_| {});
+        if outcomes.iter().any(|o| o.label == "Intro lead-in") {
+            eprintln!("ffmpeg can't pad audio here, so the export has no lead-in - skipped");
+            return;
+        }
+        let exported = std::fs::read(dir.join("exported.cdg")).unwrap();
+        assert!(r.cdg == exported, "the hosted .cdg differs from the export");
+
+        // Not ready to host: missing audio, untimed lines.
+        p.audio_path = Some(dir.join("gone.mp3"));
+        std::fs::write(&path, serde_json::to_string(&p).unwrap()).unwrap();
+        let e = render_for_host(&RenderSource::Project(path.clone()))
+            .err()
+            .unwrap();
+        assert!(e.contains("audio file is missing"), "{e}");
+        p.audio_path = Some(audio.clone());
+        p.lines.push(LyricLine::new("not timed"));
+        std::fs::write(&path, serde_json::to_string(&p).unwrap()).unwrap();
+        let e = render_for_host(&RenderSource::Project(path)).err().unwrap();
+        assert!(e.contains("1 of 2 lines aren't timed"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "host")]
+    #[test]
+    fn a_hosted_lrc_gets_its_names_from_tags_or_its_file_name() {
+        use host::player::RenderSource;
+        let dir = std::env::temp_dir().join(format!("abyssal-host-lrc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("x.mp3");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tone-440hz-1s.mp3"),
+            &audio,
+        )
+        .unwrap();
+        let tagged = dir.join("whatever.lrc");
+        std::fs::write(
+            &tagged,
+            "\u{feff}[ar: Queen]\n[ti:One Vision]\n[00:00.50]one man\n",
+        )
+        .unwrap();
+        let inputs = lyric_file_inputs(&tagged, &audio).unwrap();
+        assert_eq!(
+            (inputs.artist.as_str(), inputs.title.as_str()),
+            ("Queen", "One Vision")
+        );
+        assert_eq!(inputs.lines.len(), 1);
+        let untagged = dir.join("Toto - Africa.lrc");
+        std::fs::write(&untagged, "[00:01.00]I hear the drums\n").unwrap();
+        let inputs = lyric_file_inputs(&untagged, &audio).unwrap();
+        assert_eq!(
+            (inputs.artist.as_str(), inputs.title.as_str()),
+            ("Toto", "Africa")
+        );
+        // Rendered like a new project's export: the lead-in is on.
+        let r = render_for_host(&RenderSource::Lyrics {
+            lyrics: tagged,
+            audio: audio.clone(),
+        })
+        .unwrap();
+        assert_eq!(r.lead_in, lyrics::DEFAULT_LEAD_IN_SECS);
+        assert!(!r.cdg.is_empty());
+        let empty = dir.join("Empty.lrc");
+        std::fs::write(&empty, "[ar:Nobody]\n").unwrap();
+        assert!(lyric_file_inputs(&empty, &audio).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn lead_in_note_says_whether_the_song_gets_one() {
         let timing = lyrics::TimingSettings::default();
@@ -12037,22 +12483,30 @@ mod tests {
 mod icon_coverage {
     #[test]
     fn every_ui_symbol_has_a_bundled_glyph() {
-        use ab_glyph::Font;
-        let defs = egui::FontDefinitions::default();
-        let fonts: Vec<ab_glyph::FontRef> = defs
-            .font_data
-            .values()
-            .filter_map(|d| {
-                ab_glyph::FontRef::try_from_slice_and_index((*d.font).as_ref(), d.index).ok()
-            })
-            .collect();
-        assert!(!fonts.is_empty());
+        // Asks egui itself, through the same fallback chain buttons and
+        // labels draw with. (Checking whether *any* bundled font had the
+        // glyph let ↶/↷ pass here while they rendered as empty boxes: only
+        // the monospace font has them.)
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        let font = egui::FontId::proportional(14.0);
+        let can_draw = |ch: char| ctx.fonts_mut(|f| f.has_glyph(&font, ch));
         let sources = [
             ("main.rs", include_str!("main.rs")),
             ("timeline.rs", include_str!("timeline.rs")),
             ("onboarding.rs", include_str!("onboarding.rs")),
             ("checks.rs", include_str!("checks.rs")),
             ("cdg_import.rs", include_str!("cdg_import.rs")),
+            ("host/mod.rs", include_str!("host/mod.rs")),
+            ("host/ui.rs", include_str!("host/ui.rs")),
+            ("host/library.rs", include_str!("host/library.rs")),
+            ("host/night.rs", include_str!("host/night.rs")),
+            ("host/display.rs", include_str!("host/display.rs")),
+            ("host/rotation.rs", include_str!("host/rotation.rs")),
+            ("host/player.rs", include_str!("host/player.rs")),
+            ("host/songbook.rs", include_str!("host/songbook.rs")),
+            ("host/worker.rs", include_str!("host/worker.rs")),
         ];
         let mut missing = Vec::new();
         for (file, src) in sources {
@@ -12076,7 +12530,7 @@ mod icon_coverage {
                 }
                 let code = line.split(" //").next().unwrap_or("");
                 for ch in code.chars().filter(|c| (*c as u32) > 0x7F) {
-                    if !fonts.iter().any(|f| f.glyph_id(ch).0 != 0) {
+                    if !can_draw(ch) {
                         missing.push(format!("{ch} (U+{:04X}) at {file}:{}", ch as u32, n + 1));
                     }
                 }

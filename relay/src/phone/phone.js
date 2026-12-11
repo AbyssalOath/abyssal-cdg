@@ -1,0 +1,682 @@
+// The phone page for Abyssal karaoke rooms: join with a name, find songs,
+// request them, and see the line-up.
+//
+// Everything sent to and from the KJ's app is encrypted here with the room
+// key from the QR link (after "#", which the browser never sends to the
+// server). The relay only passes the encrypted text along.
+//
+// Local-only mode is the exception: there the KJ's app serves this page
+// itself on the Wi-Fi, over plain http, where browsers don't allow Web
+// Crypto. Its link has no key, and messages go unencrypted (src/host/e2e.rs
+// in the app explains). The message
+// format is src/host/protocol.rs in Abyssal CDG Creator; keep the two in
+// step (PROTOCOL below is its VERSION).
+//
+// Works through outages: the song list is saved on the phone, so search
+// keeps working, and requests made while disconnected wait in an outbox
+// and are sent (once) when the connection is back.
+"use strict";
+
+const PROTOCOL = 1;
+const RELAY_PROTO = 1;
+const $ = (id) => document.getElementById(id);
+
+// ---- room, key and what's saved on this phone -------------------------------
+
+const ROOM = (location.pathname.split("/")[2] || "").replace(/[^A-Za-z0-9_-]/g, "");
+const STORE = "abyssal:" + ROOM;
+const saved = loadSaved();
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const hashKey = hashParams.get("k");
+if (hashKey) saved.key = hashKey;
+if (hashParams.has("local")) saved.local = true;
+saveSaved();
+// Local-only mode: the link says so ("#local", with no key), and the page
+// is plain http. A relay link missing its key is never treated as one.
+const PLAIN = !!saved.local && !saved.key && location.protocol === "http:";
+
+function loadSaved() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STORE) || "{}");
+    // Forget a room after a day and a half: by then it's another night.
+    if (s.at && Date.now() - s.at > 36 * 3600 * 1000) return {};
+    return s && typeof s === "object" ? s : {};
+  } catch { return {}; }
+}
+function saveSaved() {
+  saved.at = saved.at || Date.now();
+  try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch {}
+}
+
+// ---- base64url and the room key ---------------------------------------------
+
+function b64u(bytes) {
+  let s = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64u(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+let keyPromise = null;
+function roomKey() {
+  if (!keyPromise) {
+    keyPromise = crypto.subtle.importKey("raw", unb64u(saved.key || ""), "AES-GCM", false, ["encrypt", "decrypt"]);
+  }
+  return keyPromise;
+}
+async function seal(obj) {
+  if (PLAIN) return b64u(enc.encode(JSON.stringify(obj)));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, additionalData: enc.encode(ROOM + "|g") },
+    await roomKey(),
+    enc.encode(JSON.stringify(obj))
+  );
+  const out = new Uint8Array(12 + ct.byteLength);
+  out.set(iv);
+  out.set(new Uint8Array(ct), 12);
+  return b64u(out);
+}
+async function open(sealed) {
+  if (PLAIN) return JSON.parse(dec.decode(unb64u(sealed)));
+  const raw = unb64u(sealed);
+  const pt = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: raw.subarray(0, 12), additionalData: enc.encode(ROOM + "|h") },
+    await roomKey(),
+    raw.subarray(12)
+  );
+  return JSON.parse(dec.decode(pt));
+}
+
+// ---- search (the same folding as the app's search.rs) ------------------------
+
+const LOOKALIKES = {
+  "а": "a", "в": "b", "с": "c", "е": "e", "ё": "e", "һ": "h", "і": "i", "ї": "i", "ј": "j", "к": "k",
+  "м": "m", "н": "h", "о": "o", "р": "p", "ѕ": "s", "т": "t", "у": "y", "х": "x", "ԁ": "d", "ԛ": "q",
+  "ԝ": "w", "α": "a", "β": "b", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o", "ρ": "p", "τ": "t",
+  "υ": "u", "χ": "x",
+};
+function normalize(text) {
+  let out = "";
+  for (const ch of text.normalize("NFKD")) {
+    if (/\p{M}/u.test(ch)) continue;
+    for (let c of ch.toLowerCase()) {
+      c = LOOKALIKES[c] || c;
+      if (c === "&") out += " and ";
+      else if (c === "'" || c === "’" || c === "`") continue;
+      else if (/[\p{L}\p{N}]/u.test(c)) out += c;
+      else out += " ";
+    }
+  }
+  return out.split(/\s+/).filter(Boolean).map((w) => (w === "ft" || w === "featuring" ? "feat" : w)).join(" ");
+}
+function songKey(s) {
+  let k = normalize(s.a) + " " + normalize(s.t);
+  if (s.d) k += " " + normalize(s.d) + " " + normalize(s.d).replace(/ /g, "");
+  return k;
+}
+function search(q) {
+  q = q.trim();
+  if (!q) return [];
+  const num = /^#?\d+$/.test(q) ? parseInt(q.replace("#", ""), 10) : null;
+  const words = normalize(q).split(" ").filter(Boolean);
+  const hits = [];
+  for (const s of library.songs) {
+    if (num !== null && s.n === num) { hits.push([0, s]); continue; }
+    if (!words.length) continue;
+    let ok = true, prefix = true;
+    for (const w of words) {
+      if (!s.k.includes(w)) { ok = false; break; }
+      if (!s.k.split(" ").some((kw) => kw.startsWith(w))) prefix = false;
+    }
+    if (ok) hits.push([prefix ? 1 : 2, s]);
+  }
+  hits.sort((x, y) => x[0] - y[0] || x[1].sa.localeCompare(y[1].sa) || x[1].st.localeCompare(y[1].st));
+  return hits.slice(0, 150).map((h) => h[1]);
+}
+
+// ---- the saved song list (IndexedDB) ----------------------------------------
+
+const library = { ver: null, songs: [], byNum: new Map() };
+function db() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open("abyssal-songs", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("lists");
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function loadLibrary() {
+  try {
+    const d = await db();
+    const v = await new Promise((res, rej) => {
+      const r = d.transaction("lists").objectStore("lists").get(ROOM);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    if (v && v.ver && typeof v.tsv === "string") setLibrary(v.ver, v.tsv);
+  } catch {}
+}
+async function storeLibrary(ver, tsv) {
+  try {
+    const d = await db();
+    d.transaction("lists", "readwrite").objectStore("lists").put({ ver, tsv, at: Date.now() }, ROOM);
+  } catch {}
+}
+function setLibrary(ver, tsv) {
+  const songs = [];
+  const byNum = new Map();
+  for (const line of tsv.split("\n")) {
+    if (!line) continue;
+    const [n, a, t, d] = line.split("\t");
+    const s = { n: parseInt(n, 10), a: a || "", t: t || "", d: d || "" };
+    s.k = songKey(s);
+    s.sa = normalize(s.a.replace(/^the /i, ""));
+    s.st = normalize(s.t);
+    songs.push(s);
+    byNum.set(s.n, s);
+  }
+  library.ver = ver;
+  library.songs = songs;
+  library.byNum = byNum;
+  renderResults();
+}
+async function gunzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).text();
+}
+
+// ---- the outbox -------------------------------------------------------------
+
+// Requests are kept (and shown as "waiting to send") until the app answers.
+// Each has its own ID, so a retry after a dropped connection is never
+// applied twice.
+saved.outbox = Array.isArray(saved.outbox) ? saved.outbox : [];
+let seq = 0;
+function newId() {
+  return Date.now().toString(36) + "-" + (seq++).toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+}
+function request(msg) {
+  msg.r = newId();
+  saved.outbox.push(msg);
+  saveSaved();
+  flushOutbox();
+  renderMine();
+  return msg.r;
+}
+let inFlight = new Set();
+async function flushOutbox() {
+  if (!canRequest()) return;
+  for (const m of saved.outbox) {
+    if (inFlight.has(m.r)) continue;
+    inFlight.add(m.r);
+    await send(m);
+  }
+}
+function canRequest() {
+  return state.connected && state.hostOnline && state.joined && !state.pending;
+}
+
+// ---- connection -------------------------------------------------------------
+
+const state = {
+  ws: null, connected: false, hostOnline: false, joined: false, pending: false,
+  name: saved.name || "", rotation: null, you: null, ended: false, backoff: 500,
+  parts: [], everConnected: false, paused: false,
+};
+
+function connect() {
+  if (state.ended) return;
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  let ws;
+  try {
+    ws = new WebSocket(proto + location.host + "/ws/" + ROOM + "?role=guest");
+  } catch { return retry(); }
+  state.ws = ws;
+  ws.onopen = () => { state.connected = true; state.backoff = 500; state.everConnected = true; renderStatus(); };
+  ws.onmessage = (e) => onRelay(e.data).catch(() => {});
+  ws.onclose = (e) => {
+    if (state.ws !== ws) return;
+    state.connected = false;
+    state.joined = false;
+    inFlight = new Set();
+    if (e.code === 4001) return end("This karaoke room has closed.", "Scan the new QR code if there is one.");
+    if (e.code === 4003) return end("The KJ removed you from the room.", "");
+    renderStatus();
+    retry();
+  };
+}
+function retry() {
+  if (state.ended) return;
+  clearTimeout(state.retryTimer);
+  state.retryTimer = setTimeout(connect, state.backoff);
+  state.backoff = Math.min(state.backoff * 2, 10000);
+}
+document.addEventListener("visibilitychange", () => {
+  // Phones pause pages in the background: reconnect at once when it's back.
+  if (document.visibilityState === "visible" && !state.connected && !state.ended) {
+    state.backoff = 500;
+    clearTimeout(state.retryTimer);
+    connect();
+  }
+});
+window.addEventListener("online", () => { if (!state.connected) { state.backoff = 500; connect(); } });
+
+async function send(obj) {
+  const ws = state.ws;
+  if (!ws || ws.readyState !== 1) return false;
+  try { ws.send(JSON.stringify({ d: await seal(obj) })); return true; } catch { return false; }
+}
+
+async function onRelay(text) {
+  const m = JSON.parse(text);
+  if (m.t === "hello") {
+    if (m.proto !== RELAY_PROTO) return end("This page needs updating.", "Reload the page. If it keeps happening, tell the KJ.");
+    state.hostOnline = !!m.host;
+    renderStatus();
+    if (state.hostOnline) hello();
+  } else if (m.t === "host") {
+    state.hostOnline = !!m.on;
+    if (!m.on) { state.joined = false; inFlight = new Set(); }
+    renderStatus();
+    if (m.on) hello();
+  } else if (m.t === "closed") {
+    end("This karaoke room has closed.", "Scan the new QR code if there is one.");
+  } else if (m.t === "slow") {
+    toast("Slow down a little and try again.");
+  } else if (m.t === "msg" && typeof m.d === "string") {
+    let sealed = m.d;
+    if (Array.isArray(m.part)) {
+      const [i, n] = m.part;
+      if (i === 0) state.parts = [];
+      state.parts.push(m.d);
+      if (i < n - 1) return;
+      sealed = state.parts.join("");
+      state.parts = [];
+    }
+    let msg;
+    try { msg = await open(sealed); } catch { return; }
+    onApp(msg);
+  }
+}
+
+function hello() {
+  if (saved.token) send({ t: "hello", v: PROTOCOL, token: saved.token });
+  else if (state.name) send({ t: "hello", v: PROTOCOL, name: state.name });
+  else showView("join");
+}
+
+function askLibrary() {
+  send({ t: "library", have: library.ver || undefined, gzip: typeof DecompressionStream === "function" });
+}
+
+async function onApp(m) {
+  switch (m.t) {
+    case "welcome":
+      if (m.token) { saved.token = m.token; }
+      saved.name = state.name = m.name;
+      saveSaved();
+      state.joined = true;
+      state.pending = !!m.pending;
+      $("room").textContent = m.room || "Karaoke";
+      document.title = (m.room || "Karaoke") + " - requests";
+      showView("app");
+      renderStatus();
+      if (!library.songs.length || !state.askedLibrary) { state.askedLibrary = true; askLibrary(); }
+      flushOutbox();
+      break;
+    case "refused":
+      onRefused(m.why);
+      break;
+    case "rotation":
+      state.rotation = m;
+      state.paused = !!m.paused;
+      renderLine();
+      renderStatus();
+      break;
+    case "you":
+      state.you = m;
+      $("away").checked = !!m.away;
+      renderMine();
+      renderLine();
+      renderResults();
+      break;
+    case "ack":
+      onAck(m);
+      break;
+    case "library":
+      try {
+        const tsv = m.gzip ? await gunzip(unb64u(m.songs)) : m.songs;
+        setLibrary(m.ver, tsv);
+        storeLibrary(m.ver, tsv);
+      } catch { toast("Couldn't read the song list. Try reloading the page."); }
+      break;
+    case "library-same":
+      break;
+    case "library-changed":
+      if (m.ver !== library.ver) setTimeout(askLibrary, Math.random() * 5000);
+      break;
+    case "bye":
+      if (m.why === "declined") end("The KJ didn't let this phone in.", "Ask the KJ if you think that's a mistake.");
+      else end("The KJ removed you from the room.", "");
+      break;
+  }
+}
+
+function onRefused(why) {
+  switch (why) {
+    case "version":
+      return end("The KJ's app and this page don't match.", "Reload the page. If it still happens, the KJ needs to update Abyssal.");
+    case "kicked":
+      return end("The KJ removed you from the room.", "");
+    case "declined":
+      return end("The KJ didn't let this phone in.", "");
+    case "not-joined":
+      // The room was reopened (or our token is from another night): join again.
+      delete saved.token;
+      saveSaved();
+      if (state.name) send({ t: "hello", v: PROTOCOL, name: state.name });
+      else showView("join");
+      return;
+    case "name-taken":
+      delete saved.token;
+      state.name = "";
+      saveSaved();
+      showView("join");
+      return joinError("Someone already has that name. Try adding an initial.");
+    case "bad-name":
+      state.name = "";
+      showView("join");
+      return joinError("Please type a name.");
+    case "full":
+      showView("join");
+      return joinError("The room isn't taking more guests right now.");
+  }
+}
+
+const WHY_TEXT = {
+  paused: "The KJ has paused song requests for now.",
+  "no-such-song": "That song isn't in the list any more.",
+  "not-yours": "That song isn't in your list any more.",
+  "queue-full": "Your list is full. Sing one first!",
+  slow: "That's a lot of songs at once. Try again in a moment.",
+  pending: "The KJ hasn't let you in yet.",
+  "not-joined": "Not connected yet. It'll be sent when you're back.",
+  "name-taken": "Someone else has your name now. Ask the KJ.",
+};
+function onAck(m) {
+  const i = saved.outbox.findIndex((x) => x.r === m.r);
+  if (i < 0) return;
+  const req = saved.outbox[i];
+  inFlight.delete(m.r);
+  if (!m.ok && (m.why === "not-joined" || m.why === "pending")) {
+    // Kept: sent again once we're in.
+    return;
+  }
+  saved.outbox.splice(i, 1);
+  saveSaved();
+  if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
+  else if (req.t === "queue") toast("Added to your songs.");
+  renderMine();
+  renderResults();
+}
+
+function end(text, sub) {
+  state.ended = true;
+  try { state.ws && state.ws.close(); } catch {}
+  $("end-text").textContent = text;
+  $("end-sub").textContent = sub || "";
+  showView("end");
+  renderStatus();
+}
+
+// ---- views ------------------------------------------------------------------
+
+function showView(v) {
+  for (const id of ["loading", "join", "app", "end"]) $("view-" + id).hidden = id !== v;
+  $("tabs").hidden = v !== "app";
+  $("pending").hidden = !state.pending;
+  if (v === "join") setTimeout(() => $("join-name").focus(), 50);
+}
+
+function joinError(t) {
+  $("join-error").textContent = t;
+  $("join-error").hidden = false;
+}
+
+function renderStatus() {
+  const el = $("status");
+  let text, cls;
+  if (state.ended) { text = "Closed"; cls = "bad"; }
+  else if (!state.connected) { text = state.everConnected ? "Reconnecting…" : "Connecting…"; cls = "bad"; }
+  else if (!state.hostOnline) { text = "KJ offline"; cls = ""; }
+  else { text = "Connected"; cls = "ok"; }
+  el.className = "status " + cls;
+  $("status-text").textContent = text;
+  const banner = $("banner");
+  let b = "";
+  if (!state.ended && state.joined !== null) {
+    if (state.everConnected && (!state.connected || !state.hostOnline)) {
+      b = "Requests paused: we'll send yours when we're back. In a hurry? Use “Show the KJ” on a song.";
+    } else if (state.paused) {
+      b = "The KJ has paused song requests for now.";
+    }
+  }
+  banner.textContent = b;
+  banner.hidden = !b;
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function songRow(n, title, artist) {
+  const li = el("li");
+  li.append(el("span", "num", "#" + n));
+  const w = el("div", "what");
+  w.append(el("div", "t", title), el("div", "a", artist));
+  li.append(w);
+  return li;
+}
+
+function mineNumbers() {
+  const s = new Set();
+  for (const x of (state.you && state.you.songs) || []) s.add(x.number);
+  for (const x of saved.outbox) if (x.t === "queue") s.add(x.song);
+  return s;
+}
+
+let lastQuery = "";
+function renderResults() {
+  const list = $("results");
+  const q = $("search").value;
+  lastQuery = q;
+  list.replaceChildren();
+  const status = $("lib-status");
+  if (!library.songs.length) {
+    status.textContent = library.ver
+      ? "No songs yet: the host is still setting up."
+      : state.connected ? "Getting the song list…" : "The song list arrives once you're connected.";
+    return;
+  }
+  const hits = search(q);
+  if (!q.trim()) status.textContent = library.songs.length.toLocaleString() + " songs. Type to search.";
+  else if (!hits.length) status.textContent = "No songs match.";
+  else status.textContent = hits.length >= 150 ? "Showing the first 150. Type more to narrow it down." : "";
+  const mine = mineNumbers();
+  for (const s of hits) {
+    const li = songRow(s.n, s.t, s.a);
+    li.classList.add("song");
+    if (mine.has(s.n)) li.append(el("span", "tag mine", "In your list"));
+    li.addEventListener("click", () => openSheet(s));
+    list.append(li);
+  }
+}
+
+let searchTimer = null;
+$("search").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { if ($("search").value !== lastQuery) renderResults(); }, 120);
+});
+
+function renderMine() {
+  const list = $("mine");
+  list.replaceChildren();
+  const songs = (state.you && state.you.songs) || [];
+  songs.forEach((s, i) => {
+    const li = songRow(s.number, s.title, s.artist);
+    const up = el("button", "mini", "↑");
+    up.setAttribute("aria-label", "Earlier");
+    up.disabled = i === 0;
+    up.addEventListener("click", () => request({ t: "move", entry: s.entry, up: true }));
+    const down = el("button", "mini", "↓");
+    down.setAttribute("aria-label", "Later");
+    down.disabled = i === songs.length - 1;
+    down.addEventListener("click", () => request({ t: "move", entry: s.entry, up: false }));
+    const rm = el("button", "mini", "×");
+    rm.setAttribute("aria-label", "Remove");
+    rm.addEventListener("click", () => {
+      if (confirm("Take “" + s.title + "” off your list?")) request({ t: "remove", entry: s.entry });
+    });
+    li.append(up, down, rm);
+    list.append(li);
+  });
+  for (const m of saved.outbox) {
+    if (m.t !== "queue") continue;
+    const s = library.byNum.get(m.song);
+    const li = songRow(m.song, s ? s.t : "Song " + m.song, s ? s.a : "");
+    li.append(el("span", "tag wait", "Waiting to send"));
+    list.append(li);
+  }
+  const count = songs.length + saved.outbox.filter((m) => m.t === "queue").length;
+  $("mine-count").textContent = count ? "(" + count + ")" : "";
+  $("mine-empty").hidden = count > 0;
+  const limit = state.you && state.you.limit;
+  $("mine-limit").textContent = limit ? "Up to " + limit + " songs at a time." : "";
+  $("mine-title").textContent = state.name ? state.name + "'s songs" : "My songs";
+}
+
+$("away").addEventListener("change", (e) => request({ t: "away", on: e.target.checked }));
+
+function renderLine() {
+  const r = state.rotation;
+  const me = state.you && state.you.singer;
+  const now = $("now");
+  if (r && r.now) {
+    now.replaceChildren(el("div", "label", "Singing now"), el("div", "who", r.now.name),
+      el("div", "a", r.now.title + " — " + r.now.artist));
+    now.hidden = false;
+  } else now.hidden = true;
+  const line = $("line");
+  line.replaceChildren();
+  const up = (r && r.up) || [];
+  let place = -1;
+  up.forEach((p, i) => {
+    const li = el("li");
+    li.append(el("span", "num", String(i + 1)), el("div", "what t", p.name));
+    if (p.id === me) { li.classList.add("you"); li.append(el("span", "tag mine", "You")); place = i; }
+    line.append(li);
+  });
+  $("line-empty").hidden = up.length > 0;
+  let text = "";
+  if (r && r.now && me && r.now.name === state.name) text = "You're singing now!";
+  else if (place === 0) text = "You're up next!";
+  else if (place > 0) text = "You're up in " + place + (place === 1 ? " singer." : " singers.");
+  else if (state.you && state.you.away) text = "You're on a break. Untick it under My songs when you're back.";
+  else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
+  $("place").textContent = text;
+}
+
+// The sheet for one song.
+let sheetSong = null;
+function openSheet(s) {
+  sheetSong = s;
+  $("sheet-num").textContent = "Song #" + s.n + (s.d ? "  ·  " + s.d : "");
+  $("sheet-title").textContent = s.t;
+  $("sheet-artist").textContent = s.a;
+  const note = $("sheet-note");
+  const mine = mineNumbers().has(s.n);
+  note.textContent = mine ? "It's already in your list." : (!state.joined ? "Join first to request songs." : "");
+  note.hidden = !note.textContent;
+  $("sheet-sing").disabled = mine;
+  $("sheet").hidden = false;
+}
+function closeSheet() { $("sheet").hidden = true; sheetSong = null; }
+$("sheet-cancel").addEventListener("click", closeSheet);
+$("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
+$("sheet-sing").addEventListener("click", () => {
+  if (!sheetSong) return;
+  if (!saved.token && !state.name) { closeSheet(); return showView("join"); }
+  request({ t: "queue", song: sheetSong.n });
+  if (!canRequest()) toast("Not connected right now: it'll be sent when we're back.");
+  closeSheet();
+});
+$("sheet-show").addEventListener("click", () => {
+  if (!sheetSong) return;
+  $("card-name").textContent = state.name || "";
+  $("card-num").textContent = "#" + sheetSong.n;
+  $("card-title").textContent = sheetSong.t;
+  $("card-artist").textContent = sheetSong.a;
+  closeSheet();
+  $("card").hidden = false;
+});
+$("card").addEventListener("click", () => { $("card").hidden = true; });
+
+for (const b of document.querySelectorAll("#tabs button")) {
+  b.addEventListener("click", () => {
+    for (const x of document.querySelectorAll("#tabs button")) x.classList.toggle("active", x === b);
+    for (const t of ["songs", "mine", "line"]) $("tab-" + t).hidden = t !== b.dataset.tab;
+    window.scrollTo(0, 0);
+  });
+}
+
+let toastTimer = null;
+function toast(t) {
+  const e = $("toast");
+  e.textContent = t;
+  e.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { e.hidden = true; }, 3500);
+}
+
+$("join-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = $("join-name").value.trim();
+  if (!name) return joinError("Please type a name.");
+  $("join-error").hidden = true;
+  state.name = name;
+  if (state.connected && state.hostOnline) send({ t: "hello", v: PROTOCOL, name });
+  else {
+    // Browse meanwhile; we'll join when the KJ's app is reachable.
+    saved.name = name;
+    saveSaved();
+    showView("app");
+    renderStatus();
+  }
+});
+
+// ---- start ------------------------------------------------------------------
+
+function start() {
+  if (!ROOM || (!PLAIN && (!saved.key || !window.crypto || !crypto.subtle))) {
+    return end("This link isn't complete.", "Scan the QR code again. (The page needs the whole link, including the part after #.)");
+  }
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  if (saved.token || saved.name) { showView("app"); }
+  loadLibrary().then(renderMine);
+  renderStatus();
+  connect();
+}
+start();

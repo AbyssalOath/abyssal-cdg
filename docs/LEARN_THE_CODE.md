@@ -72,14 +72,16 @@ update it.
 6. [Data Model: `lyrics.rs`, `formats.rs`, `timeline.rs`, `project.rs`, `recent.rs`, `onboarding.rs`](#data-model-lyricsrs-formatsrs-timeliners-projectrs-recentrs-onboardingrs)
 7. [Audio, DSP & ML](#audio-dsp--ml)
 8. [Rendering & Output](#rendering--output)
-9. [How the Modules Talk](#how-the-modules-talk)
-10. [Deep Dives](#deep-dives)
-11. [Rust Concepts Used Here](#rust-concepts-used-here)
-12. [How-To Recipes](#how-to-recipes)
-13. [Build, Test, CI & Release](#build-test-ci--release)
-14. [Suggested Reading Order](#suggested-reading-order)
-15. [Practice Exercises](#practice-exercises)
-16. [Ideas for Future Improvements](#ideas-for-future-improvements)
+9. [Host Mode: `src/host/`](#host-mode-srchost)
+10. [Host Mode: Phone Requests](#host-mode-phone-requests)
+11. [How the Modules Talk](#how-the-modules-talk)
+12. [Deep Dives](#deep-dives)
+13. [Rust Concepts Used Here](#rust-concepts-used-here)
+14. [How-To Recipes](#how-to-recipes)
+15. [Build, Test, CI & Release](#build-test-ci--release)
+16. [Suggested Reading Order](#suggested-reading-order)
+17. [Practice Exercises](#practice-exercises)
+18. [Ideas for Future Improvements](#ideas-for-future-improvements)
 
 ## Big Picture
 
@@ -157,6 +159,15 @@ reads the resolved timing. When you drag one, it writes into the same
 three ways of timing stay interchangeable. Later chapters cover each box
 in this diagram in depth.
 
+**The app's second job: Host mode.** The same app can also *run a
+karaoke night* with files you already have: a searchable song library,
+the singer rotation, a singer screen for the TV, background music, a
+printable songbook, and song requests from guests' phones. It's off
+until you turn it on, and it lives in its own folder, `src/host/`, with
+two chapters of its own ([Host Mode](#host-mode-srchost) and
+[Phone Requests](#host-mode-phone-requests)). It reuses only three
+editor modules: `audio.rs`, `cdg_decode.rs` and `ffmpeg_path.rs`.
+
 ## Project Map
 
 What every top-level file and folder is for - a map to come back to
@@ -164,7 +175,12 @@ whenever you're not sure where something lives.
 
 ```
 abyssal-cdg/
-├── src/                  28 Rust modules - see the per-module chapters below
+├── src/                  The editor's 29 Rust files, plus host/ - see the
+│   │                     per-module chapters below
+│   └── host/             Host mode's 30 modules (its own two chapters)
+├── relay/                The relay (Cloudflare Worker) and the phone page
+│                         for Host mode's phone requests - relay/README.md
+├── tests/fixtures/       Small audio/video files some tests decode
 ├── assets/
 │   ├── fonts/            Bundled fonts: DejaVu Sans (video text), font8x8
 │   │                     (.cdg's bitmap font comes from the font8x8 crate,
@@ -173,8 +189,8 @@ abyssal-cdg/
 │   ├── icons/            App icon source images (.ico/.png)
 │   ├── align_vocab/      Per-language vocab.json for forced alignment -
 │   │                     see the Audio/DSP/ML chapter
-│   ├── macos/            entitlements.plist for the macOS app bundle -
-│   │                     see the `ffmpeg_path.rs` gotchas for why
+│   ├── macos/            entitlements.plist and Info.plist for the macOS
+│   │                     app bundle - see the `ffmpeg_path.rs` gotchas
 │   └── screenshots/      README/marketing screenshots
 ├── scripts/
 │   └── build-ffmpeg.sh   Builds this project's own LGPL-only ffmpeg
@@ -197,6 +213,7 @@ abyssal-cdg/
 ├── README.md             Quick overview, install instructions, building
 ├── ARCHITECTURE.md       Concise module map, data flow, threading model
 ├── FEATURES.md           The full user-facing feature walkthrough
+├── HOST_MODE.md          The user guide to Host mode
 ├── CONTRIBUTING.md       How to contribute, testing expectations, style
 ├── CHANGELOG.md          Notable changes by version
 ├── SECURITY.md           Threat model, how to report a vulnerability
@@ -239,6 +256,8 @@ abyssal-cdg/
 | `onnxrt.rs` | Finds and loads ONNX Runtime, the library that runs the AI models |
 | `fonts.rs` | Lists and loads the fonts installed on your computer, for the lyric font picker |
 | `codex.rs` | The in-app help browser (the 📖 Codex), which shows this guide too |
+| `test_support.rs` | Test-only helpers (compiled only for `cargo test`), e.g. `TestAppId`, a throwaway app data folder that's deleted when the test ends |
+| `host/` | Host mode: running a karaoke night and phone requests. 30 modules, covered in the two Host Mode chapters |
 
 ## Glossary
 
@@ -649,6 +668,31 @@ that takes the longest to click - that's normal.
   a whole lyric line (`LyricLine::keep_vocals`) or a free-form
   `lyrics::KeepSection` saved with the project. Export pads, merges and
   fades them (`vocals::KeepRanges`, `vocals::mix_keep_ranges`).
+- **KJ (karaoke jockey)** - The person running a karaoke night: they
+  take requests, call singers up and play the songs. Host mode is the
+  KJ's tool, and the phone page says "the KJ" to guests.
+- **Rotation** - The order singers take turns in. `host/rotation.rs`
+  works it out; "round robin" means everyone sings once before anyone
+  sings twice.
+- **Relay** - A server that passes messages between two parties that
+  can't reach each other directly. Host mode's relay (`relay/`) connects
+  guests' phones to the host's computer without either needing to accept
+  incoming connections.
+- **WebSocket** - A connection between a browser (or app) and a server
+  that stays open, so either side can send a message at any time, unlike
+  a normal web request where only the browser asks.
+- **End-to-end encryption** - Encrypting messages so only the two ends
+  (here, the host's app and the guests' phones) can read them, not the
+  server passing them along. `host/e2e.rs` uses AES-256-GCM, which also
+  detects any change to a message (the *tag*).
+- **Durable Object** - A Cloudflare feature: a small JavaScript object
+  that lives in one place, found by name, so every connection to one
+  karaoke room reaches the same object.
+- **DNS rebinding** - A trick where a web page makes its own name point
+  at another computer's address, so the visitor's browser sends that
+  computer requests the page can read. Checking that each request's
+  `Host` header is the server's own address stops it; `host/local.rs`
+  does.
 
 ## Start Here: Your First Rust File
 
@@ -2638,10 +2682,14 @@ turns packets back into pixels.
 **Key items:**
 
 - `CdgDecoder` - the screen: one palette number (0-15) per pixel, plus
-  the 16 colors. `apply(packet)` applies one 24-byte packet. It
-  understands every instruction this app's encoder writes: clear the
-  screen (memory preset), fill the border, draw a 6×12 tile (plain or
-  XOR), and load half the palette. Anything else is ignored.
+  the 16 colors. `apply(packet)` applies one 24-byte packet. Because
+  it's also Host mode's CD+G player for discs made by other programs,
+  it understands every instruction in the format: clear the screen
+  (memory preset), fill the border, draw a 6×12 tile (plain or XOR),
+  load half the palette, scroll (preset and copy, with the fine offsets
+  discs use to scroll smoothly), and define a transparent color.
+  Instructions that don't exist (damaged packets in old rips) are
+  ignored.
   `rgba()` turns the screen into color bytes ready to draw.
 - `CdgPlayback` - a whole song's `.cdg` bytes plus a decoder, for
   showing the screen at any moment. `new(bytes)` decodes the song once
@@ -2660,8 +2708,9 @@ frame), renders new bytes with `export::render_cdg_with_settings` on a
 background thread, and builds a `CdgPlayback` there too.
 `draw_cdg_preview` then calls `seek` each frame and draws the result.
 `export.rs`'s tests also use `CdgPlayback`, to check what the rendered
-`.cdg` actually looks like on screen. Depends only on `cdg.rs`'s
-constants.
+`.cdg` actually looks like on screen. Host mode's player
+(`host/player.rs`) uses `CdgPlayback` too, to play karaoke discs.
+Depends only on `cdg.rs`'s constants.
 
 **Rust worth noticing:**
 
@@ -2688,9 +2737,14 @@ constants.
   the `.cdg`; it decodes the same output the export writes. A bug in
   `export.rs` shows up in the preview the same way it would on a
   karaoke machine - that's the point.
-- **Scroll instructions are ignored**, because this app never writes
-  them. A `.cdg` from another program that scrolls would look wrong
-  here, but this decoder only ever plays this app's own output.
+- **Garbage in never panics.** Ripped discs carry damaged packets, so
+  every field is masked to its valid bits and nothing a packet says can
+  index outside the screen. A test feeds the decoder random packets to
+  check it.
+- **The border is one solid color.** Discs that scroll draw the next
+  strip in the border before scrolling it in, and that half-drawn work
+  isn't meant to be seen, so the border shows the last border or memory
+  preset's color, as the format intends.
 - **`seek` returns the packet position.** If it's the same as last
   frame, nothing changed on screen, so `main.rs` skips uploading the
   image to the GPU again (`shown_pos`).
@@ -3055,6 +3109,872 @@ touching the build):**
   top-of-file comment for the exact scope of what's verified vs. what's
   "should work, per the docs."
 
+## Host Mode: `src/host/`
+
+Everything up to here is about *making* karaoke files. Host mode is the
+app's second job: **running a karaoke night** with files you already
+have. It keeps a searchable library of a folder of karaoke files, runs
+the singer rotation, plays songs on a TV, plays background music between
+singers, prints a songbook, and takes song requests from guests' phones.
+The user guide is [HOST_MODE.md](../HOST_MODE.md); this chapter and the
+next are about how it's built.
+
+All of it lives in one folder, `src/host/`, as 30 modules under one
+parent, `host/mod.rs`. Three things keep it separate from the editor:
+
+- **It's a Cargo feature.** `main.rs` declares it as
+  `#[cfg(feature = "host")] mod host;`, and the `host` feature is on by
+  default. `cargo build --no-default-features` builds the editor alone,
+  with none of Host mode's code or dependencies. CI builds and tests
+  both ways.
+- **It's off until the user turns it on.** A one-time prompt after the
+  first-launch disclaimer, and a **🎤 Host** button in the editor's top
+  bar. When it's off, nothing in `src/host/` runs: no threads, no file
+  watching, no network.
+- **It only borrows three editor modules**: `audio.rs` (decoding audio
+  files), `cdg_decode.rs` (playing `.cdg` graphics) and `ffmpeg_path.rs`
+  (finding the bundled `ffmpeg`, for video). Nothing in the editor
+  depends on `host/` except `main.rs`, which owns one `host::HostState`.
+
+### How `main.rs` hands over
+
+In `main.rs`'s `ui()`, right after the editor's own housekeeping:
+
+```rust
+#[cfg(feature = "host")]
+{
+    self.host.draw_prompt(ctx, self.show_disclaimer_modal);
+    self.host.background(ctx);
+    if self.host.is_active() {
+        // ... pause the editor's audio ...
+        for request in self.host.ui(ui) {
+            match request {
+                host::HostRequest::OpenCodex => self.codex_open = true,
+                host::HostRequest::OpenInEditor(source) => {
+                    self.open_from_library(source)
+                }
+            }
+        }
+        self.draw_codex(ctx);
+        self.draw_disclaimer_modal(ctx);
+        return;
+    }
+}
+```
+
+Three things to notice:
+
+1. **`background` runs every frame, whichever screen is showing.** A
+   song playing on the TV keeps playing, and phones keep getting
+   answers, even while the operator is in the editor.
+2. **When the Host screen is showing, `ui()` returns early**, before the
+   editor's keyboard shortcuts. Otherwise Space would tap lyrics behind
+   the Host screen.
+3. **Host mode asks for things it can't do itself.** `HostState::ui`
+   returns a list of `HostRequest`s (`OpenCodex`, and `OpenInEditor` for
+   a library song, see `to_editor.rs` below) for `main.rs` to carry out,
+   rather than reaching into the editor's state.
+
+**Gotcha:** "New Project" rebuilds the whole app state with
+`*self = KaraokeApp::new()`, and `HostState` is part of that state.
+`start_new_project` moves the running `HostState` out first and back in
+after, so starting a new project mid-show doesn't stop the player, the
+music or the phone room.
+
+### The shape of Host mode
+
+```
+main.rs: KaraokeApp
+  └── host::HostState  (mod.rs)      settings (host.json), the windows
+        ├── Library    (worker.rs)   ─── "host-library" thread: scans,
+        │     snapshot() -> Arc<LibraryIndex>       watches, rescans
+        └── Night      (night.rs)    everything about tonight
+              ├── Show      (rotation.rs)   singers, queues, who's next
+              ├── Player    (player.rs)     ─── loader / ffmpeg threads
+              ├── MusicLibrary (music.rs)   ─── music folder thread
+              ├── OtherApps (mediactl.rs)   ─── media controls thread
+              └── Phones    (phones.rs)     the phone room
+                    └── RelayLink (relay.rs) ─── "host-relay" thread
+                        or LocalServer (local.rs) ─── "host-local" thread,
+                                                      one per phone
+```
+
+Every long-running piece of work has its own thread and talks to the UI
+thread without ever making it wait: the library through a shared `Arc`
+snapshot, the player, music and relay through channels. The UI thread
+owns all the state (`Show`, the guests, the settings) and is the only
+thing that changes it. That one rule is why the rotation logic can be
+plain, single-threaded code with exact tests.
+
+### `mod.rs` - `HostState`, the Host screen
+
+**Purpose.** The entry point: Host mode's settings, the on/off prompt,
+the Host screen's layout, and its windows (Host settings, the songbook,
+Phones).
+
+**Key items:**
+
+- `HostState` - owns the `HostSettings`, the `Library` handle and the
+  `Night`, both `Option`s that are `None` while Host mode is off.
+  `ensure_running` (called every frame from `background`) starts them
+  when Host mode is on.
+- `turn_off` drops the `Library` and the `Night`. Dropping them is what
+  stops their threads (see the `Drop` impls below).
+  `turn_off_and_remove_data` also deletes Host mode's own files through
+  `settings::remove_data`, and never touches song or music folders.
+- `ui` draws the Host screen: the top bar, the transport and rotation
+  (from `night.rs`), and the library view (`ui.rs`). The library view
+  doesn't change anything itself. It returns `ViewAction`s, and
+  `HostState::apply` carries them out (saving settings, sending
+  commands to the library thread).
+- `SettingsTab` - the Host settings window's tabs: Library, Playback,
+  Background music, Phones, Host mode.
+
+**Gotcha:** some settings exist in two places. `HostSettings` (saved
+in `host.json`) holds the player, music and phone settings, and `Night`
+keeps its own working copies. The Playback and Background music tabs
+edit `Night`'s copies, and `sync_prefs` copies them back into
+`HostSettings` and saves, but only once no mouse button is held, so
+dragging a volume slider doesn't write `host.json` on every frame. The
+Phones tab goes the other way: it edits `settings.phones` and copies it
+into `night.phone_prefs`. If you add a setting `Night` reads, follow
+whichever pattern its tab uses.
+
+### `settings.rs` - `host.json`
+
+**Purpose.** Host mode's own settings file, kept apart from the editor's
+`preferences.json` so "remove Host data" can't touch editor settings.
+
+**Key items:** `HostSettings` (enabled, prompt shown, library folders as
+`SavedRoot`s, `PlayerPrefs`, `MusicPrefs`, the songbook's options and
+`PhonePrefs`); `HostSettings::load_from`/`save_to`; `data_dir(app_id)`
+(the same folder `eframe` uses for the editor's files); and `remove_data`,
+which deletes `host-library.json`, the library cache, `show.json` and
+`host-phones.json`, and writes a fresh `host.json` with Host mode off
+(remembering that the prompt was already shown, so it doesn't ask
+again).
+
+**Gotcha:** every field has `#[serde(default)]`, so a `host.json` from an
+older version (missing newer fields) still loads. Keep it that way when
+adding one.
+
+### The library: `library.rs`, `naming.rs`, `store.rs`, `worker.rs`
+
+These four turn "a folder somebody pointed at" into a list of songs with
+stable numbers.
+
+**`library.rs` - one folder at a time.** `scan_folder(dir)` lists one
+folder (not recursively) and returns a `FolderScan`: the `FoundSong`s
+in it and anything `Skipped` (with a reason). It pairs files into songs:
+a video on its own, a `.cdg` with an audio file of the same name, or an
+MP3+G `.zip` (checked with `classify_zip`, which reads only the zip's
+directory and wants exactly one `.cdg` and one audio file inside). When
+none of those is there, an Abyssal project (`.abyzl`) is a song too, and
+so is an `.lrc` or UltraStar `.txt` with its audio (`is_ultrastar` peeks
+at a `.txt`'s first line, since most text files aren't lyrics).
+`SongFiles` holds which files make up a song, `playable()` says whether
+Host mode can play them, and `rendered()` says it's one of those played
+by rendering it (see `player.rs` below). Nothing here panics on odd input:
+an unreadable folder or a broken zip becomes a `Skipped` entry.
+
+**`naming.rs` - file name to artist and title.** Pure functions, tested
+with a big table of real-world-style names. `split` strips noise
+(`[Karaoke]`, leading track numbers), pulls out a disc ID
+(`SC8125-03`), and splits on the separator. Then `resolve` decides which
+side is the artist. With `NameOrder::Auto`, `decide_order` looks at the
+whole folder: a side matching the folder's name is the artist; otherwise
+the side that *repeats* across the folder is (an artist has many songs,
+a title usually appears once).
+
+**`store.rs` - what's remembered: `host-library.json`.** Each song's
+**number**, the operator's name fixes, and per-folder "swap artist and
+title" choices. Numbers are the whole point: a guest writes "1234" on a
+slip, so a song must keep its number forever. `Store::reconcile` gives
+new songs the next number (`next_number` only ever grows, so a number is
+never reused) and follows renamed or moved files two ways: rename events
+from the file watcher (`Store::rename`), and as a fallback, matching a
+song that disappeared to a new one with the same size, modification time
+and extension. Entries unseen for `FORGET_AFTER_DAYS` (180) are dropped.
+
+**`worker.rs` - the library thread.** `Library::start` spawns the
+`host-library` thread, and the UI gets:
+
+- `snapshot()` - the latest finished `LibraryIndex` (every `Song`, ready
+  to show and search), as an `Arc`. The thread builds a whole new index
+  and swaps the `Arc` inside a `Mutex`; the UI clones the `Arc` (cheap)
+  and reads it without holding any lock. `LibraryIndex::generation`
+  goes up with each publish, so the UI (and the phones) can tell when
+  to refresh.
+- `status()` - what the thread is doing, for the status line.
+- `send(Cmd)` - commands over a channel: new folders, a rescan, name fixes.
+
+**Duplicates** are marked as the index is built: `mark_copies` walks the
+songs (already sorted by folded artist and title, so copies sit next to
+each other) and gives every copy `copies` (how many) and, for all but
+one, `copy_of` (the number of the copy guests see: one that plays, a
+video before a zip before a `.cdg`, then the lowest number).
+`Song::listed()` is what the songbook and the phones' song list filter
+on, so a guest sees each song once while the host still sees every copy.
+
+Inside, `Worker::run` waits for commands with a timeout. It drains
+everything already queued, so a burst of watcher events becomes one
+rescan, and it runs a periodic rescan every `PERIODIC_RESCAN` (5 minutes).
+A periodic rescan only re-lists folders whose modified time changed. Once
+an hour it's a deep one that lists every folder, because a file replaced
+in place doesn't change its folder's time. File watching uses `notify` and
+`notify-debouncer-full`, but the periodic rescan is the safety net:
+watchers miss changes made by another computer on a network share, and
+can fail outright on a huge tree.
+
+**Rust worth noticing:**
+
+- **Surviving its own bugs.** `supervise` runs the worker inside
+  `std::panic::catch_unwind(AssertUnwindSafe(...))`. If it panics, the
+  message goes into `Status::error`, and the worker restarts after 2
+  seconds, up to `MAX_RESTARTS` times. A bug in scanning becomes "the
+  library isn't updating" on screen, not a crash in the middle of a
+  show.
+- **`impl Drop for Library`** stops the thread when the handle is
+  dropped: set an `AtomicBool`, send `Cmd::Shutdown`, and wait up to 3
+  seconds. That's why `turn_off` only has to drop it.
+- **Recovering a poisoned lock.** The helper `lock` is
+  `m.lock().unwrap_or_else(|e| e.into_inner())`. A `Mutex` is "poisoned"
+  when a thread panicked while holding it; this takes the data anyway,
+  because a half-finished status line is better than a second panic.
+
+### `cache.rs`, `netfs.rs`, `search.rs`, `ui.rs`
+
+**`cache.rs` - a head start.** Saves the last scan as
+`host-library-cache.json`, so a 16,000-song library on a NAS is on
+screen the moment Host mode opens. The worker then only re-lists folders
+whose modified time changed (`library::dir_mtime`). The cache is only
+ever a head start: a missing, damaged or out-of-date one is ignored and
+the library is scanned as usual.
+
+**`netfs.rs` - is this on a network share?** `is_network(path)` checks
+the file system type (from `/proc/self/mountinfo` on Linux and the
+output of `/sbin/mount` on macOS) against a list of network file
+systems; on Windows it asks `GetDriveTypeW` whether the drive is
+remote. The UI marks those folders 🌐 and explains that changes made
+from other computers arrive with the periodic rescan.
+
+**`search.rs` - forgiving search.** `normalize` folds case, accents,
+`&`/`and`, `feat.`/`ft.`, punctuation, and Cyrillic or Greek letters that
+look like Latin ones (`LOOKALIKES`), so typing "suicide" finds a title
+written with a Cyrillic `с`. Each `Song` stores its folded `search_key`.
+`Query::score` ranks a match: 0 for the song number itself, 1 if every
+word typed starts a word in the key, 2 if every word appears somewhere.
+The phone page has a JavaScript copy of the same folding, so search on a
+phone finds the same songs.
+
+**`ui.rs` - the library view.** Draws the folder list, the first-scan
+preview ("does this look right?", with a button to swap artist and
+title), the status line, the
+search box and the song table, sortable and virtualized so 16,000 rows
+scroll smoothly. It reads a snapshot and returns `ViewAction`s; it never
+changes anything itself.
+
+**`to_editor.rs` - "Open in the editor".** `source_for(song, known)`
+decides what a song opens as: an `EditorSource::Project` (an `.abyzl`
+with the same name beside the song, or one of the editor's recent
+projects with the same folded artist and title: `known_projects` reads
+those when the Host screen opens), or an `EditorSource::Cdg` (its audio
+and `.cdg`, for a song made elsewhere), or nothing for a video or zip
+with no project, in which case the menu item is disabled and says why.
+In `main.rs`, `open_from_library` asks about unsaved work like any
+project load, then `open_song` starts a project with the audio and
+keeps the `.cdg` in `song_cdg` for the "Import timing from this song's
+.cdg" button.
+
+### The night: `rotation.rs` and `showfile.rs`
+
+**`rotation.rs` - who sings next.** The biggest piece of pure logic in
+Host mode: no egui, no files, no clock. `Show` holds the singers
+(`Singer`, each with a `queue` of `Entry`s), the round-robin `cycle`,
+the song playing now (`Current`), and tonight's `history`. Everything
+changes through methods: `add_singer`, `queue_song`, `move_entry`,
+`set_away`, `play_next`, `start_next`, `finish_current`, `new_night`...
+Each returns a `Result<_, ShowError>` instead of trusting its caller. The
+operator's buttons, the phones and the saved file all go through the
+same methods.
+
+`upcoming()` works out the next turns for the current `Style`: round
+robin with newcomers slotted in right after the current song (the
+default), plain round robin, fair play (whoever has sung least),
+first come first served, or manual. The module docs walk through an
+example cycle.
+
+**Rust worth noticing:** *time is a counter.* Instead of reading the
+system clock, `Show` has a `clock: u64` that `tick()` bumps on every
+change, and "when" means "at which tick". Tests are then exact and
+repeatable: no sleeping, no "roughly 2 seconds later".
+
+**Gotcha:** a singer joins the cycle when they queue their first song,
+not when their name is added. Someone who takes ten minutes to choose
+shouldn't find their newcomer slot already gone.
+
+**`showfile.rs` - surviving a crash.** `save(dir, show)` runs after
+every change to the show. It writes `show.json.tmp`, flushes it to
+disk, keeps the previous save as `show.json.bak`, then renames the new
+one into place, so at every instant at least one complete copy exists.
+`load` tries the save, then the temp file, then the backup. If the
+power goes out mid-song, the night comes back where it was.
+
+### `player.rs` - playing a song
+
+**Purpose.** Plays a library song (a video, a `.cdg` with its audio, an
+MP3+G zip, or a project or lyrics file rendered to CD+G) and hands out
+the picture for the singer screen.
+
+**How it works:**
+
+- **Audio is the master clock.** It's decoded whole into memory
+  (through `audio::open_decoder`, which uses symphonia) and played with
+  a `rodio` `Sink`. Everything visual follows the audio position, and
+  nothing ever slows the sound down for the picture.
+- **CD+G** graphics are decoded from the `.cdg` bytes at the audio
+  position each frame, with `cdg_decode::CdgPlayback`, the same decoder
+  the editor's exact preview uses.
+- **Video** comes from the bundled `ffmpeg`. `VideoStream::spawn` starts
+  an `ffmpeg` process that scales the video to the chosen height,
+  letterboxes it to 16:9, and writes raw RGBA frames to a pipe. A
+  `host-video` thread reads frames into a `sync_channel(VIDEO_QUEUE)`
+  (8 frames). `frame()` shows the one matching the audio time, drops
+  late frames, and keeps early ones for later.
+- **Loading never blocks.** `play` and `preload` hand the work to a
+  `host-load` thread (`spawn_load`) and get a channel back. `night.rs`
+  preloads the song that's up next, so when its singer is called, it
+  starts at once.
+- **Background music** has its own track (`music_play`,
+  `music_set_volume`...), played next to the karaoke song so the two
+  can cross-fade.
+- **Projects and lyrics files** play as the CD+G an export would write.
+  `load_media` (on the loader thread) calls `render_for_host` in
+  `main.rs`, which builds `ExportInputs` for the song (`from_project`,
+  the same as batch export, or `lyric_file_inputs` for an `.lrc` /
+  UltraStar file) and runs the CD+G steps of `run_export`, lead-in
+  included. The player then puts that lead-in's silence before the
+  decoded audio (`pad_start`), as the export pads its audio file. A test
+  in `main.rs` checks the result is byte for byte the exported `.cdg`.
+- **Key and tempo** (`set_adjust`) hand the song's audio to a
+  `host-key` thread running `keyshift::process`, and the song carries on
+  meanwhile. When the new audio arrives, `swap_audio` starts it in a new
+  `Sink` at the same point in the song. A song that starts in a
+  singer's key waits for it (`is_loading` stays true) instead of
+  starting in the wrong one. `media_audio` keeps the original, so every
+  change starts from it, and dropping the `Shifting` job sets its cancel
+  flag.
+
+**`keyshift.rs` - the key changer.** Pure audio processing, no egui and
+no threads of its own. A key change of `k` semitones is a time-stretch
+by `p = 2^(k/12)` followed by resampling by `p`: same length, every
+frequency times `p`. A tempo change is the stretch alone. The stretch is
+a phase vocoder (FFT frames 4096 samples long, put back together a
+different distance apart, each frequency's phase advanced to match),
+with *identity phase locking*: only the peaks advance by their own
+frequency, and the bins around each peak keep their phase relation to
+it, which keeps instruments from sounding smeared. The resampler is a
+windowed sinc read from a table, low-passed when the pitch goes up so
+nothing folds back. The tests measure a sine's frequency and length
+after each change.
+
+**Rust worth noticing:**
+
+- **A bounded channel is a speed limit.** With `sync_channel(8)`, the
+  reader thread's `send` waits when 8 frames are already queued. So
+  `ffmpeg` can't race ahead and fill memory with frames; it's held back
+  by the pipe until the picture catches up.
+- **Draining stderr.** A second thread keeps the first 8 KB of `ffmpeg`'s
+  error output (for the "why no picture" message), then reads and throws
+  away the rest. If nobody read it, `ffmpeg` would block once the pipe
+  filled.
+
+**Gotcha:** `ffmpeg` will happily open a playlist (`.m3u8` and friends)
+and fetch whatever it lists, including web addresses. Library folders
+hold downloaded files, and a project's audio path can name any file, so
+every `ffmpeg` run here puts `LOCAL_FILES_ONLY` (`-protocol_whitelist
+file`) before its `-i`: it may read files from disk and nothing else.
+It's an *input* option, so it has to come before `-i`, not after. The
+test `ffmpeg_reads_library_files_from_disk_only` points a playlist at a
+local listener and checks nothing connects.
+
+**Gotcha:** a video that won't decode (AV1, for one, in this `ffmpeg`
+build) still plays its sound. The picture area says why
+(`picture_error`) instead of failing the whole song.
+
+**Gotcha:** with a tempo change, the `Sink`'s position isn't the song's.
+`position()` multiplies by the speed and `seek()` divides by it, so
+everything outside the player (the progress bar, the CD+G and video
+frames) works in the song's own time and never needs to know.
+
+### `display.rs` - the singer screen
+
+**Purpose.** What the TV shows. `draw(painter, rect, screen, join)` draws
+one `Screen`: `Picture` (the song's picture, or why there isn't one),
+`UpNext` (singer, song, countdown) or `Idle` (the next few singers and
+the music playing). The same function draws the small preview in the
+operator's window, so what the operator sees is what the room sees.
+
+`join` is the phone room's QR code texture, if a room is open and the
+host wants it shown. It's drawn in a corner of the `UpNext` and `Idle`
+screens, never over a song's picture.
+
+`night.rs` shows the singer screen in a separate egui viewport (a second
+OS window), which the operator drags onto the TV and makes fullscreen.
+
+### `night.rs` - the operator's controls
+
+**Purpose.** Ties the rotation, the player, the singer screen, the music
+and the phones together, and draws the operator's controls: the
+transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
+
+**`Night::background`, every frame:**
+
+1. Handle player events (`player.poll()`): a song started, ended or
+   failed. A failed song goes back into its singer's queue with a
+   message for the operator.
+2. Run the auto-advance countdown, if one is set.
+3. Preload the next song.
+4. Upload the newest picture as a texture.
+5. `music_tick` - fade the background music out for a song and back in
+   afterwards. A karaoke song waits (`deferred`) until the music has
+   faded, so the two never collide.
+6. `phones_tick` - let `Phones` handle what phones sent and send what
+   changed (see the next chapter).
+7. Save the show if it changed, and draw the singer screen if it's open.
+
+**Gotcha:** music only plays while someone could hear it on purpose:
+while the Host screen is showing or the singer screen is open
+(`host_visible || self.screen_open`). Leaving Host mode on while making
+karaoke files in the editor shouldn't start music in the background.
+
+### Background music: `music.rs` and `mediactl.rs`
+
+**`music.rs` - from the host's own folders.** `MusicLibrary::start` scans
+and watches the music folders on a thread of its own. `Shuffle` deals
+tracks out in shuffled order, each once before any repeats, and is
+seeded from the clock (`Shuffle::with_seed` gives tests a fixed order).
+The fades live in `night.rs`.
+
+**`mediactl.rs` - or from the app already playing.** The other music
+source: Spotify, Apple Music or a browser tab, controlled through the
+operating system's own media controls. A private `trait Backend` has one
+implementation per system, each in a `#[cfg(...)]` module: MPRIS over
+D-Bus plus the PulseAudio/PipeWire mixer on Linux, the System Media
+Transport Controls plus WASAPI on Windows, and AppleScript for Spotify
+and Music on macOS. `OtherApps` runs the backend on its own thread,
+because system calls can be slow (AppleScript especially) and the UI
+must never wait on them. It only touches apps that were playing when a
+song started, and only resumes what it paused itself.
+
+**Rust worth noticing:** *one interface, a different body per system.*
+`backend()` exists once per `#[cfg(target_os = ...)]` module and returns
+a `Box<dyn Backend>`. The code using it never mentions an operating
+system. A fourth `#[cfg(not(any(...)))]` version returns an error, so
+the crate still compiles on other systems.
+
+### The songbook: `songbook.rs`, `pdf.rs`; and `zipread.rs`
+
+**`songbook.rs`** turns a `LibraryIndex` into `Entry`s and writes them as
+a printable PDF (`pdf()`) or a single web page with search (`html()`).
+Every song shows its number, the same number a guest can write on a
+request slip. The web page escapes every name it writes, because song
+names come from file names, and file names come from anywhere.
+
+**`pdf.rs`** is a small PDF writer: text, lines and gray levels, which
+is all the songbook needs. The DejaVu fonts are compiled into the app
+with `include_bytes!` and embedded whole in each PDF. Text is written by
+glyph number (`Identity-H`), with a `ToUnicode` map so the PDF stays
+searchable and copyable.
+
+**`zipread.rs`** reads MP3+G zips: it lists entries from the zip's
+central directory and extracts one, stored or deflated. Entries are only
+ever extracted into memory, never onto disk, with a size cap
+(`MAX_ENTRY`), so a hostile zip can't write files anywhere.
+
+## Host Mode: Phone Requests
+
+Guests scan a QR code, search the song list on their phone and put
+themselves in line. That needs three programs working together:
+
+```
+ guest's phone                    the relay                      the host's computer
+ (relay/src/phone/)               (relay/src/worker.js)          (src/host/)
+
+ phone.js  ── WebSocket ──>  Worker + one "Room"  <── WebSocket ──  relay.rs (RelayLink)
+ (browser)  <──────────────  Durable Object per   ──────────────>   phones.rs (Phones,
+                             room: routes sealed                     RoomLogic)
+                             messages, reads none                    -> rotation.rs (Show)
+```
+
+- **The phone page** is a small web page (HTML, CSS and plain
+  JavaScript, no framework) that the relay serves.
+- **The relay** is a Cloudflare Worker. Phones and the desktop both
+  connect *out* to it, so guests can be on any network (mobile data
+  included) and the host never has to open a port on their router.
+- **The desktop** is the only authority. A phone can only *ask*; every
+  request is checked in `phones.rs` and applied through the same
+  `Show` methods the operator's buttons use.
+
+Everything between the phones and the desktop is **end-to-end
+encrypted**: the relay passes along messages it can't read. SECURITY.md
+has the full threat model, including what this design deliberately
+doesn't protect against.
+
+With no internet, there's a second way: **local-only mode**, where the
+desktop app *is* the relay, for phones on its own Wi-Fi (`local.rs`,
+below). Everything else in this chapter works the same in both modes.
+
+### Two layers of messages: `protocol.rs`
+
+**Purpose.** Defines every message, in two layers:
+
+- **The envelope**, which the relay reads: who a message is for, plus
+  sealed (encrypted) text. `FromRelay` is what the relay tells the
+  desktop (`Hello`, `Join`, `Leave`, `Msg`), and `ToRelay` is what the
+  desktop tells it (`To` one phone, `All` phones, `Kick`, `Close`).
+- **The messages inside the sealed text**, which only the desktop and the
+  phones can read: `FromPhone` (`Hello`, `Queue`, `Remove`, `Move`,
+  `Away`, `Library`) and `ToPhone` (`Welcome`, `Refused`, `Rotation`,
+  `You`, `Ack`, `Library`, `LibrarySame`, `LibraryChanged`, `Bye`).
+
+Both layers are versioned. `VERSION` is the inner protocol (a phone says
+which one it speaks in its `Hello`, and gets `Refused` with
+`Why::Version` if it doesn't match), and `RELAY_PROTO` is the
+envelope's (checked when the relay says hello).
+
+Also here: `clean_name`, which every guest name (and every singer name,
+through `rotation.rs`) goes through: control and invisible formatting
+characters removed (they could reorder text on the TV or hide things),
+spaces collapsed, at most 40 characters. And `to_one`, which splits a
+big message (like the song list) into pieces of `MAX_PART` (256 KB),
+because the relay won't pass on anything near a megabyte.
+
+**Rust worth noticing - serde does the parsing:**
+
+- `#[serde(tag = "t", rename_all = "kebab-case")]` on `FromPhone` means
+  `FromPhone::Queue { r, song }` is the JSON
+  `{"t":"queue","r":"...","song":12}`. Parsing a message and checking its
+  shape are one step: anything that doesn't fit an enum variant is a
+  parse error, and `Phones::tick` ignores it.
+- `#[serde(other)] Unknown` on `FromRelay` catches any message type a
+  newer relay might add, so an old app keeps working instead of
+  dropping the connection.
+- `#[serde(untagged)]` on `ToRelay` writes each variant as just its
+  fields (`{"kick":"..."}`), with no type tag, which is the shape the
+  relay expects.
+
+### `e2e.rs` - the encryption
+
+**Purpose.** Seals and opens messages with AES-256-GCM under the **room
+key**.
+
+**How the keys work:**
+
+- When the host opens a room, `new_secret()` and `new_key()` each make
+  32 random bytes from the operating system (`getrandom`).
+- `room_id(secret)` is the first 22 characters of the SHA-256 hash of
+  the secret, in base64url. The room ID is public (it's in the link);
+  the secret never leaves the desktop. When the desktop connects, it
+  sends the secret, and the relay checks that it hashes to the room ID.
+  So only the desktop can host its room, and the relay needs no
+  accounts or storage to check that.
+- The **key** goes in the QR link after `#`:
+  `https://<relay>/r/<room>#k=<key>`. Browsers never send the part after
+  `#` to the server, so the relay never sees the key.
+- `RoomCrypto::seal(dir, plain)` makes a fresh random 12-byte nonce and
+  returns `base64url(nonce || ciphertext+tag)`. The *associated data*
+  is `"<room>|h"` for messages from the desktop and `"<room>|g"` for
+  messages from a phone (`Dir::FromHost`/`Dir::FromGuest`). That data
+  isn't secret, but the tag covers it, so a message can't be replayed
+  into another room or bounced back in the other direction.
+- `token_hash` - a guest's token is stored only as a SHA-256 hash, so
+  `host-phones.json` alone can't be used to pose as a guest.
+
+`phone.js` does the same with the browser's Web Crypto API. The two
+implementations must agree byte for byte; the end-to-end browser test
+(`relay/test/phone-e2e.mjs`) is what checks that.
+
+`Codec` wraps the choice: `Codec::Sealed` (a `RoomCrypto`, for a relay
+room) or `Codec::Plain` (local-only mode, where messages are only
+base64url-encoded, because browsers don't offer Web Crypto on plain
+`http://` pages). Because a plain message isn't valid sealed text, a
+relay room can never accept one.
+
+### `relay.rs` - the desktop's connection
+
+**Purpose.** One WebSocket from the desktop to the relay, on its own
+`host-relay` thread. It knows nothing about guests or songs; it moves
+envelopes and reports what happened.
+
+**Key items:**
+
+- `RelayLink::start(base, room, secret, repaint)` spawns the thread and
+  returns a handle with `send(ToRelay)`, `poll() -> Vec<LinkEvent>`
+  (`Online`, `Offline`, `Join`, `Leave`, `Msg`) and `status()` (a
+  `LinkStatus`, for the light on the Phones button). Dropping the handle
+  stops the thread.
+- `run` is the reconnect loop. After a failure it waits with
+  exponential backoff (0.5 s doubling to 15 s, plus up to 250 ms of
+  random jitter so many apps don't retry in step). If the relay
+  *refuses* (wrong version, bad secret), it waits a minute instead.
+- `session` is one connected session. tungstenite's WebSocket is
+  blocking, so the socket has a 40 ms read timeout (`POLL`). Each pass
+  of the loop sends everything waiting in the channel, sends a ping
+  every 25 s, then reads for at most 40 ms. Seventy seconds of silence
+  means the link is dead.
+- `test_relay(url)` - the **Test connection** button: checks the relay's
+  `/health` answer, then opens a real phone-style WebSocket to a
+  throwaway room.
+
+**Gotchas:**
+
+- **Messages sent while offline are dropped**, not queued. That's
+  deliberate: when the link comes back, `Phones` treats every phone as
+  new and sends everyone their full state anyway.
+- Playback never waits on any of this. Losing the internet only pauses
+  phone requests.
+
+### `local.rs` - local-only mode: the app is the relay
+
+**Purpose.** For a party with no internet: the app serves the phone page
+and the phones' WebSockets itself, on the local network. `LocalServer`
+has the same `send`/`poll`/`status` as `RelayLink` and produces the same
+`LinkEvent`s, so `phones.rs` drives either one the same way, and it
+speaks the relay's side of the envelope to the phones, so the only
+change `phone.js` needed was to skip encryption for a `#local` link.
+
+**How it works:**
+
+- `LocalServer::start(ip, port, room, repaint)` runs a listener thread
+  (`host-local`) that opens the port (retrying, and reporting a busy
+  port in the status) and accepts connections, one thread per
+  connection (`host-local-conn`), up to `MAX_CONNECTIONS`.
+- `serve` reads the request head (at most 8 KB, within 5 seconds), and
+  answers `GET` for a fixed list of paths: the phone page for *this*
+  room only, its script, style and icon (built in with `include_str!`
+  from `relay/src/phone/`), and the WebSocket. There's no file system
+  access at all, so there's nothing to traverse. Before any of that, the
+  request's `Host` header must be this server's own `ip:port`, or the
+  answer is a 421. That stops *DNS rebinding*: a web page elsewhere that
+  points its own name at this computer can make the browser send it
+  requests, but they carry that name in `Host`, not this address.
+  `same_room` compares the room ID from the path in constant time, so how
+  long a wrong guess takes says nothing about how close it was.
+- `guest` checks the WebSocket request (including that its `Origin` is
+  `http://` plus that same address, so another website a guest has open
+  can't connect),
+  answers the handshake with `tungstenite::handshake::derive_accept_key`,
+  then hands the socket to tungstenite with
+  `WebSocket::from_partially_read`. From there `guest_loop` is the
+  relay's per-phone logic in Rust: a 16 KB message cap, a token bucket,
+  pings, and `{"t":"closed"}` / close codes 4001 and 4003 that the
+  phone page already understands.
+- `lan_addresses` lists this computer's IPv4 addresses (the `if-addrs`
+  crate), and `pick_address` chooses one: the host's pick, else the
+  address the default route uses (`default_route_ip`, a UDP "connect"
+  that sends nothing), skipping virtual adapters such as Docker's. Left
+  to itself it prefers a private address (`is_private_address`: 10.x,
+  172.16-31.x, 192.168.x, link-local, a carrier's 100.64-127.x), and only
+  then a public one, which would put the page on the internet rather
+  than just the Wi-Fi. The Phones settings warn when the address in use
+  is public.
+
+**The link is the key.** A local link is
+`http://<address>:<port>/r/<room>#local`. There's no encryption key in
+it, and `#local` tells the page to use `Codec::Plain`'s format. The
+room ID (22 characters from a 256-bit secret) is what lets a phone in.
+
+**Switching during an outage.** `Phones::switch_to_local` keeps the relay
+room in `PhonesFile::relay_room` and opens a local one; `back_to_relay`
+restores it, so the code on the tables works again. Guests join again
+each time (their tokens are stored per web address, so a phone is a new
+guest on the other code), and their names match singers already in the
+show, which is what sends them to "Waiting to be let in" rather than
+taking over those singers on their own.
+
+**Gotcha:** the server binds to the chosen address only, not every
+network the computer is on. If that address changes (a new Wi-Fi), the
+next `Phones::update_lan` notices within 10 seconds and starts the
+server again on the new one, and the QR code changes with it.
+
+### `phones.rs` - the room, the guests and the rules
+
+**Purpose.** Everything about what phones may do, in two layers:
+
+- **`RoomLogic`** - the rules, with no network and no encryption. It
+  takes messages that are already opened and returns `Out`s to send:
+  `Out::Send(To, ToPhone)` (to one connection or all of them) or
+  `Out::Kick(conn)`. Being pure is what makes the rules testable.
+- **`Phones`** - the room as the Host screen runs it: the `SavedRoom`
+  (relay address or local port, secret, key), the link to the phones (a
+  `Link` enum: `Link::Relay(RelayLink)` or `Link::Local(LocalServer)`),
+  the `Codec`, and saving `host-phones.json` so a restart reopens the
+  same room. The QR codes printed for the tables keep working.
+
+**Guests.** A `Guest` has an ID, a token hash, a name, an optional
+`singer` (their `SingerId` in the `Show`), and a `GuestState`: `In`,
+`Pending { claims }` (waiting for the host), `Declined` or `Kicked`. A
+guest and a singer are different things: a phone becomes a singer when
+it's let in, a singer the host added by hand has no phone, and "This is
+really..." (`RoomLogic::link`) joins the two.
+
+**`RoomLogic::handle`, for each message:**
+
+1. Rate limit: every connection has a token bucket (bursts of 20, then
+   2 a second). Over the limit, a request gets `Ack` with `Why::Slow`.
+2. `Hello` - a returning guest proves who they are with their token; a
+   new one sends a name (`hello`). The name is cleaned and must not be
+   taken. If it matches a singer the host already added, the guest
+   waits as `Pending { claims: Some(..) }`: only the host can link a
+   phone to an existing singer, or anyone could take over someone
+   else's songs by typing their name.
+3. `Queue`, `Remove`, `Move`, `Away` go through `request`, which:
+   - ignores a request ID longer than 64 characters;
+   - answers a request ID it has seen before with the same answer, but
+     doesn't apply it twice (phones resend after a dropped connection,
+     so this must be safe);
+   - only applies it for a guest who is `In`, to that guest's own
+     singer (`singer_for`, which re-adds the singer if a "New night"
+     removed it);
+   - checks ownership: `Remove` and `Move` only work on the guest's own
+     entries (`Why::NotYours`).
+4. `Library` - sends the song list, unless the phone already has this
+   version. The list is tab-separated lines (`number`, `artist`,
+   `title`, `disc ID`; never file paths), gzipped if the phone can unpack
+   gzip, and its version is a hash of the text. A phone can ask for it
+   at most once every 10 seconds.
+
+**`refresh`, every frame:** builds the `Rotation` (names only: guests
+never see other people's songs) and each connected guest's `You`, and
+sends them only if they differ from what was last sent
+(`sent_rotation`, `sent_you`). Most frames send nothing.
+
+**`Phones::tick`, every frame** (from `Night::background`): make sure the
+link is running while a room is open; turn each `LinkEvent` into
+`RoomLogic` calls, opening sealed messages on the way in; tell phones
+when the library changes; `refresh`; seal and send everything; save
+`host-phones.json` if it changed.
+
+**Rust worth noticing:**
+
+- **A closure as a parameter.** `request` takes
+  `apply: impl FnOnce(&mut Self, GuestId, SingerId, &mut Show) -> Result<(), Why>`.
+  All the shared checking (IDs, duplicates, who the guest is) happens
+  once in `request`, and each message type passes in only the part
+  that's different. `FnOnce` says the closure runs at most once, which
+  is all `request` needs.
+- **Testing without a network.** The tests drive `RoomLogic` through a
+  small helper struct (`T`) with a fake clock (`now` moves forward by
+  hand), so rate limits and duplicate requests can be tested exactly.
+  The tests that need a real relay (`host_a_room_for_a_browser_test`,
+  and `real_relay_routes_between_host_and_phones` in `relay.rs`) are
+  marked `#[ignore]` and read the `ABYSSAL_TEST_RELAY` environment
+  variable.
+
+**Gotchas:**
+
+- `Phones::close` forgets the guests, and a new room gets a new secret
+  and key, so the old QR code stops working.
+- `RoomLogic::new_night` (called by "New night") keeps the room open but
+  forgets guests whose phones aren't connected. Without it, last week's
+  names would stay taken forever.
+
+### `phones_ui.rs`, `qr.rs` and `cloudflare.rs`
+
+**`phones_ui.rs`** draws the host's side: the **📱 Phones** button with
+its status light and waiting count, the Phones window (the QR code,
+letting guests in, each guest's menu) and the Phones tab of Host
+settings (which relay to use). The slow jobs here, Test connection and
+the Cloudflare setup, use a small `Job` type: an `Arc<Mutex<JobState>>`
+that a thread fills in and the UI reads each frame. It's the same
+background-job pattern described in "How the Modules Talk".
+
+**`qr.rs`** - `image(text)` turns the room's link into an
+`egui::ColorImage` with the `qrcodegen` crate, with the four-module
+white border QR readers need. `night.rs` keeps it as a texture, made
+again only when the link changes.
+
+**`cloudflare.rs` - one-click relay.** Puts the relay on the host's own
+Cloudflare account through Cloudflare's HTTP API, using `ureq`:
+find the account, upload the Worker and its Durable Object, turn on its
+`workers.dev` address (or attach a custom domain), then wait until it
+answers `test_relay`. The relay's files are compiled into the app with
+`include_str!` (`RELAY_MODULES`), so the app uploads exactly the code in
+`relay/`, and the test `the_built_in_relay_matches_the_repo` checks
+they're the same. The API token is kept in the system's password store
+with the `keyring` crate (`save_token`, `load_token`, `forget_token`),
+never in a settings file.
+
+**Rust worth noticing:** the deploy's tests run against a fake
+Cloudflare: `mock()` starts a tiny HTTP server on `127.0.0.1:0` (port 0
+means "any free port") that answers from a closure and records every
+request. `deploy_checked` takes the final "does it answer?" check as a
+parameter (`check: &dyn Fn(&str) -> Result<String, String>`), so tests
+can pass one that doesn't need the real internet.
+
+### The relay: `relay/src/worker.js`
+
+**Purpose.** Routes sealed messages between one desktop and its phones,
+and serves the phone page. It's about 300 lines of JavaScript, and
+relay/README.md describes it for people running their own.
+
+**How it works:**
+
+- The Worker's `fetch` handles plain requests: `/health`, the phone page
+  at `/r/<room>` (sent with a strict Content-Security-Policy), its
+  script and style under `/p/`, and the service worker. A WebSocket
+  request to `/ws/<room>` goes to that room's **Durable Object**: a
+  small object Cloudflare keeps one copy of per name, so the desktop
+  and every phone in a room reach the same one.
+- `Room` uses the **WebSocket Hibernation API** (`ctx.acceptWebSocket`).
+  Cloudflare can unload the object between messages while keeping the
+  sockets open, so an idle room costs nothing. Anything that must
+  survive that goes in the socket itself: each phone's connection ID
+  and IP address are stored with `serializeAttachment`, and sockets are
+  found again by *tags* (`"host"`, `"guest"`, `"c:<id>"`).
+- The relay gives each phone its connection ID (`randomId`). Phones
+  can't choose one, so one phone can't pose as another.
+- Limits: 16 KB per phone message, 150 phones per room, 60 from one IP
+  address, and a token bucket per phone. When the desktop's last
+  connection closes, phones are told, and an alarm closes the room 15
+  minutes later.
+
+### The phone page: `relay/src/phone/`
+
+`index.html`, `phone.css` and `phone.js`, plus `sw.js` and an icon.
+`phone.js` is organized in sections marked `// ---- ... ----`:
+
+- **Room, key and what's saved** - reads the key from `location.hash`
+  and keeps it, the guest's token and the outbox in `localStorage`, so
+  a reload rejoins as the same guest.
+- **Encryption** - `seal`/`open` with Web Crypto, matching `e2e.rs`.
+  For a `#local` link with no key, on an `http` page, `PLAIN` is true and
+  they only base64url-encode (`Codec::Plain` on the desktop).
+- **Search** - `normalize`, a copy of `search.rs`'s folding (including
+  the look-alike letters), so the phone finds what the app would.
+- **The saved song list** - kept in IndexedDB, so search works
+  instantly, offline and on a weak signal. Only a version check goes
+  over the network when nothing changed.
+- **The outbox** - every request gets a unique ID and waits in
+  `localStorage` until the desktop's `Ack` arrives. If the connection
+  drops, it's sent again on reconnect, and the desktop's duplicate
+  check in `request` makes resending safe.
+- **Views** - every piece of text goes on the page with `textContent`,
+  never `innerHTML`, so a song or guest name can't inject markup. The
+  relay's Content-Security-Policy would block injected script anyway.
+
+`sw.js` is a service worker: it fetches the page from the network first
+(so updates arrive) and falls back to its saved copy, so reopening the
+tab works with no signal at all. (Browsers only run service workers on
+`https` pages, so in local-only mode there's none; the song list and the
+outbox are still saved.)
+
+**Gotcha:** the phone page and the desktop speak a protocol that must
+match. If you change a message in `protocol.rs`, change `phone.js` too,
+and bump `VERSION`/`PROTOCOL` if old pages can't understand the new
+messages. There's a recipe for this in "How-To Recipes".
+
 ## How the Modules Talk
 
 The previous three chapters covered every module on its own. This one
@@ -3066,9 +3986,10 @@ work and the UI stay in sync.
 
 ### The dependency graph
 
-`main.rs` depends on all 26 other modules (it declares every one of them
-as `mod ...;`). Everything *below* `main.rs` forms a clean, acyclic,
-6-layer graph - no module ever depends on one above it. (Doc-comment
+`main.rs` depends on every other module (it declares each one as
+`mod ...;`, including `host` and the test-only `test_support`).
+Everything *below* `main.rs` forms a clean, acyclic, 6-layer graph - no
+module ever depends on one above it. (Doc-comment
 links like ``[`crate::export::Palette`]`` aren't dependencies and aren't
 counted.)
 
@@ -3087,6 +4008,7 @@ Layer 2 (depend only on Layers 0-1):
   align   -> ctc, model_assets, onnxrt
   checks  -> cdg, font, lyrics
   export  -> cdg, font, lyrics
+  host    -> audio, cdg_decode, ffmpeg_path   (the whole host/ folder)
   mdx     -> onnxrt, stft
 
 Layer 3 (depend only on Layers 0-2):
@@ -3134,6 +4056,22 @@ to miss just from reading each file's own module doc:
   inside its own `#[cfg(test)]` module (a regression test building a
   realistic `LyricLine`/`TimedLine` fixture), not something the real
   drag-resolution math depends on.
+- **`host/` is a whole folder that only touches the editor in a few
+  places.** All 30 of its modules together use just `audio.rs` (to
+  decode audio), `cdg_decode.rs` (to play CD+G) and `ffmpeg_path.rs` (to
+  run `ffmpeg` for video), all from `host/player.rs`, plus, for "Open in
+  the editor", the editor's Recent list (`recent.rs`, from `host/mod.rs`)
+  and `project.rs`'s file extension (from `host/to_editor.rs` and
+  `host/library.rs`), and, to play projects and lyrics files, `main.rs`'s
+  `render_for_host` (from `host/player.rs`), the one place host code
+  calls into `main.rs`. (`cdg.rs` and
+  `zipfile.rs` show up in its tests only, to build sample files.) No
+  editor module depends on `host/`, which is what lets
+  `--no-default-features` leave it out completely. Inside the folder,
+  `mod.rs` owns `night.rs` and the library thread, `night.rs` owns the
+  rotation, player, music and `phones.rs`, and the pure-logic modules
+  (`rotation.rs`, `naming.rs`, `search.rs`, `protocol.rs`) depend on
+  nothing with a thread or a window.
 - **`lyrics.rs`, `cdg.rs`, `ctc.rs`, and `stft.rs` are true leaves** -
   each has zero dependencies on anything else in this crate, which is
   exactly why each is simple to unit-test with synthetic inputs and no
@@ -3208,7 +4146,22 @@ it's worth being able to tell them apart:
    Rust thread at all), piped to over stdin and read from stdout/stderr
    - `video.rs`'s encode loop and background-video decoder, and
    `vocals.rs`'s `encode_via_ffmpeg`, all go through `ffmpeg_path::command()`
-   and standard `std::process` plumbing.
+   and standard `std::process` plumbing. Host mode's player
+   (`host/player.rs`'s `VideoStream`) runs one too, to decode karaoke
+   videos into frames.
+4. **Host mode's long-lived threads.** Unlike the one-shot jobs above,
+   these run for as long as Host mode is on: the library thread
+   (`host/worker.rs`), the music folder watcher (`host/music.rs`), the
+   media-controls thread (`host/mediactl.rs`) and the relay connection
+   (`host/relay.rs`) or, in local-only mode, the local server and a
+   thread per phone (`host/local.rs`), plus short-lived song loaders,
+   key changers (`host-key`, running `host/keyshift.rs`) and `ffmpeg`
+   frame readers in `host/player.rs`. Each is owned by a handle on the UI
+   thread whose `Drop` stops it. They hand results over through
+   channels (`std::sync::mpsc`) or a shared `Arc` snapshot, and call a
+   repaint callback (a boxed closure wrapping `ctx.request_repaint()`)
+   when there's something new. The UI thread alone owns and changes the
+   state (the show, the guests), so that logic needs no locks at all.
 
 ### Keeping the UI in sync with background work
 
@@ -3228,7 +4181,7 @@ unrelated user interactions.
 
 ## Deep Dives
 
-Seven end-to-end walkthroughs - following one real user action all the
+Eight end-to-end walkthroughs - following one real user action all the
 way through the system, across whatever files it actually touches,
 rather than describing one file in isolation. Each assumes you've read
 the relevant file-level chapters above; these are about the *sequence*,
@@ -3432,6 +4385,71 @@ poll_combined_export` applies the final `Vec<ExportOutcome>` to the
 status bar once the thread signals completion - each output succeeds or
 fails independently, so a missing `ffmpeg` (video export) doesn't stop
 the `.cdg`/`.lrc` outputs that don't need it.
+
+### A song request, from a phone to the TV
+
+A guest named Sam is on the venue's Wi-Fi, has scanned the QR code, and
+taps **Add** on song 1234. Here's everything that happens, across three
+programs.
+
+1. **On the phone (`phone.js`).** `request` gives the message a fresh
+   request ID (`newId`) and puts `{t: "queue", r, song: 1234}` in the
+   outbox, saved in `localStorage` so a reload or lost signal doesn't
+   lose it. **My songs** shows it straight away, marked "Waiting to
+   send". `flushOutbox` seals each waiting message with the room key (`seal`, Web Crypto
+   AES-GCM, associated data `"<room>|g"`) and sends `{d: "<sealed>"}`
+   over the WebSocket.
+2. **At the relay (`worker.js`, `Room.webSocketMessage`).** The message
+   is from a guest socket, so the relay checks its size and Sam's token
+   bucket, then forwards `{t: "msg", c: "<Sam's connection>", d}` to the
+   desktop. The relay adds the connection ID from the socket's own
+   attachment, not from anything the phone sent. It never sees inside
+   `d`.
+3. **On the desktop's relay thread (`relay.rs`, `session`).** The read
+   returns the text. It parses as `FromRelay::Msg`, becomes
+   `LinkEvent::Msg { conn, sealed }` on a channel, and the thread calls
+   the repaint callback so egui draws a frame soon even if nobody is
+   touching the mouse.
+4. **On the UI thread, next frame (`Phones::tick`).** `link.poll()` hands
+   over the event. `RoomCrypto::open(Dir::FromGuest, ..)` checks the tag
+   and decrypts, and serde turns the JSON into `FromPhone::Queue`. Bad
+   key, damaged text or an unknown message type: ignored, with a note
+   for the host.
+5. **The rules (`RoomLogic::handle` -> `request`).** The connection's
+   rate limit, then `request`: a new request ID, Sam is `In`, and
+   `singer_for` finds Sam's singer. The `Queue` closure checks that
+   requests aren't paused and Sam isn't adding songs too fast, looks up
+   number 1234 in the phone song list's `by_number` map, and calls
+   `show.queue_song`, the same method behind the operator's own
+   "Queue for…" menu. The answer, `Ack { r, ok: true }`, is remembered under Sam's
+   request ID, so if the phone sends it again after a reconnect, it gets
+   the same answer and nothing is queued twice.
+6. **Telling everyone (`refresh`, same frame).** The rotation changed,
+   so every phone gets a new `Rotation` (names only), and Sam gets a new
+   `You` with the song in it. `Phones::send_out` seals each with
+   `Dir::FromHost` and hands them to the relay thread, which sends them
+   on its next pass, within 40 ms.
+7. **Back on the phone.** The `Ack` takes the request out of the outbox,
+   and the `You` message redraws **My songs**. The line-up tab shows
+   Sam's place.
+8. **The show saves itself** (`Night::background` -> `save_if_changed`
+   -> `showfile::save`), so a crash now wouldn't lose Sam's song.
+9. **Sam's turn.** When the operator presses **▶ Start next singer** (or
+   the auto-advance countdown ends), `Night::start_next` calls
+   `show.start_next()`, then `play_current` asks the `Player` to play the
+   file. It was probably preloaded while the previous singer sang. The
+   singer screen switches from `Screen::UpNext` to `Screen::Picture`,
+   and every phone's line-up shows Sam singing.
+
+Two things make this robust. The phone keeps the request until the
+desktop confirms it (the outbox), and the desktop makes resending
+harmless (the request-ID check in step 5). If the Wi-Fi drops after step
+1, after step 3 or after step 5, the request arrives exactly once.
+
+In local-only mode the path is the same, minus the internet: step 1
+base64url-encodes instead of sealing, step 2 happens in the desktop's own
+`local.rs` (`guest_loop`), and step 3's `LinkEvent::Msg` comes from there
+instead of the relay thread.
 
 ## Rust Concepts Used Here
 
@@ -3684,6 +4702,42 @@ you've read the relevant chapters above.
   `ffmpeg_path.rs` gotchas) and in both cases the application code itself
   was entirely correct.
 
+### Add a message to the phone protocol
+
+Say phones should be able to ask for a song to be moved to the end of
+their list. A new phone-to-desktop request touches both ends:
+
+1. **`src/host/protocol.rs`** - add a variant to `FromPhone`, e.g.
+   `ToEnd { r: ReqId, entry: u64 }`. With
+   `#[serde(tag = "t", rename_all = "kebab-case")]`, it arrives as
+   `{"t":"to-end","r":"...","entry":7}`. If it needs a new refusal
+   reason, add it to `Why`.
+2. **`src/host/phones.rs`** - handle it in `RoomLogic::handle`. A request
+   that changes the show goes through `request(conn, &r, now, |me, gid,
+   sid, show| ..., show)`, so it gets the duplicate check and the
+   "only admitted guests, only their own singer" rules for free. Inside
+   the closure, check the entry is the guest's own (copy `Move`'s
+   `show.find_entry(entry)` match) and call the `Show` method that does
+   the work.
+3. **Tests** - add one to `phones.rs`'s tests with the `T` helper:
+   join a guest, queue two songs, send the new message, check the order
+   with `songs_of`, and check another guest gets `Why::NotYours`.
+4. **`relay/src/phone/phone.js`** - send it with
+   `request({ t: "to-end", entry })` from the place in `renderMine`
+   where the other buttons are built. `request` handles the outbox and
+   resending; `onAck` shows a toast if the desktop says no (add a line
+   for any new `Why` to `WHY_TEXT`).
+5. **Versions** - an old desktop that doesn't know `to-end` can't parse
+   the message and ignores it, so the phone would wait forever. If the
+   new page could meet an old app, bump `VERSION` in `protocol.rs` and
+   `PROTOCOL` in `phone.js` together, so the mismatch is reported
+   clearly instead.
+6. **Run it for real** - `cargo test`, then the browser test
+   (`relay/test/phone-e2e.mjs`, steps at the top of the file) against a
+   local relay (`cd relay && npx wrangler dev`).
+
+The relay needs no change: it never looks inside messages.
+
 ## Build, Test, CI & Release
 
 **Local build.** `cargo build --release` / `cargo test` / `cargo run
@@ -3707,9 +4761,26 @@ compiled `.exe`'s own PE resources (see the Rendering & Output chapter -
 this is separate from `cargo packager`'s own, installer-only icon
 config).
 
+**Host mode is a Cargo feature.** `host` is on by default, so `cargo
+build` and `cargo test` include it. `cargo build --no-default-features`
+builds the editor alone, and `cargo test --no-default-features` runs
+the editor's tests alone - worth running after any change to `main.rs`
+near a `#[cfg(feature = "host")]`, since that's where the two builds
+can drift apart.
+
+A few Host mode tests need a relay running and are marked `#[ignore]`:
+start one locally (`cd relay && npx wrangler dev`), then run them with
+`ABYSSAL_TEST_RELAY=http://127.0.0.1:8787 cargo test -- --ignored`.
+`relay/test/phone-e2e.mjs` drives the real phone page in headless
+Chromium against a room hosted by the real desktop code; the steps are
+at the top of that file. It runs against local-only mode too
+(`ABYSSAL_TEST_RELAY=local`, no relay needed), where it also checks the
+page really is an insecure one, as on a phone.
+
 **CI** (`.github/workflows/ci.yml`) runs on every push/PR: one job across
 all 3 platforms (`cargo fmt --check`, `cargo clippy --all-targets -D
-warnings`, `cargo test`, `cargo build --all-targets`), plus a separate
+warnings`, `cargo test`, `cargo build --all-targets`, then clippy and
+`cargo test` again with `--no-default-features`), plus a separate
 `cargo audit` job checking `Cargo.lock` against the RustSec advisory
 database.
 
@@ -3881,6 +4952,14 @@ before it, not an arbitrary choice):
     of them are *about*.
 12. **`codex.rs`, `build.rs`, `scripts/build-ffmpeg.sh`** - tooling and
     meta-concerns, read whenever you need them rather than up front.
+13. **Host mode, any time after step 5** - it barely touches the editor.
+    Start with `host/mod.rs` and `night.rs` for the shape, read
+    `rotation.rs` (the pure logic) closely, then `worker.rs` and
+    `player.rs` for the threads. For phone requests: `protocol.rs` ->
+    `e2e.rs` -> `phones.rs` -> `relay.rs`, then `relay/src/worker.js`
+    and `relay/src/phone/phone.js`, and finish with the "A song request,
+    from a phone to the TV" Deep Dive. `local.rs` makes sense last: it's
+    `worker.js` again, in Rust.
 
 If you're arriving to fix one specific kind of bug rather than learn the
 whole codebase, it's faster to start from whichever Deep Dive matches
@@ -4261,6 +5340,12 @@ In `src/main.rs`: `Forest,` added to `enum ColorPreset`; then
 
 Only items actually grounded in something seen in the real code or its
 own comments - not invented wishlist items.
+
+- **Host mode's "Abyssal's shared relay" option is greyed out** -
+  `host/phones.rs`'s `SHARED_RELAY` is `None`, so hosts must use their
+  own Cloudflare account or their own relay. Running a shared relay is
+  an operations question more than a code one (`relay/wrangler.toml`'s
+  optional `[[ratelimits]]` block exists for exactly that case).
 
 - **`main.rs::resolved_with_indices` duplicates `lyrics::resolve_timing_
   with_settings`'s sort-and-chain logic** rather than calling it,

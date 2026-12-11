@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>In Host mode, Abyssal CDG Creator can pause Spotify or Apple Music while someone sings and play them again afterwards. It only does this if you choose "My music app" for background music.</string>
+</dict>
+</plist>

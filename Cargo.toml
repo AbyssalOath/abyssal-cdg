@@ -1,6 +1,6 @@
 [package]
 name = "abyssal-cdg"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 # Strictest MSRV among dependencies (egui/eframe 0.37) - see
 # BUILD_TROUBLESHOOTING.md.
@@ -99,6 +99,57 @@ bzip2-rs = "0.1"
 # see model_assets.rs.
 sha2 = "0.10"
 
+# Host mode (beta) only - see src/host/mod.rs and the `host` feature below.
+# Watches the karaoke library folders for added/removed/renamed files
+# (inotify / FSEvents / ReadDirectoryChangesW), with the debouncer merging
+# bursts and pairing rename events.
+notify = { version = "8.2", optional = true }
+notify-debouncer-full = { version = "0.7", optional = true }
+# The library's song table (virtualized rows for 50k+ songs). Already in the
+# build through egui_commonmark, so this adds no new code.
+egui_extras = { version = "0.37", default-features = false, optional = true }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"], optional = true }
+aes-gcm = { version = "0.11", features = ["getrandom"], optional = true }
+# Local-only phone mode: lists this computer's network addresses, so the
+# host can pick the one phones on the Wi-Fi reach.
+if-addrs = { version = "0.15", optional = true }
+base64 = { version = "0.23", optional = true }
+getrandom = { version = "0.3", optional = true }
+qrcodegen = { version = "1.8", optional = true }
+keyring = { version = "4.2", optional = true }
+
+# Host mode only: pausing / fading the music app the host already has open
+# (Spotify, a browser...) around karaoke songs, through the system's own
+# media controls. Linux: MPRIS over D-Bus. Already in the build through
+# rfd's xdg-portal file dialogs, so this adds no new code.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "4.4", optional = true }
+
+# Windows: the system media controls (SMTC) and per-app volume (WASAPI
+# audio sessions). Same version cpal already uses, so only a few more API
+# modules are compiled, no new crate.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", optional = true, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+] }
+
+[features]
+default = ["host"]
+# Host mode (beta): the karaoke player side - song library, playback,
+# singer rotation, background music, songbook and phone requests. On
+# by default since v0.3.5, so release builds include it; users still turn
+# it on in the app (it's opt-in there). `--no-default-features` builds the
+# editor alone, which CI checks too.
+host = ["dep:notify", "dep:notify-debouncer-full", "dep:egui_extras", "dep:tungstenite", "dep:aes-gcm", "dep:if-addrs", "dep:base64", "dep:getrandom", "dep:qrcodegen", "dep:keyring", "dep:zbus", "dep:windows"]
+
 # Only does anything when targeting Windows (see build.rs) - embeds the app
 # icon into the compiled .exe itself, since `cargo packager` only sets the
 # *installer's* icon (see the `icons` key below), not the exe's own PE
@@ -186,6 +237,16 @@ depends = ["libgtk-3-0", "libasound2", "libx11-6", "libxkbcommon0", "libfontconf
 # providing (AMFI's "something is signed" launch requirement, above) - it
 # only removes a same-Team-ID check that was never satisfiable in the
 # first place for an app with no paid Developer ID.
+#
+# `automation.apple-events` (entitlement) + `NSAppleEventsUsageDescription`
+# (merged into the bundle's Info.plist from `info-plist-path`): Host mode's
+# "My music app" background-music option pauses/plays Spotify and Apple
+# Music through AppleScript (see src/host/mediactl.rs). Under the hardened
+# runtime, sending Apple events needs the entitlement, and macOS's "allow
+# Abyssal to control Spotify?" prompt shows the usage text - without it
+# the request is refused outright. Nothing is sent unless the user picks
+# that option.
 [package.metadata.packager.macos]
 signing-identity = "-"
 entitlements = "assets/macos/entitlements.plist"
+info-plist-path = "assets/macos/Info.plist"

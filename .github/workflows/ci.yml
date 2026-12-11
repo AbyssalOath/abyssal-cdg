@@ -35,6 +35,7 @@ jobs:
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
+      # The default build includes Host mode (the `host` feature).
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
@@ -43,6 +44,13 @@ jobs:
 
       - name: cargo build (all targets)
         run: cargo build --all-targets
+
+      # The editor alone, without Host mode, must keep building cleanly.
+      - name: cargo clippy (without Host mode)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+
+      - name: cargo test (without Host mode)
+        run: cargo test --no-default-features
 
   audit:
     name: cargo audit

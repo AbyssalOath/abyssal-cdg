@@ -5,6 +5,12 @@ The full walkthrough of what this app does and how to use it. See
 [docs/INSTALLING.md](docs/INSTALLING.md) for installing, and
 [docs/BUILDING.md](docs/BUILDING.md) for building from source.
 
+This page covers making karaoke files. The app can also **run a karaoke
+night** - song library, singer rotation, singer screen, background music,
+songbook and song requests from phones - in Host mode (beta, off until you turn it on with the
+🎤 Host button). That has its own guide: [HOST_MODE.md](HOST_MODE.md),
+also in the app's Codex.
+
 The very first time you launch the app on a given machine, a one-time
 disclaimer window (the same content as the Codex's "Legal Disclaimer &
 User Responsibility" article - see [DISCLAIMER.md](DISCLAIMER.md)) shows
@@ -979,6 +985,8 @@ it and moves playback to just before it.
 
 ## Known limitations / ideas for extending it
 
+- Host mode (beta) has its own list: see
+  [HOST_MODE.md](HOST_MODE.md#known-limitations).
 - In the `.cdg`, text wider than 48 characters gets clipped - the
   export dialog's checklist flags these lines and can split them for you.
 - The `.cdg` font is a fixed bitmap font covering ASCII and Latin-1

@@ -33,7 +33,10 @@ checks.rs    The export dialog's pre-export checklist: pure checks over the lyri
 audio.rs     Audio decode/playback (rodio + symphonia) and the wall-clock
              play/pause/resume/seek state machine used for tap-to-time - which
              advances at the playback speed (0.5x/0.75x/1x), so taps always
-             record real song time.
+             record real song time. `open_decoder` is the one place audio
+             files are decoded (playback, waveform, auto-align, vocal
+             removal): symphonia reading the file directly, because rodio
+             0.19's own decoder crashes on `.m4a`/MP4 files.
 waveform.rs  Decodes the loaded audio into coarse min/max peak buckets (background
              thread), drawn behind the timeline's bubbles as a visual aid for
              lining up a bubble against an actual vocal onset. The same decode
@@ -87,7 +90,10 @@ cdg.rs       Low-level CD+Graphics packet encoder - the 24-byte packet format, t
              every tile shows and skips writes that wouldn't change anything,
              since every packet costs 1/300s of stream time.
 cdg_decode.rs  A CD+G *decoder* with 5-second checkpoints, for the live preview's
-             ".cdg (exact)" mode - it plays back the very bytes export.rs writes.
+             ".cdg (exact)" mode - it plays back the very bytes export.rs writes -
+             and for Host mode's playback of third-party discs, so it also
+             handles what this app never writes: scroll preset/copy with fine
+             offsets, the transparent color, a solid border, and garbage packets.
 cdg_import.rs  Reads line and word timing back out of an existing `.cdg` file
              (e.g. to redo a censored release uncensored without re-tapping it).
              A `.cdg` holds no text or timestamps, so `extract_timing` follows
@@ -202,6 +208,72 @@ align.rs     Runs a wav2vec2-CTC speech model natively (via `ort`, same as
 ctc.rs       The CTC forced-alignment trellis algorithm and vocab/tokenization
              logic behind align.rs - kept separate so it's unit-tested with
              synthetic emission matrices, no ONNX model needed.
+host/        Host mode (beta) - running a karaoke night. Behind the `host`
+             Cargo feature (on by default; `--no-default-features` builds the
+             editor alone) and opt-in at runtime: nothing in it runs, no thread
+             or file watch, until the user turns it on. User guide: HOST_MODE.md.
+  mod.rs       `HostState`: the on/off prompt, the Host screen, the windows.
+  library.rs   Walks a folder into songs (video, `.cdg` + audio, MP3+G zip, or
+               else an `.abyzl` project or `.lrc`/UltraStar + audio) and skipped
+               entries; per-directory mtimes for quick rescans.
+  naming.rs    File name -> artist / title / disc ID (pure; big table of tests).
+  worker.rs    The library thread: scans, `notify` file watching (set up on its
+               own thread - it walks the whole tree), periodic quick rescans,
+               an hourly deep rescan; publishes an `Arc<LibraryIndex>`, with
+               duplicates marked (`mark_copies`: the copy guests see).
+  cache.rs     The remembered library (`host-library-cache.json`), so a big or
+               network library shows at once and only changed folders are read.
+  netfs.rs     Is this folder on a network share? (mountinfo / mount / UNC).
+  store.rs     Stable song numbers and hand-fixed names (`host-library.json`).
+  search.rs    Normalized search keys and query matching.
+  ui.rs        The library view and Host settings' folder list.
+  to_editor.rs "Open in the editor": a song's project (same name beside it, or
+               a recent one with the same artist/title), or its `.cdg` + audio.
+  rotation.rs  The singer rotation (pure): five styles, turns, away, history.
+  showfile.rs  Saves tonight's show (`show.json`) after every change.
+  player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
+               video through the bundled ffmpeg, audio through rodio; key and
+               tempo changes swapped in mid-song. Projects and lyrics files
+               are rendered to CD+G by `render_for_host` in main.rs (the same
+               steps as an export's CD+G, lead-in included).
+  keyshift.rs  Key change and tempo: a phase vocoder (identity phase locking)
+               plus a windowed-sinc resampler, over the song's whole audio on
+               a background thread. Remembered per singer and song in rotation.rs.
+  display.rs   The singer screen window (lyrics, "Up next", countdown).
+  night.rs     The operator's controls tying rotation, player and display
+               together; background-music fades.
+  music.rs     Background music from folders (shuffle, fade, own thread).
+  mediactl.rs  Background music from the user's own app: pause/resume/volume
+               through MPRIS + PulseAudio/PipeWire (Linux), SMTC + WASAPI
+               (Windows), or AppleScript for Spotify/Music (macOS).
+  songbook.rs  The songbook window, PDF and HTML output.
+  pdf.rs       A small PDF writer (embedded DejaVu, Type0/Identity-H, flate).
+  zipread.rs   A minimal zip reader for MP3+G zips.
+  settings.rs  `host.json`, and "Turn off and remove Host data".
+  Phone requests (guests' phones -> a relay on the internet -> the desktop;
+  the relay and the phone page are in `relay/`, see relay/README.md):
+  protocol.rs  The versioned messages: the relay's envelope and the encrypted
+               app protocol inside it; name cleanup.
+  e2e.rs       Room secret/key, room ID (hash of the secret), AES-256-GCM
+               sealing with room + direction as associated data.
+  relay.rs     `RelayLink`: the WebSocket to the relay on its own thread
+               (tungstenite + rustls), reconnect with backoff, status;
+               `test_relay` for "Test connection".
+  local.rs     Local-only mode: `LocalServer` is the relay, on the local
+               network (the phone page plus phones' WebSockets, one thread
+               per connection, unencrypted); this computer's addresses and
+               the Wi-Fi QR code's text.
+  phones.rs    `RoomLogic` (pure: guests, approval, rate limits, requests ->
+               rotation changes, the song list for phones) and `Phones`
+               (the open room over a relay or the local server,
+               `host-phones.json`, switching to local mode and back).
+  phones_ui.rs The Phones window, its top-bar button and Host settings' Phones
+               tab (relay choice, Cloudflare setup, local-only mode, the
+               Wi-Fi code).
+  cloudflare.rs One-click relay on the host's own Cloudflare account: uploads
+               `relay/` (built in with include_str!) through the API; token in
+               the OS password store (`keyring`).
+  qr.rs        The join QR code as an egui image.
 ```
 
 ## Data flow

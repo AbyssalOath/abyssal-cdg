@@ -1,0 +1,2110 @@
+//! Song requests from guests' phones: the room, the guests, and every
+//! check on what a phone may do.
+//!
+//! The desktop is the only authority. A phone can only ask; each request
+//! is checked here and applied through the same rotation API the Host
+//! screen uses (`rotation.rs`). A guest can:
+//! - join with a name (let in at once, or after the host approves);
+//! - queue songs by song number for themselves, take them off, reorder
+//!   them, and say they're taking a break;
+//! - see the rotation (names only) and their own songs.
+//!
+//! Never other guests' songs, file paths, or any host control.
+//!
+//! Two layers:
+//! - [`RoomLogic`]: the rules, fed already-opened messages and returning
+//!   what to send - no network, no crypto, so it's fully unit-tested;
+//! - [`Phones`]: the room as the Host screen runs it - the link to the
+//!   phones (through a relay, `relay.rs`, or this app's own local server,
+//!   `local.rs`), sealing (`e2e.rs`), and saving the room and its guests
+//!   (`host-phones.json`) so a restart keeps the same QR code and guests.
+
+use super::e2e::{self, Codec, Dir, RoomCrypto};
+use super::local::{self, LocalServer};
+use super::protocol::{
+    clean_name, to_one, FromPhone, InLine, MySong, NowSinging, ToPhone, ToRelay, Why, VERSION,
+};
+use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
+use super::rotation::{Show, ShowError, SingerId};
+use super::worker::LibraryIndex;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const PHONES_FILENAME: &str = "host-phones.json";
+
+/// The relay the Abyssal project runs for everyone. `None` until it's
+/// online: hosts use their own relay meanwhile (Host settings → Phones).
+pub const SHARED_RELAY: Option<&str> = None;
+
+/// Most guests one room keeps.
+pub const MAX_GUESTS: usize = 200;
+/// Request IDs remembered per guest (so a phone's retry isn't applied
+/// twice).
+const REMEMBER_REQUESTS: usize = 64;
+/// Messages a phone connection may send: a burst of this many...
+const MSG_BURST: f64 = 20.0;
+/// ...refilled at this rate per second.
+const MSG_RATE: f64 = 2.0;
+/// Songs a guest may queue in a burst, refilled at one per this long.
+const QUEUE_BURST: f64 = 6.0;
+const QUEUE_EVERY: Duration = Duration::from_secs(15);
+/// A connection may ask for the song list at most this often.
+const LIBRARY_EVERY: Duration = Duration::from_secs(10);
+/// New guests one connection may create (a phone joins once; a reload
+/// reconnects with its token).
+const JOINS_PER_CONN: u32 = 3;
+/// Rotation entries sent to phones.
+const MAX_IN_LINE: usize = 100;
+
+pub type GuestId = u32;
+
+/// Why a host decision about a guest couldn't be done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetError {
+    NoSuchGuest,
+    NoSuchSinger,
+    BadName,
+    NameTaken,
+    /// That singer already has another phone linked.
+    SingerHasPhone,
+    /// A singer with this guest's name was added after they joined:
+    /// letting them in would link the phone to that singer, so the host is
+    /// asked to confirm (the guest now shows the usual "links to" note).
+    WouldLink,
+}
+
+impl std::fmt::Display for SetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SetError::NoSuchGuest => "That guest isn't in the room any more.",
+            SetError::NoSuchSinger => "That singer isn't in the show any more.",
+            SetError::BadName => "Type a name first.",
+            SetError::NameTaken => "There's already a singer with that name.",
+            SetError::SingerHasPhone => "That singer already has another phone linked.",
+            SetError::WouldLink => "A singer with this name was added after this phone joined. Letting them in links the phone to that singer and their songs: click Let in again if that's right, or Turn away.",
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", tag = "state")]
+pub enum GuestState {
+    /// Waiting for the host. `claims`: they gave the name of a singer the
+    /// host added by hand, so letting them in links them to that singer.
+    Pending {
+        #[serde(default)]
+        claims: Option<SingerId>,
+    },
+    In,
+    Declined,
+    Kicked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guest {
+    pub id: GuestId,
+    /// SHA-256 of the guest's token (the phone keeps the token itself).
+    pub token_hash: String,
+    pub name: String,
+    #[serde(default)]
+    pub singer: Option<SingerId>,
+    #[serde(flatten)]
+    pub state: GuestState,
+}
+
+/// The rules' saved state: guests and the next guest number.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guests {
+    #[serde(default)]
+    pub list: Vec<Guest>,
+    #[serde(default)]
+    next_id: GuestId,
+}
+
+impl Guests {
+    /// The highest singer ID any guest refers to (linked or claimed).
+    pub fn max_singer_id(&self) -> SingerId {
+        self.list
+            .iter()
+            .flat_map(|g| {
+                let claim = match g.state {
+                    GuestState::Pending { claims } => claims,
+                    _ => None,
+                };
+                [g.singer, claim]
+            })
+            .flatten()
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn get(&self, id: GuestId) -> Option<&Guest> {
+        self.list.iter().find(|g| g.id == id)
+    }
+
+    fn get_mut(&mut self, id: GuestId) -> Option<&mut Guest> {
+        self.list.iter_mut().find(|g| g.id == id)
+    }
+
+    /// The guest linked to this singer (an admitted one).
+    pub fn for_singer(&self, singer: SingerId) -> Option<&Guest> {
+        self.list
+            .iter()
+            .find(|g| g.singer == Some(singer) && g.state == GuestState::In)
+    }
+
+    pub fn pending(&self) -> impl Iterator<Item = &Guest> {
+        self.list
+            .iter()
+            .filter(|g| matches!(g.state, GuestState::Pending { .. }))
+    }
+}
+
+/// What the host lets phones do (from the Host settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// New guests wait for the host to let them in.
+    pub approve_new: bool,
+    /// Song requests are open (the host can pause them).
+    pub accepting: bool,
+}
+
+/// Who a message is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum To {
+    Conn(String),
+    /// Every phone in the room.
+    All,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Out {
+    Send(To, ToPhone),
+    /// Disconnect a phone.
+    Kick(String),
+}
+
+/// A token bucket.
+#[derive(Clone, Copy, Debug)]
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Bucket {
+    fn full(n: f64, now: Instant) -> Bucket {
+        Bucket { tokens: n, at: now }
+    }
+
+    fn take(&mut self, burst: f64, per_sec: f64, now: Instant) -> bool {
+        let dt = now.saturating_duration_since(self.at).as_secs_f64();
+        self.tokens = (self.tokens + dt * per_sec).min(burst);
+        self.at = now;
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+struct Conn {
+    guest: Option<GuestId>,
+    msgs: Bucket,
+    joins: u32,
+    last_library: Option<Instant>,
+}
+
+/// The song list as phones get it, built when the library changes.
+struct PhoneLibrary {
+    generation: u64,
+    ver: String,
+    count: usize,
+    tsv: String,
+    gz: Option<String>,
+    /// Song number -> index into the library's songs.
+    by_number: HashMap<u32, usize>,
+}
+
+/// The rules (see the module docs). Feed it phone messages with
+/// [`RoomLogic::handle`] and call [`RoomLogic::refresh`] after anything
+/// changes; both return what to send.
+pub struct RoomLogic {
+    pub guests: Guests,
+    conns: HashMap<String, Conn>,
+    /// Recent request IDs per guest, with the answer given.
+    seen: HashMap<GuestId, VecDeque<(String, bool, Option<Why>)>>,
+    queue_buckets: HashMap<GuestId, Bucket>,
+    sent_rotation: Option<ToPhone>,
+    sent_you: HashMap<GuestId, ToPhone>,
+    library: Option<PhoneLibrary>,
+    /// The room's name, shown on phones.
+    pub room_name: String,
+}
+
+fn ack(r: &str, res: Result<(), Why>) -> ToPhone {
+    ToPhone::Ack {
+        r: r.to_string(),
+        ok: res.is_ok(),
+        why: res.err(),
+    }
+}
+
+impl RoomLogic {
+    pub fn new(guests: Guests, room_name: &str) -> RoomLogic {
+        RoomLogic {
+            guests,
+            conns: HashMap::new(),
+            seen: HashMap::new(),
+            queue_buckets: HashMap::new(),
+            sent_rotation: None,
+            sent_you: HashMap::new(),
+            library: None,
+            room_name: room_name.to_string(),
+        }
+    }
+
+    pub fn online(&self, guest: GuestId) -> bool {
+        self.conns.values().any(|c| c.guest == Some(guest))
+    }
+
+    fn conns_of(&self, guest: GuestId) -> Vec<String> {
+        self.conns
+            .iter()
+            .filter(|(_, c)| c.guest == Some(guest))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    pub fn joined(&mut self, conn: &str, now: Instant) {
+        self.conns.insert(
+            conn.to_string(),
+            Conn {
+                guest: None,
+                msgs: Bucket::full(MSG_BURST, now),
+                joins: 0,
+                last_library: None,
+            },
+        );
+    }
+
+    pub fn left(&mut self, conn: &str) {
+        self.conns.remove(conn);
+    }
+
+    /// The relay connection dropped or came back: every phone will say
+    /// hello again.
+    pub fn reset_connections(&mut self) {
+        self.conns.clear();
+        self.sent_rotation = None;
+        self.sent_you.clear();
+    }
+
+    /// "New night": the room stays open (the QR codes on the tables keep
+    /// working), but guests whose phones aren't connected right now are
+    /// forgotten, so last week's names don't stay taken. Guests here now
+    /// stay, without a singer until they next ask for a song.
+    pub fn new_night(&mut self) {
+        let here: HashSet<GuestId> = self.conns.values().filter_map(|c| c.guest).collect();
+        self.guests.list.retain(|g| {
+            here.contains(&g.id) && matches!(g.state, GuestState::In | GuestState::Pending { .. })
+        });
+        for g in &mut self.guests.list {
+            g.singer = None;
+            if let GuestState::Pending { claims } = &mut g.state {
+                *claims = None;
+            }
+        }
+        self.sent_rotation = None;
+        self.sent_you.clear();
+    }
+
+    /// The song list changed: phones are told its new version.
+    pub fn library_changed(&mut self, index: &LibraryIndex) -> Vec<Out> {
+        let old = self.library.as_ref().map(|l| l.ver.clone());
+        self.ensure_library(index);
+        let ver = self.library.as_ref().map(|l| l.ver.clone());
+        match ver {
+            Some(v) if old.is_some() && old.as_ref() != Some(&v) => {
+                vec![Out::Send(To::All, ToPhone::LibraryChanged { ver: v })]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn ensure_library(&mut self, index: &LibraryIndex) {
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|l| l.generation == index.generation)
+        {
+            return;
+        }
+        let mut tsv = String::new();
+        let mut by_number = HashMap::new();
+        let mut count = 0;
+        let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
+        for (i, s) in index.songs.iter().enumerate() {
+            // Duplicates are listed once (see `worker::mark_copies`).
+            if !s.files.playable() || !s.listed() {
+                continue;
+            }
+            by_number.insert(s.number, i);
+            count += 1;
+            tsv.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                s.number,
+                clean(&s.artist),
+                clean(&s.title),
+                clean(s.disc_id.as_deref().unwrap_or(""))
+            ));
+        }
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(tsv.as_bytes());
+        let ver: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+        self.library = Some(PhoneLibrary {
+            generation: index.generation,
+            ver,
+            count,
+            tsv,
+            gz: None,
+            by_number,
+        });
+    }
+
+    fn library_message(&mut self, gzip: bool) -> ToPhone {
+        let lib = self.library.as_mut().expect("ensured");
+        let songs = if gzip {
+            lib.gz
+                .get_or_insert_with(|| {
+                    use base64::Engine;
+                    use std::io::Write;
+                    let mut enc =
+                        flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                    enc.write_all(lib.tsv.as_bytes())
+                        .expect("writing to memory");
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(enc.finish().expect("writing to memory"))
+                })
+                .clone()
+        } else {
+            lib.tsv.clone()
+        };
+        ToPhone::Library {
+            ver: lib.ver.clone(),
+            gzip,
+            count: lib.count,
+            songs,
+        }
+    }
+
+    /// Handles one message from a phone. Returns what to send, and whether
+    /// the show changed.
+    pub fn handle(
+        &mut self,
+        conn: &str,
+        msg: FromPhone,
+        show: &mut Show,
+        index: &LibraryIndex,
+        rules: Rules,
+        now: Instant,
+    ) -> Vec<Out> {
+        let reply = |m: ToPhone| vec![Out::Send(To::Conn(conn.to_string()), m)];
+        let Some(c) = self.conns.get_mut(conn) else {
+            // A message from a phone the relay never announced: treat it
+            // as just joined.
+            self.joined(conn, now);
+            return self.handle(conn, msg, show, index, rules, now);
+        };
+        if !c.msgs.take(MSG_BURST, MSG_RATE, now) {
+            return match &msg {
+                FromPhone::Queue { r, .. }
+                | FromPhone::Remove { r, .. }
+                | FromPhone::Move { r, .. }
+                | FromPhone::Away { r, .. } => reply(ack(r, Err(Why::Slow))),
+                _ => Vec::new(),
+            };
+        }
+        match msg {
+            FromPhone::Hello { v, token, name } => {
+                if v != VERSION {
+                    return reply(ToPhone::Refused {
+                        v: VERSION,
+                        why: Why::Version,
+                    });
+                }
+                self.hello(conn, token, name, show, rules)
+            }
+            FromPhone::Library { have, gzip } => {
+                self.ensure_library(index);
+                let c = self.conns.get_mut(conn).expect("checked");
+                let ver = self.library.as_ref().expect("ensured").ver.clone();
+                if have.as_deref() == Some(ver.as_str()) {
+                    return reply(ToPhone::LibrarySame { ver });
+                }
+                if c.last_library
+                    .is_some_and(|t| now.saturating_duration_since(t) < LIBRARY_EVERY)
+                {
+                    return Vec::new();
+                }
+                c.last_library = Some(now);
+                let m = self.library_message(gzip);
+                reply(m)
+            }
+            FromPhone::Queue { r, song } => self.request(
+                conn,
+                &r,
+                now,
+                |me, gid, sid, show| {
+                    if !rules.accepting {
+                        return Err(Why::Paused);
+                    }
+                    let bucket = me
+                        .queue_buckets
+                        .entry(gid)
+                        .or_insert_with(|| Bucket::full(QUEUE_BURST, now));
+                    if !bucket.take(QUEUE_BURST, 1.0 / QUEUE_EVERY.as_secs_f64(), now) {
+                        return Err(Why::Slow);
+                    }
+                    me.ensure_library(index);
+                    let lib = me.library.as_ref().expect("ensured");
+                    let s = lib
+                        .by_number
+                        .get(&song)
+                        .and_then(|&i| index.songs.get(i))
+                        .ok_or(Why::NoSuchSong)?;
+                    show.queue_song(sid, super::night::song_ref(s), None, false)
+                        .map(|_| ())
+                        .map_err(|e| match e {
+                            ShowError::QueueFull(_) => Why::QueueFull,
+                            _ => Why::NotYours,
+                        })
+                },
+                show,
+            ),
+            FromPhone::Remove { r, entry } => self.request(
+                conn,
+                &r,
+                now,
+                |_, _, sid, show| match show.find_entry(entry) {
+                    Some((owner, _)) if owner == sid => show
+                        .remove_entry(entry)
+                        .map(|_| ())
+                        .map_err(|_| Why::NotYours),
+                    _ => Err(Why::NotYours),
+                },
+                show,
+            ),
+            FromPhone::Move { r, entry, up } => self.request(
+                conn,
+                &r,
+                now,
+                |_, _, sid, show| match show.find_entry(entry) {
+                    Some((owner, i)) if owner == sid => {
+                        let to = if up { i.saturating_sub(1) } else { i + 1 };
+                        show.move_entry(entry, to).map_err(|_| Why::NotYours)
+                    }
+                    _ => Err(Why::NotYours),
+                },
+                show,
+            ),
+            FromPhone::Away { r, on } => self.request(
+                conn,
+                &r,
+                now,
+                |_, _, sid, show| show.set_away(sid, on).map_err(|_| Why::NotYours),
+                show,
+            ),
+        }
+    }
+
+    /// A request that changes the show: only from an admitted guest, never
+    /// applied twice (by request ID).
+    fn request(
+        &mut self,
+        conn: &str,
+        r: &str,
+        _now: Instant,
+        apply: impl FnOnce(&mut Self, GuestId, SingerId, &mut Show) -> Result<(), Why>,
+        show: &mut Show,
+    ) -> Vec<Out> {
+        let to = To::Conn(conn.to_string());
+        if r.is_empty() || r.len() > 64 {
+            return Vec::new();
+        }
+        let Some(gid) = self.conns.get(conn).and_then(|c| c.guest) else {
+            return vec![Out::Send(to, ack(r, Err(Why::NotJoined)))];
+        };
+        if let Some((_, ok, why)) = self
+            .seen
+            .get(&gid)
+            .and_then(|q| q.iter().find(|(id, _, _)| id == r))
+        {
+            let res = if *ok {
+                Ok(())
+            } else {
+                Err(why.unwrap_or(Why::NotYours))
+            };
+            return vec![Out::Send(to, ack(r, res))];
+        }
+        let res = match self.guests.get(gid).map(|g| g.state.clone()) {
+            Some(GuestState::In) => match self.singer_for(gid, show) {
+                Ok(sid) => apply(self, gid, sid, show),
+                Err(w) => Err(w),
+            },
+            Some(GuestState::Pending { .. }) => Err(Why::Pending),
+            Some(GuestState::Kicked) => Err(Why::Kicked),
+            Some(GuestState::Declined) => Err(Why::Declined),
+            None => Err(Why::NotJoined),
+        };
+        let q = self.seen.entry(gid).or_default();
+        q.push_back((r.to_string(), res.is_ok(), res.err()));
+        while q.len() > REMEMBER_REQUESTS {
+            q.pop_front();
+        }
+        vec![Out::Send(to, ack(r, res))]
+    }
+
+    /// The admitted guest's singer, added again (under their name) if the
+    /// host removed them from the show.
+    fn singer_for(&mut self, gid: GuestId, show: &mut Show) -> Result<SingerId, Why> {
+        let g = self.guests.get(gid).ok_or(Why::NotJoined)?;
+        if let Some(sid) = g.singer.filter(|&s| show.singer(s).is_some()) {
+            return Ok(sid);
+        }
+        let name = g.name.clone();
+        let sid = show.add_singer(&name).map_err(|e| match e {
+            ShowError::NameTaken(_) => Why::NameTaken,
+            _ => Why::BadName,
+        })?;
+        self.guests.get_mut(gid).expect("found").singer = Some(sid);
+        Ok(sid)
+    }
+
+    fn hello(
+        &mut self,
+        conn: &str,
+        token: Option<String>,
+        name: Option<String>,
+        show: &mut Show,
+        rules: Rules,
+    ) -> Vec<Out> {
+        let to = To::Conn(conn.to_string());
+        let refuse = |why| vec![Out::Send(to.clone(), ToPhone::Refused { v: VERSION, why })];
+        // A returning guest.
+        if let Some(token) = token.filter(|t| !t.is_empty() && t.len() <= 64) {
+            let hash = e2e::token_hash(&token);
+            if let Some(g) = self.guests.list.iter().find(|g| g.token_hash == hash) {
+                match g.state {
+                    GuestState::Kicked => return refuse(Why::Kicked),
+                    GuestState::Declined => return refuse(Why::Declined),
+                    _ => {}
+                }
+                let gid = g.id;
+                self.conns.get_mut(conn).expect("checked").guest = Some(gid);
+                let mut out = vec![Out::Send(
+                    to,
+                    ToPhone::Welcome {
+                        v: VERSION,
+                        token,
+                        name: g.name.clone(),
+                        pending: matches!(g.state, GuestState::Pending { .. }),
+                        room: self.room_name.clone(),
+                    },
+                )];
+                out.extend(self.state_for(gid, show, true));
+                return out;
+            }
+            if name.is_none() {
+                return refuse(Why::NotJoined);
+            }
+        }
+        // A new guest.
+        let c = self.conns.get_mut(conn).expect("checked");
+        if c.joins >= JOINS_PER_CONN {
+            return refuse(Why::Full);
+        }
+        let name = clean_name(name.as_deref().unwrap_or(""));
+        if name.is_empty() {
+            return refuse(Why::BadName);
+        }
+        let live = self
+            .guests
+            .list
+            .iter()
+            .filter(|g| matches!(g.state, GuestState::In | GuestState::Pending { .. }));
+        if live.clone().count() >= MAX_GUESTS {
+            return refuse(Why::Full);
+        }
+        let lower = name.to_lowercase();
+        if live.clone().any(|g| g.name.to_lowercase() == lower) {
+            return refuse(Why::NameTaken);
+        }
+        c.joins += 1;
+        // The name of a singer already in the show (the host added them by
+        // hand, or a guest they kicked): only the host can link a phone to
+        // them, or anyone could take over someone's songs.
+        let existing = show.singer_named(&name);
+        let state = if let Some(sid) = existing {
+            GuestState::Pending { claims: Some(sid) }
+        } else if rules.approve_new {
+            GuestState::Pending { claims: None }
+        } else {
+            GuestState::In
+        };
+        let singer = if state == GuestState::In {
+            match show.add_singer(&name) {
+                Ok(sid) => Some(sid),
+                Err(_) => return refuse(Why::BadName),
+            }
+        } else {
+            None
+        };
+        let token = e2e::random_b64(24);
+        self.guests.next_id += 1;
+        let gid = self.guests.next_id;
+        let pending = state != GuestState::In;
+        self.guests.list.push(Guest {
+            id: gid,
+            token_hash: e2e::token_hash(&token),
+            name: name.clone(),
+            singer,
+            state,
+        });
+        self.conns.get_mut(conn).expect("checked").guest = Some(gid);
+        let mut out = vec![Out::Send(
+            to,
+            ToPhone::Welcome {
+                v: VERSION,
+                token,
+                name,
+                pending,
+                room: self.room_name.clone(),
+            },
+        )];
+        out.extend(self.state_for(gid, show, true));
+        out
+    }
+
+    /// What a guest's phone shows: the rotation, and their own songs.
+    fn state_for(&mut self, gid: GuestId, show: &Show, force: bool) -> Vec<Out> {
+        let mut out = Vec::new();
+        let conns = self.conns_of(gid);
+        if conns.is_empty() {
+            return out;
+        }
+        let Some(g) = self.guests.get(gid) else {
+            return out;
+        };
+        if g.state != GuestState::In {
+            return out;
+        }
+        let you = self.you(g, show);
+        if force || self.sent_you.get(&gid) != Some(&you) {
+            for c in &conns {
+                if force {
+                    if let Some(r) = &self.sent_rotation {
+                        out.push(Out::Send(To::Conn(c.clone()), r.clone()));
+                    }
+                }
+                out.push(Out::Send(To::Conn(c.clone()), you.clone()));
+            }
+            self.sent_you.insert(gid, you);
+        }
+        out
+    }
+
+    fn you(&self, g: &Guest, show: &Show) -> ToPhone {
+        let singer = g.singer.and_then(|s| show.singer(s));
+        ToPhone::You {
+            singer: singer.map(|s| s.id),
+            name: singer
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| g.name.clone()),
+            away: singer.is_some_and(|s| s.away),
+            songs: singer
+                .map(|s| {
+                    s.queue
+                        .iter()
+                        .map(|e| MySong {
+                            entry: e.id,
+                            number: e.song.number,
+                            artist: e.song.artist.clone(),
+                            title: e.song.title.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            limit: show.options.max_queued,
+        }
+    }
+
+    fn rotation(show: &Show, rules: Rules) -> ToPhone {
+        let now = show.current().map(|c| NowSinging {
+            name: show
+                .singer(c.singer)
+                .map(|s| s.name.clone())
+                .unwrap_or_default(),
+            artist: c.entry.song.artist.clone(),
+            title: c.entry.song.title.clone(),
+        });
+        let mut up: Vec<InLine> = Vec::new();
+        for t in show.upcoming() {
+            if up.last().is_some_and(|l| l.id == t.singer) || up.iter().any(|l| l.id == t.singer) {
+                continue;
+            }
+            if let Some(s) = show.singer(t.singer) {
+                up.push(InLine {
+                    id: s.id,
+                    name: s.name.clone(),
+                });
+            }
+            if up.len() >= MAX_IN_LINE {
+                break;
+            }
+        }
+        ToPhone::Rotation {
+            now,
+            up,
+            paused: !rules.accepting,
+        }
+    }
+
+    /// Sends what changed since last time: the rotation to everyone, and
+    /// each guest's own songs to them.
+    pub fn refresh(&mut self, show: &Show, rules: Rules) -> Vec<Out> {
+        let mut out = Vec::new();
+        if self.conns.is_empty() {
+            self.sent_rotation = None;
+            return out;
+        }
+        let rot = Self::rotation(show, rules);
+        if self.sent_rotation.as_ref() != Some(&rot) {
+            out.push(Out::Send(To::All, rot.clone()));
+            self.sent_rotation = Some(rot);
+        }
+        let ids: Vec<GuestId> = self
+            .conns
+            .values()
+            .filter_map(|c| c.guest)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for gid in ids {
+            out.extend(self.state_for(gid, show, false));
+        }
+        out
+    }
+
+    // ---- the host's decisions ---------------------------------------------
+
+    /// Lets a waiting guest in (linked to the singer they named, if any).
+    pub fn approve(&mut self, gid: GuestId, show: &mut Show) -> Result<Vec<Out>, SetError> {
+        let g = self.guests.get(gid).ok_or(SetError::NoSuchGuest)?;
+        let GuestState::Pending { claims } = g.state else {
+            return Ok(Vec::new());
+        };
+        let name = g.name.clone();
+        let sid = match claims.filter(|&s| show.singer(s).is_some()) {
+            Some(s) => s,
+            None => match show.add_singer(&name) {
+                Ok(s) => s,
+                Err(ShowError::NameTaken(s)) => {
+                    // Never link to an existing singer without the host
+                    // seeing it: mark the claim, and ask again.
+                    let g = self.guests.get_mut(gid).expect("found");
+                    g.state = GuestState::Pending { claims: Some(s) };
+                    return Err(SetError::WouldLink);
+                }
+                Err(_) => return Err(SetError::BadName),
+            },
+        };
+        if self.guests.for_singer(sid).is_some_and(|o| o.id != gid) {
+            return Err(SetError::SingerHasPhone);
+        }
+        let g = self.guests.get_mut(gid).expect("found");
+        g.singer = Some(sid);
+        g.state = GuestState::In;
+        Ok(self.rewelcome(gid, show))
+    }
+
+    fn rewelcome(&mut self, gid: GuestId, show: &Show) -> Vec<Out> {
+        let mut out = Vec::new();
+        let g = self.guests.get(gid).expect("caller checked").clone();
+        for c in self.conns_of(gid) {
+            // The token isn't known here (only its hash): an empty token
+            // tells the phone to keep the one it has.
+            out.push(Out::Send(
+                To::Conn(c),
+                ToPhone::Welcome {
+                    v: VERSION,
+                    token: String::new(),
+                    name: g.name.clone(),
+                    pending: !matches!(g.state, GuestState::In),
+                    room: self.room_name.clone(),
+                },
+            ));
+        }
+        self.sent_you.remove(&gid);
+        out.extend(self.state_for(gid, show, true));
+        out
+    }
+
+    /// Turns a waiting guest away.
+    pub fn decline(&mut self, gid: GuestId) -> Vec<Out> {
+        self.remove_guest(gid, GuestState::Declined, Why::Declined)
+    }
+
+    /// Removes a guest: their phone is disconnected and can't come back
+    /// with the same token. Their singer and songs stay in the show.
+    pub fn kick(&mut self, gid: GuestId) -> Vec<Out> {
+        self.remove_guest(gid, GuestState::Kicked, Why::Kicked)
+    }
+
+    fn remove_guest(&mut self, gid: GuestId, state: GuestState, why: Why) -> Vec<Out> {
+        let Some(g) = self.guests.get_mut(gid) else {
+            return Vec::new();
+        };
+        g.state = state;
+        let mut out = Vec::new();
+        for c in self.conns_of(gid) {
+            out.push(Out::Send(To::Conn(c.clone()), ToPhone::Bye { why }));
+            out.push(Out::Kick(c.clone()));
+            self.conns.remove(&c);
+        }
+        self.sent_you.remove(&gid);
+        out
+    }
+
+    /// Renames a guest (and their singer).
+    pub fn rename(
+        &mut self,
+        gid: GuestId,
+        name: &str,
+        show: &mut Show,
+    ) -> Result<Vec<Out>, SetError> {
+        let name = clean_name(name);
+        if name.is_empty() {
+            return Err(SetError::BadName);
+        }
+        let g = self.guests.get(gid).ok_or(SetError::NoSuchGuest)?;
+        if let Some(sid) = g.singer.filter(|&s| show.singer(s).is_some()) {
+            show.rename_singer(sid, &name).map_err(|e| match e {
+                ShowError::NameTaken(_) => SetError::NameTaken,
+                _ => SetError::BadName,
+            })?;
+        }
+        self.guests.get_mut(gid).expect("found").name = name;
+        Ok(self.rewelcome(gid, show))
+    }
+
+    /// Links a guest's phone to a singer already in the show (someone the
+    /// host added by hand). Songs the guest queued under their own singer
+    /// move over, and that singer goes if it's left empty.
+    pub fn link(
+        &mut self,
+        gid: GuestId,
+        to: SingerId,
+        show: &mut Show,
+    ) -> Result<Vec<Out>, SetError> {
+        show.singer(to).ok_or(SetError::NoSuchSinger)?;
+        let g = self.guests.get(gid).ok_or(SetError::NoSuchGuest)?;
+        if self.guests.for_singer(to).is_some_and(|o| o.id != gid) {
+            return Err(SetError::SingerHasPhone);
+        }
+        if let Some(old) = g.singer.filter(|&s| s != to) {
+            if let Some(s) = show.singer(old) {
+                let entries: Vec<u64> = s.queue.iter().map(|e| e.id).collect();
+                for e in entries {
+                    let _ = show.reassign_entry(e, to);
+                }
+                let singing = show.current().is_some_and(|c| c.singer == old);
+                if !singing && show.singer(old).is_some_and(|s| s.sung == 0) {
+                    let _ = show.remove_singer(old);
+                }
+            }
+        }
+        let name = show.singer(to).map(|s| s.name.clone()).unwrap_or_default();
+        let g = self.guests.get_mut(gid).expect("found");
+        g.singer = Some(to);
+        g.state = GuestState::In;
+        g.name = name;
+        Ok(self.rewelcome(gid, show))
+    }
+
+    /// The room is closing: every phone is told and disconnected.
+    pub fn close(&mut self) -> Vec<Out> {
+        let mut out = Vec::new();
+        for c in self.conns.keys() {
+            out.push(Out::Send(
+                To::Conn(c.clone()),
+                ToPhone::Bye { why: Why::Kicked },
+            ));
+        }
+        self.reset_connections();
+        out
+    }
+}
+
+// ---- the room as the Host screen runs it ------------------------------------
+
+/// The room's lasting identity: a restart reopens the same room, so the QR
+/// codes on the tables keep working.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRoom {
+    /// The relay's address (`https://...`). Empty in local mode.
+    #[serde(default)]
+    pub relay: String,
+    /// Local-only mode: this app serves the phones itself, on this port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+    /// Proves to the relay that this desktop hosts the room. Never shown.
+    pub secret: String,
+    /// The end-to-end key (in the QR link after `#`).
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct PhonesFile {
+    #[serde(default)]
+    room: Option<SavedRoom>,
+    #[serde(default)]
+    guests: Guests,
+    /// The relay room, kept while the host switched to local mode during
+    /// an internet outage: switching back reopens it, so the code on the
+    /// tables works again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    relay_room: Option<SavedRoom>,
+}
+
+/// How the desktop reaches the phones.
+enum Link {
+    Relay(RelayLink),
+    Local(LocalServer),
+}
+
+impl Link {
+    fn send(&self, msg: ToRelay) {
+        match self {
+            Link::Relay(l) => l.send(msg),
+            Link::Local(l) => l.send(msg),
+        }
+    }
+
+    fn poll(&self) -> Vec<LinkEvent> {
+        match self {
+            Link::Relay(l) => l.poll(),
+            Link::Local(l) => l.poll(),
+        }
+    }
+
+    fn status(&self) -> LinkStatus {
+        match self {
+            Link::Relay(l) => l.status(),
+            Link::Local(l) => l.status(),
+        }
+    }
+}
+
+/// How often this computer's addresses are looked at again (they change
+/// when it joins another network).
+const LAN_RECHECK: Duration = Duration::from_secs(10);
+
+pub struct Phones {
+    data_dir: Option<PathBuf>,
+    saved: PhonesFile,
+    pub room: Option<SavedRoom>,
+    relay_room: Option<SavedRoom>,
+    pub logic: RoomLogic,
+    link: Option<Link>,
+    crypto: Option<Codec>,
+    /// Local mode: the address phones use (the host's pick, or automatic).
+    lan_ip: Option<Ipv4Addr>,
+    lan_choice: Option<String>,
+    lan_checked: Option<Instant>,
+    room_id: String,
+    library_generation: u64,
+    /// The last problem worth showing the host (bad messages etc.).
+    pub note: Option<String>,
+    repaint: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Phones {
+    pub fn load(data_dir: Option<&Path>, room_name: &str) -> Phones {
+        let file: PhonesFile = data_dir
+            .and_then(|d| std::fs::read_to_string(d.join(PHONES_FILENAME)).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        Phones {
+            data_dir: data_dir.map(Path::to_path_buf),
+            saved: file.clone(),
+            room: file.room.clone(),
+            relay_room: file.relay_room.clone(),
+            logic: RoomLogic::new(file.guests, room_name),
+            link: None,
+            crypto: None,
+            lan_ip: None,
+            lan_choice: None,
+            lan_checked: None,
+            room_id: String::new(),
+            library_generation: 0,
+            note: None,
+            repaint: None,
+        }
+    }
+
+    pub fn set_repaint(&mut self, f: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        self.repaint = Some(f);
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.room.is_some()
+    }
+
+    /// The room is open in local-only mode.
+    pub fn is_local(&self) -> bool {
+        self.room.as_ref().is_some_and(|r| r.local_port.is_some())
+    }
+
+    /// Local mode, switched to from a relay room that can come back.
+    pub fn relay_room_waiting(&self) -> bool {
+        self.relay_room.is_some()
+    }
+
+    /// The link guests scan.
+    pub fn guest_link(&self) -> Option<String> {
+        let r = self.room.as_ref()?;
+        let room = e2e::room_id(&r.secret);
+        match r.local_port {
+            Some(port) => Some(local::guest_link(self.lan_ip?, port, &room)),
+            None => Some(guest_link(&r.relay, &room, &r.key)),
+        }
+    }
+
+    pub fn status(&self) -> Option<LinkStatus> {
+        self.link.as_ref().map(|l| l.status())
+    }
+
+    /// Local mode: the address phones use, if this computer has one.
+    pub fn lan_ip(&self) -> Option<Ipv4Addr> {
+        self.lan_ip
+    }
+
+    /// Local mode: the last other device that opened the page (so the
+    /// host knows phones get through the Wi-Fi and the firewall).
+    pub fn phone_reached(&self) -> Option<std::net::IpAddr> {
+        match &self.link {
+            Some(Link::Local(l)) => l.phone_reached(),
+            _ => None,
+        }
+    }
+
+    /// Local mode: which address to serve on. `choice` is the host's pick
+    /// (empty for automatic). Call every frame; it looks again now and then,
+    /// and restarts the server if the address changed.
+    pub fn update_lan(&mut self, choice: &str) {
+        if !self.is_local() {
+            return;
+        }
+        let due = self.lan_choice.as_deref() != Some(choice)
+            || self.lan_checked.is_none_or(|t| t.elapsed() >= LAN_RECHECK);
+        if !due {
+            return;
+        }
+        self.lan_choice = Some(choice.to_string());
+        self.lan_checked = Some(Instant::now());
+        let ip = local::pick_address(choice, &local::lan_addresses(), local::default_route_ip());
+        if ip != self.lan_ip {
+            self.lan_ip = ip;
+            if matches!(self.link, Some(Link::Local(_))) {
+                self.link = None; // started again on the new address
+            }
+        }
+    }
+
+    fn new_room(relay: &str, local_port: Option<u16>) -> SavedRoom {
+        SavedRoom {
+            relay: relay.trim().trim_end_matches('/').to_string(),
+            local_port,
+            secret: e2e::new_secret(),
+            key: e2e::new_key(),
+        }
+    }
+
+    /// Opens a new room on `relay` (new QR code; earlier guests are
+    /// forgotten).
+    pub fn open(&mut self, relay: &str) {
+        self.close();
+        self.room = Some(Self::new_room(relay, None));
+        self.save();
+    }
+
+    /// Opens a new room in local-only mode, served by this app on `port`.
+    pub fn open_local(&mut self, port: u16) {
+        self.close();
+        self.room = Some(Self::new_room("", Some(port)));
+        self.lan_checked = None;
+        self.save();
+    }
+
+    /// The relay can't be reached: carry on in local mode. The relay room
+    /// is kept (phones on it see "the host is offline"), so
+    /// [`Phones::back_to_relay`] brings back the same code. Guests join
+    /// again on the new code; their singers and songs stay, and the host
+    /// lets each one back in.
+    pub fn switch_to_local(&mut self, port: u16) {
+        if self.is_local() || self.room.is_none() {
+            return;
+        }
+        // No "room closed" to the relay: the room is coming back.
+        self.link = None;
+        self.crypto = None;
+        self.relay_room = self.room.take();
+        self.room = Some(Self::new_room("", Some(port)));
+        self.forget_guests();
+        self.lan_checked = None;
+        self.save();
+    }
+
+    /// Back from local mode to the relay room kept by
+    /// [`Phones::switch_to_local`]: its code works again. Phones on the
+    /// local code are told the room closed.
+    pub fn back_to_relay(&mut self) {
+        let Some(relay) = self.relay_room.take() else {
+            return;
+        };
+        self.close_link();
+        self.room = Some(relay);
+        self.forget_guests();
+        self.save();
+    }
+
+    fn forget_guests(&mut self) {
+        self.logic.guests = Guests::default();
+        self.logic.reset_connections();
+    }
+
+    /// Tells every phone the room closed, and drops the link.
+    fn close_link(&mut self) {
+        if let Some(link) = &self.link {
+            for o in self.logic.close() {
+                self.send_out(o);
+            }
+            link.send(ToRelay::Close { close: true });
+            // Give the thread a moment to send it before it's dropped.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        self.link = None;
+        self.crypto = None;
+    }
+
+    /// Closes the room: phones are disconnected and the QR code stops
+    /// working. Singers and their songs stay in the show.
+    pub fn close(&mut self) {
+        self.close_link();
+        self.room = None;
+        self.relay_room = None;
+        self.forget_guests();
+        self.save();
+    }
+
+    /// Keeps the link to the relay running while a room is open.
+    fn ensure_link(&mut self) {
+        let Some(room) = &self.room else {
+            self.link = None;
+            return;
+        };
+        if self.link.is_some() {
+            return;
+        }
+        self.room_id = e2e::room_id(&room.secret);
+        let repaint = self.repaint.clone();
+        if let Some(port) = room.local_port {
+            // Waits for this computer to have a network address.
+            let Some(ip) = self.lan_ip else { return };
+            self.crypto = Some(Codec::Plain);
+            self.link = Some(Link::Local(LocalServer::start(
+                ip,
+                port,
+                &self.room_id,
+                repaint,
+            )));
+        } else {
+            self.crypto =
+                RoomCrypto::new(&self.room_id, &room.key).map(|c| Codec::Sealed(Box::new(c)));
+            self.link = Some(Link::Relay(RelayLink::start(
+                &room.relay,
+                &self.room_id,
+                &room.secret,
+                repaint.map(|r| Box::new(move || r()) as Box<dyn Fn() + Send>),
+            )));
+        }
+    }
+
+    fn send_out(&self, o: Out) {
+        let (Some(link), Some(crypto)) = (&self.link, &self.crypto) else {
+            return;
+        };
+        match o {
+            Out::Kick(c) => link.send(ToRelay::Kick { kick: c }),
+            Out::Send(to, msg) => {
+                let text = serde_json::to_vec(&msg).expect("messages serialize");
+                let sealed = crypto.seal(Dir::FromHost, &text);
+                match to {
+                    To::All => link.send(ToRelay::All {
+                        all: true,
+                        d: sealed,
+                    }),
+                    To::Conn(c) => {
+                        for m in to_one(&c, sealed) {
+                            link.send(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn send_all(&self, outs: Vec<Out>) {
+        for o in outs {
+            self.send_out(o);
+        }
+    }
+
+    /// Call every frame: handles what phones sent and sends what changed.
+    pub fn tick(&mut self, show: &mut Show, index: &LibraryIndex, rules: Rules) {
+        self.ensure_link();
+        let Some(link) = &self.link else { return };
+        let now = Instant::now();
+        let mut outs = Vec::new();
+        for ev in link.poll() {
+            match ev {
+                LinkEvent::Online { guests } => {
+                    self.logic.reset_connections();
+                    for c in guests {
+                        self.logic.joined(&c, now);
+                    }
+                }
+                LinkEvent::Offline => self.logic.reset_connections(),
+                LinkEvent::Join(c) => self.logic.joined(&c, now),
+                LinkEvent::Leave(c) => self.logic.left(&c),
+                LinkEvent::Msg { conn, sealed } => {
+                    let Some(crypto) = &self.crypto else { continue };
+                    let msg = crypto
+                        .open(Dir::FromGuest, &sealed)
+                        .ok()
+                        .and_then(|plain| serde_json::from_slice::<FromPhone>(&plain).ok());
+                    match msg {
+                        Some(m) => {
+                            outs.extend(self.logic.handle(&conn, m, show, index, rules, now))
+                        }
+                        None => {
+                            // Wrong key, damaged, or not a message this
+                            // version knows: ignored.
+                            self.note = Some("A phone sent something this app couldn't read (an old page, or not from the QR code).".into());
+                        }
+                    }
+                }
+            }
+        }
+        if index.generation != self.library_generation {
+            self.library_generation = index.generation;
+            outs.extend(self.logic.library_changed(index));
+        }
+        outs.extend(self.logic.refresh(show, rules));
+        self.send_all(outs);
+        self.save_if_changed();
+    }
+
+    fn file(&self) -> PhonesFile {
+        PhonesFile {
+            room: self.room.clone(),
+            guests: self.logic.guests.clone(),
+            relay_room: self.relay_room.clone(),
+        }
+    }
+
+    fn save_if_changed(&mut self) {
+        if self.file() != self.saved {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        let file = self.file();
+        if let Some(dir) = &self.data_dir {
+            let text = serde_json::to_string_pretty(&file).expect("serializes");
+            let tmp = dir.join(format!("{PHONES_FILENAME}.tmp"));
+            let ok = std::fs::create_dir_all(dir).is_ok()
+                && std::fs::write(&tmp, text).is_ok()
+                && std::fs::rename(&tmp, dir.join(PHONES_FILENAME)).is_ok();
+            if !ok {
+                self.note = Some("Couldn't save the phone room. It keeps working, but a restart would need a new QR code.".into());
+            }
+        }
+        self.saved = file;
+    }
+}
+
+impl Drop for Phones {
+    fn drop(&mut self) {
+        // The room stays open (it's saved): phones see "the host is
+        // offline" until the app is back.
+        self.link = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::library::SongFiles;
+    use crate::host::worker::Song;
+
+    fn song(number: u32, artist: &str, title: &str) -> Song {
+        Song {
+            number,
+            artist: artist.into(),
+            title: title.into(),
+            disc_id: None,
+            files: SongFiles {
+                video: Some(PathBuf::from(format!("/k/{number}.mp4"))),
+                ..Default::default()
+            },
+            id: PathBuf::from(format!("/k/{number}.mp4")),
+            folder: PathBuf::from("/k"),
+            folder_label: String::new(),
+            root: 0,
+            overridden: false,
+            folder_swapped: false,
+            search_key: String::new(),
+            sort_artist: String::new(),
+            sort_title: String::new(),
+            copies: 1,
+            copy_of: None,
+        }
+    }
+
+    fn index() -> LibraryIndex {
+        LibraryIndex {
+            songs: vec![
+                song(1, "Queen", "Bohemian Rhapsody"),
+                song(2, "Toto", "Africa"),
+                song(3, "ABBA", "Dancing Queen"),
+            ],
+            skipped: Vec::new(),
+            generation: 1,
+        }
+    }
+
+    const OPEN: Rules = Rules {
+        approve_new: false,
+        accepting: true,
+    };
+
+    struct T {
+        logic: RoomLogic,
+        show: Show,
+        index: LibraryIndex,
+        now: Instant,
+        rules: Rules,
+    }
+
+    impl T {
+        fn new() -> T {
+            T {
+                logic: RoomLogic::new(Guests::default(), "Friday Karaoke"),
+                show: Show::default(),
+                index: index(),
+                now: Instant::now(),
+                rules: OPEN,
+            }
+        }
+
+        fn send(&mut self, conn: &str, json: &str) -> Vec<Out> {
+            self.now += Duration::from_millis(600);
+            let msg: FromPhone = serde_json::from_str(json).unwrap();
+            self.logic
+                .handle(conn, msg, &mut self.show, &self.index, self.rules, self.now)
+        }
+
+        /// Joins a phone as `name`; returns its token.
+        fn join(&mut self, conn: &str, name: &str) -> String {
+            self.logic.joined(conn, self.now);
+            let out = self.send(conn, &format!(r#"{{"t":"hello","v":1,"name":"{name}"}}"#));
+            match &out[0] {
+                Out::Send(_, ToPhone::Welcome { token, .. }) => token.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn singer(&self, name: &str) -> SingerId {
+            self.show.singer_named(name).expect(name)
+        }
+
+        fn songs_of(&self, name: &str) -> Vec<u32> {
+            self.show
+                .singer(self.singer(name))
+                .unwrap()
+                .queue
+                .iter()
+                .map(|e| e.song.number)
+                .collect()
+        }
+    }
+
+    fn acks(out: &[Out]) -> Vec<(bool, Option<Why>)> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Send(_, ToPhone::Ack { ok, why, .. }) => Some((*ok, *why)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn refused(out: &[Out]) -> Option<Why> {
+        out.iter().find_map(|o| match o {
+            Out::Send(_, ToPhone::Refused { why, .. }) => Some(*why),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_guest_joins_queues_songs_and_sees_the_rotation() {
+        let mut t = T::new();
+        t.logic.joined("c1", t.now);
+        let out = t.send("c1", r#"{"t":"hello","v":1,"name":"  Sam  "}"#);
+        let Out::Send(
+            To::Conn(c),
+            ToPhone::Welcome {
+                name,
+                pending,
+                token,
+                room,
+                ..
+            },
+        ) = &out[0]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!((c.as_str(), name.as_str(), *pending), ("c1", "Sam", false));
+        assert_eq!(room, "Friday Karaoke");
+        assert!(token.len() >= 32);
+        // The token is stored only as a hash.
+        assert_ne!(t.logic.guests.list[0].token_hash, *token);
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Out::Send(_, ToPhone::You { songs, .. }) if songs.is_empty())));
+
+        let out = t.send("c1", r#"{"t":"queue","r":"q1","song":2}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.songs_of("Sam"), vec![2]);
+
+        // The refresh tells everyone the rotation and Sam their songs.
+        let out = t.logic.refresh(&t.show, t.rules);
+        assert!(out.iter().any(|o| matches!(o,
+            Out::Send(To::All, ToPhone::Rotation { up, paused: false, .. })
+                if up.len() == 1 && up[0].name == "Sam")));
+        assert!(out.iter().any(|o| matches!(o,
+            Out::Send(To::Conn(c), ToPhone::You { songs, .. })
+                if c == "c1" && songs.len() == 1 && songs[0].title == "Africa")));
+        // Nothing changed: nothing sent.
+        assert!(t.logic.refresh(&t.show, t.rules).is_empty());
+    }
+
+    #[test]
+    fn a_new_night_forgets_guests_who_have_gone_but_keeps_those_here() {
+        let mut t = T::new();
+        let gone = t.join("c1", "Sam");
+        t.join("c2", "Ana");
+        assert_eq!(
+            acks(&t.send("c2", r#"{"t":"queue","r":"q1","song":2}"#)),
+            vec![(true, None)]
+        );
+        t.logic.left("c1");
+        t.show.new_night();
+        t.logic.new_night();
+        assert_eq!(
+            t.logic
+                .guests
+                .list
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Ana"]
+        );
+        // Sam's name is free again; Sam's old phone is asked to join again.
+        t.join("c3", "Sam");
+        t.logic.joined("c1", t.now);
+        let out = t.send("c1", &format!(r#"{{"t":"hello","v":1,"token":"{gone}"}}"#));
+        assert_eq!(refused(&out), Some(Why::NotJoined));
+        // Ana is back in the rotation when she next asks for a song.
+        assert!(t.show.singer_named("Ana").is_none());
+        assert_eq!(
+            acks(&t.send("c2", r#"{"t":"queue","r":"q2","song":3}"#)),
+            vec![(true, None)]
+        );
+        assert_eq!(t.songs_of("Ana"), vec![3]);
+    }
+
+    #[test]
+    fn a_lost_show_never_gives_a_phones_singer_id_to_someone_else() {
+        let mut t = T::new();
+        t.join("c1", "Sam");
+        t.send("c1", r#"{"t":"queue","r":"a","song":1}"#);
+        let old_sam = t.singer("Sam");
+        // The show file is lost (or an older backup is loaded) while the
+        // phone room's file survives.
+        t.show = Show::default();
+        t.show.reserve_singer_ids(t.logic.guests.max_singer_id());
+        let alex = t.show.add_singer("Alex").unwrap();
+        assert_ne!(alex, old_sam);
+        // Sam's phone adds a song: it goes to Sam, not to Alex.
+        let out = t.send("c1", r#"{"t":"queue","r":"b","song":2}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.songs_of("Sam"), vec![2]);
+        assert_eq!(t.songs_of("Alex"), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn letting_in_a_guest_whose_name_was_taken_meanwhile_asks_first() {
+        let mut t = T::new();
+        t.rules.approve_new = true;
+        t.join("c1", "Sam");
+        let gid = t.logic.guests.list[0].id;
+        assert_eq!(
+            t.logic.guests.list[0].state,
+            GuestState::Pending { claims: None }
+        );
+        // The host adds a singer called Sam by hand while the phone waits.
+        let sam = t.show.add_singer("Sam").unwrap();
+        // First click: not linked, the claim is shown instead.
+        assert_eq!(
+            t.logic.approve(gid, &mut t.show).unwrap_err(),
+            SetError::WouldLink
+        );
+        assert_eq!(
+            t.logic.guests.list[0].state,
+            GuestState::Pending { claims: Some(sam) }
+        );
+        assert_eq!(t.logic.guests.list[0].singer, None);
+        // Second click, now that the host has seen it: linked.
+        t.logic.approve(gid, &mut t.show).unwrap();
+        assert_eq!(t.logic.guests.list[0].state, GuestState::In);
+        assert_eq!(t.logic.guests.list[0].singer, Some(sam));
+    }
+
+    #[test]
+    fn a_retried_request_is_answered_again_but_applied_once() {
+        let mut t = T::new();
+        t.join("c1", "Sam");
+        assert_eq!(
+            acks(&t.send("c1", r#"{"t":"queue","r":"q1","song":2}"#)),
+            vec![(true, None)]
+        );
+        assert_eq!(
+            acks(&t.send("c1", r#"{"t":"queue","r":"q1","song":2}"#)),
+            vec![(true, None)]
+        );
+        assert_eq!(t.songs_of("Sam"), vec![2]);
+    }
+
+    #[test]
+    fn guests_can_only_touch_their_own_songs() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bob");
+        t.send("a", r#"{"t":"queue","r":"1","song":1}"#);
+        t.send("a", r#"{"t":"queue","r":"2","song":2}"#);
+        let anns = t.show.singer(t.singer("Ann")).unwrap().queue.clone();
+        // Bob can't remove or move Ann's songs.
+        let out = t.send(
+            "b",
+            &format!(r#"{{"t":"remove","r":"x","entry":{}}}"#, anns[0].id),
+        );
+        assert_eq!(acks(&out), vec![(false, Some(Why::NotYours))]);
+        let out = t.send(
+            "b",
+            &format!(r#"{{"t":"move","r":"y","entry":{},"up":true}}"#, anns[1].id),
+        );
+        assert_eq!(acks(&out), vec![(false, Some(Why::NotYours))]);
+        assert_eq!(t.songs_of("Ann"), vec![1, 2]);
+        // Ann can.
+        let out = t.send(
+            "a",
+            &format!(r#"{{"t":"move","r":"m","entry":{},"up":true}}"#, anns[1].id),
+        );
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.songs_of("Ann"), vec![2, 1]);
+        let out = t.send(
+            "a",
+            &format!(r#"{{"t":"remove","r":"r","entry":{}}}"#, anns[0].id),
+        );
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.songs_of("Ann"), vec![2]);
+        // Songs that don't exist, a phone that never said hello.
+        let out = t.send("a", r#"{"t":"queue","r":"n","song":999}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::NoSuchSong))]);
+        t.logic.joined("z", t.now);
+        let out = t.send("z", r#"{"t":"queue","r":"n","song":1}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::NotJoined))]);
+        // Away is their own.
+        let out = t.send("b", r#"{"t":"away","r":"w","on":true}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert!(t.show.singer(t.singer("Bob")).unwrap().away);
+        assert!(!t.show.singer(t.singer("Ann")).unwrap().away);
+    }
+
+    #[test]
+    fn the_hosts_limits_and_pause_apply() {
+        let mut t = T::new();
+        t.show.options.max_queued = Some(1);
+        t.join("a", "Ann");
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"queue","r":"1","song":1}"#)),
+            vec![(true, None)]
+        );
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"queue","r":"2","song":2}"#)),
+            vec![(false, Some(Why::QueueFull))]
+        );
+        t.rules.accepting = false;
+        t.show.options.max_queued = None;
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"queue","r":"3","song":2}"#)),
+            vec![(false, Some(Why::Paused))]
+        );
+        let out = t.logic.refresh(&t.show, t.rules);
+        assert!(out.iter().any(|o| matches!(
+            o,
+            Out::Send(To::All, ToPhone::Rotation { paused: true, .. })
+        )));
+    }
+
+    #[test]
+    fn too_many_messages_or_songs_too_fast_are_turned_down() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        // Six songs in a burst, then one every 15 seconds.
+        let mut ok = 0;
+        for i in 0..10 {
+            let out = t.send("a", &format!(r#"{{"t":"queue","r":"q{i}","song":1}}"#));
+            if acks(&out)[0].0 {
+                ok += 1;
+            } else {
+                assert_eq!(acks(&out)[0].1, Some(Why::Slow));
+            }
+        }
+        assert_eq!(ok, 6);
+        // A flood of messages (no time between them).
+        let mut slow = 0;
+        for i in 0..40 {
+            let msg: FromPhone =
+                serde_json::from_str(&format!(r#"{{"t":"away","r":"w{i}","on":false}}"#)).unwrap();
+            let out = t
+                .logic
+                .handle("a", msg, &mut t.show, &t.index, t.rules, t.now);
+            if acks(&out)[0].1 == Some(Why::Slow) {
+                slow += 1;
+            }
+        }
+        assert!(slow >= 20, "{slow}");
+    }
+
+    #[test]
+    fn with_approval_on_guests_wait_until_the_host_lets_them_in() {
+        let mut t = T::new();
+        t.rules.approve_new = true;
+        t.logic.joined("a", t.now);
+        let out = t.send("a", r#"{"t":"hello","v":1,"name":"Ann"}"#);
+        assert!(matches!(
+            &out[0],
+            Out::Send(_, ToPhone::Welcome { pending: true, .. })
+        ));
+        assert!(t.show.singer_named("Ann").is_none());
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"queue","r":"1","song":1}"#)),
+            vec![(false, Some(Why::Pending))]
+        );
+        let gid = t.logic.guests.pending().next().unwrap().id;
+        let out = t.logic.approve(gid, &mut t.show).unwrap();
+        assert!(
+            matches!(&out[0], Out::Send(_, ToPhone::Welcome { pending: false, token, .. }) if token.is_empty())
+        );
+        assert!(t.show.singer_named("Ann").is_some());
+        assert_eq!(
+            acks(&t.send("a", r#"{"t":"queue","r":"2","song":1}"#)),
+            vec![(true, None)]
+        );
+
+        // Turned away: told, disconnected, and can't come back.
+        t.logic.joined("b", t.now);
+        let out = t.send("b", r#"{"t":"hello","v":1,"name":"Troll"}"#);
+        let Out::Send(_, ToPhone::Welcome { token, .. }) = &out[0] else {
+            panic!()
+        };
+        let token = token.clone();
+        let gid = t.logic.guests.pending().next().unwrap().id;
+        let out = t.logic.decline(gid);
+        assert!(out.contains(&Out::Kick("b".into())));
+        t.logic.joined("b2", t.now);
+        let out = t.send("b2", &format!(r#"{{"t":"hello","v":1,"token":"{token}"}}"#));
+        assert_eq!(refused(&out), Some(Why::Declined));
+    }
+
+    #[test]
+    fn a_name_the_host_already_added_needs_the_hosts_ok() {
+        let mut t = T::new();
+        let sam = t.show.add_singer("Sam").unwrap();
+        t.show
+            .queue_song(
+                sam,
+                crate::host::night::song_ref(&t.index.songs[0]),
+                None,
+                false,
+            )
+            .unwrap();
+        t.logic.joined("x", t.now);
+        let out = t.send("x", r#"{"t":"hello","v":1,"name":"Sam"}"#);
+        // Not let in by itself, even with approval off: anyone could type
+        // "Sam" and take over Sam's songs.
+        assert!(matches!(
+            &out[0],
+            Out::Send(_, ToPhone::Welcome { pending: true, .. })
+        ));
+        assert_eq!(
+            acks(&t.send("x", r#"{"t":"remove","r":"1","entry":1}"#)),
+            vec![(false, Some(Why::Pending))]
+        );
+        let gid = t.logic.guests.pending().next().unwrap().id;
+        let out = t.logic.approve(gid, &mut t.show).unwrap();
+        // Now they're Sam, with Sam's songs (sent straight away).
+        assert_eq!(t.logic.guests.get(gid).unwrap().singer, Some(sam));
+        assert!(out.iter().any(|o| matches!(o,
+            Out::Send(_, ToPhone::You { songs, singer: Some(s), .. }) if *s == sam && songs.len() == 1)));
+    }
+
+    #[test]
+    fn names_tokens_kicks_and_versions() {
+        let mut t = T::new();
+        let token = t.join("a", "Ann");
+        // Another phone can't take a guest's name (any case).
+        t.logic.joined("b", t.now);
+        assert_eq!(
+            refused(&t.send("b", r#"{"t":"hello","v":1,"name":"ANN"}"#)),
+            Some(Why::NameTaken)
+        );
+        assert_eq!(
+            refused(&t.send("b", "{\"t\":\"hello\",\"v\":1,\"name\":\"\u{200b} \"}")),
+            Some(Why::BadName)
+        );
+        assert_eq!(
+            refused(&t.send("b", r#"{"t":"hello","v":2,"name":"Bo"}"#)),
+            Some(Why::Version)
+        );
+        // An unknown token, no name: asked to join.
+        assert_eq!(
+            refused(&t.send("b", r#"{"t":"hello","v":1,"token":"nope"}"#)),
+            Some(Why::NotJoined)
+        );
+        // Ann's phone reconnects (page reloaded, screen unlocked).
+        t.logic.left("a");
+        t.logic.joined("a2", t.now);
+        let out = t.send("a2", &format!(r#"{{"t":"hello","v":1,"token":"{token}"}}"#));
+        assert!(matches!(&out[0], Out::Send(_, ToPhone::Welcome { name, .. }) if name == "Ann"));
+        assert_eq!(t.logic.guests.list.len(), 1);
+        assert_eq!(
+            acks(&t.send("a2", r#"{"t":"queue","r":"1","song":3}"#)),
+            vec![(true, None)]
+        );
+        // Kicked: told, disconnected, and the token stops working. Their
+        // songs stay (the host decides about those).
+        let gid = t.logic.guests.list[0].id;
+        let out = t.logic.kick(gid);
+        assert!(out.contains(&Out::Send(
+            To::Conn("a2".into()),
+            ToPhone::Bye { why: Why::Kicked }
+        )));
+        assert!(out.contains(&Out::Kick("a2".into())));
+        t.logic.joined("a3", t.now);
+        let out = t.send("a3", &format!(r#"{{"t":"hello","v":1,"token":"{token}"}}"#));
+        assert_eq!(refused(&out), Some(Why::Kicked));
+        assert_eq!(t.songs_of("Ann"), vec![3]);
+        // One connection can't create guests endlessly.
+        t.logic.joined("spam", t.now);
+        for i in 0..JOINS_PER_CONN {
+            t.send("spam", &format!(r#"{{"t":"hello","v":1,"name":"S{i}"}}"#));
+        }
+        assert_eq!(
+            refused(&t.send("spam", r#"{"t":"hello","v":1,"name":"Again"}"#)),
+            Some(Why::Full)
+        );
+    }
+
+    #[test]
+    fn phones_get_the_song_list_only_when_theirs_is_out_of_date() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        let out = t.send("a", r#"{"t":"library","gzip":true}"#);
+        let Out::Send(
+            _,
+            ToPhone::Library {
+                ver,
+                gzip: true,
+                count,
+                songs,
+            },
+        ) = &out[0]
+        else {
+            panic!("{out:?}")
+        };
+        assert_eq!(*count, 3);
+        use base64::Engine;
+        use std::io::Read;
+        let gz = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(songs)
+            .unwrap();
+        let mut tsv = String::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_string(&mut tsv)
+            .unwrap();
+        assert!(tsv.contains("2\tToto\tAfrica\t\n"), "{tsv}");
+        assert!(!tsv.contains("/k/"), "file paths never go to phones");
+        let ver = ver.clone();
+        // Current: just "same".
+        let out = t.send("a", &format!(r#"{{"t":"library","have":"{ver}"}}"#));
+        assert_eq!(
+            out,
+            vec![Out::Send(
+                To::Conn("a".into()),
+                ToPhone::LibrarySame { ver: ver.clone() }
+            )]
+        );
+        // Asking again at once for the whole list: ignored.
+        assert!(t.send("a", r#"{"t":"library","gzip":false}"#).is_empty());
+        t.now += LIBRARY_EVERY;
+        let out = t.send("a", r#"{"t":"library","gzip":false}"#);
+        assert!(
+            matches!(&out[0], Out::Send(_, ToPhone::Library { gzip: false, songs, .. }) if songs.contains("Africa"))
+        );
+        // The library changes: everyone hears the new version.
+        t.index.songs.push(song(4, "Adele", "Hello"));
+        t.index.generation += 1;
+        let out = t.logic.library_changed(&t.index);
+        assert!(
+            matches!(&out[..], [Out::Send(To::All, ToPhone::LibraryChanged { ver: v })] if *v != ver)
+        );
+    }
+
+    #[test]
+    fn the_host_can_link_a_phone_to_a_walk_up_singer_and_rename_guests() {
+        let mut t = T::new();
+        let sam = t.show.add_singer("Sam").unwrap();
+        t.join("p", "Samuel");
+        t.send("p", r#"{"t":"queue","r":"1","song":2}"#);
+        let gid = t.logic.guests.list[0].id;
+        t.logic.link(gid, sam, &mut t.show).unwrap();
+        assert!(
+            t.show.singer_named("Samuel").is_none(),
+            "the empty singer is gone"
+        );
+        assert_eq!(t.songs_of("Sam"), vec![2]);
+        assert_eq!(t.logic.guests.get(gid).unwrap().name, "Sam");
+        // A second phone can't be linked to the same singer.
+        t.join("q", "Other");
+        let other = t.logic.guests.list[1].id;
+        assert_eq!(
+            t.logic.link(other, sam, &mut t.show),
+            Err(SetError::SingerHasPhone)
+        );
+        // Renaming a guest renames their singer.
+        t.logic.rename(gid, "Sammy", &mut t.show).unwrap();
+        assert_eq!(t.show.singer(sam).unwrap().name, "Sammy");
+        assert_eq!(
+            t.logic.rename(gid, "Other", &mut t.show),
+            Err(SetError::NameTaken)
+        );
+        // The host removed the singer: the guest's next song brings them back.
+        t.show.remove_singer(sam).unwrap();
+        assert_eq!(
+            acks(&t.send("p", r#"{"t":"queue","r":"2","song":1}"#)),
+            vec![(true, None)]
+        );
+        assert_eq!(t.songs_of("Sammy"), vec![1]);
+    }
+
+    #[test]
+    fn local_mode_during_an_outage_keeps_the_relay_room_for_later() {
+        let dir =
+            std::env::temp_dir().join(format!("abyssal-phones-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Phones::load(Some(&dir), "Room");
+        p.open("https://relay.example.com");
+        let relay_link = p.guest_link().unwrap();
+        // Sam joined over the relay and has a song.
+        let (mut show, ix) = (Show::default(), index());
+        let now = Instant::now();
+        p.logic.joined("c1", now);
+        let hello = serde_json::from_str(r#"{"t":"hello","v":1,"name":"Sam"}"#).unwrap();
+        p.logic.handle("c1", hello, &mut show, &ix, OPEN, now);
+        let queue = serde_json::from_str(r#"{"t":"queue","r":"a","song":1}"#).unwrap();
+        p.logic.handle(
+            "c1",
+            queue,
+            &mut show,
+            &ix,
+            OPEN,
+            now + Duration::from_secs(1),
+        );
+        // The internet goes: local mode, with a new code.
+        p.switch_to_local(8765);
+        assert!(p.is_local() && p.relay_room_waiting());
+        assert!(p.logic.guests.list.is_empty(), "guests join again");
+        let sam = show.singer_named("Sam").unwrap();
+        assert_eq!(show.singer(sam).unwrap().queue.len(), 1, "songs stay");
+        // A restart in the middle keeps both.
+        drop(p);
+        let mut p = Phones::load(Some(&dir), "Room");
+        assert!(p.is_local() && p.relay_room_waiting());
+        // The local link: plain http, and no key (there's no encryption).
+        p.lan_ip = Some(Ipv4Addr::new(192, 168, 1, 20));
+        let l = p.guest_link().unwrap();
+        assert!(
+            l.starts_with("http://192.168.1.20:8765/r/") && l.ends_with("#local"),
+            "{l}"
+        );
+        assert_ne!(l, relay_link);
+        // The internet is back: the code on the tables works again.
+        p.back_to_relay();
+        assert!(!p.is_local() && !p.relay_room_waiting());
+        assert_eq!(p.guest_link().unwrap(), relay_link);
+        // Closing the room forgets the kept one too.
+        p.switch_to_local(8765);
+        p.close();
+        assert!(!p.is_open() && !p.relay_room_waiting());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_room_and_guests_are_saved() {
+        let dir = std::env::temp_dir().join(format!("abyssal-phones-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut p = Phones::load(Some(&dir), "Room");
+        assert!(!p.is_open());
+        p.open("https://relay.example.com/");
+        let link = p.guest_link().unwrap();
+        assert!(link.starts_with("https://relay.example.com/r/"), "{link}");
+        assert!(link.contains("#k="));
+        let secret = p.room.as_ref().unwrap().secret.clone();
+        assert!(!link.contains(&secret), "the secret is never in the link");
+        let mut show = Show::default();
+        p.logic.joined("c", Instant::now());
+        let msg = serde_json::from_str(r#"{"t":"hello","v":1,"name":"Ann"}"#).unwrap();
+        p.logic
+            .handle("c", msg, &mut show, &index(), OPEN, Instant::now());
+        p.save_if_changed();
+        drop(p);
+        let p = Phones::load(Some(&dir), "Room");
+        assert_eq!(p.guest_link().unwrap(), link);
+        assert_eq!(p.logic.guests.list.len(), 1);
+        let text = std::fs::read_to_string(dir.join(PHONES_FILENAME)).unwrap();
+        assert!(!text.contains("\"token\""), "only token hashes are saved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hosts a real room on a local relay for a browser test to join
+    /// (`relay/test/phone-e2e.mjs` drives it). With `ABYSSAL_TEST_RELAY=local`
+    /// it's a local-only room instead, on port 8765 of `ABYSSAL_TEST_ADDRESS`
+    /// (or the automatic address). Writes the guest link to
+    /// `ABYSSAL_TEST_LINK_FILE`, runs `ABYSSAL_TEST_SECONDS`, then writes
+    /// the show's singers and songs to `ABYSSAL_TEST_RESULT_FILE`.
+    #[test]
+    #[ignore]
+    fn host_a_room_for_a_browser_test() {
+        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let relay = env("ABYSSAL_TEST_RELAY");
+        let secs: u64 = env("ABYSSAL_TEST_SECONDS").parse().unwrap();
+        let mut p = Phones::load(None, "Test Night");
+        let mut show = Show::default();
+        let lan = std::env::var("ABYSSAL_TEST_ADDRESS").unwrap_or_default();
+        if relay == "local" {
+            // Local-only mode: this test serves the page itself.
+            p.open_local(local::DEFAULT_PORT);
+            p.update_lan(&lan);
+            // Listening before the browser opens the link.
+            let t = Instant::now();
+            while p.status() != Some(LinkStatus::Online) {
+                assert!(t.elapsed() < Duration::from_secs(10), "{:?}", p.status());
+                // An empty library: the real one below then counts as a
+                // change, as it would in the app.
+                let empty = LibraryIndex {
+                    songs: Vec::new(),
+                    skipped: Vec::new(),
+                    generation: 0,
+                };
+                p.tick(&mut show, &empty, OPEN);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        } else {
+            p.open(&relay);
+        }
+        std::fs::write(env("ABYSSAL_TEST_LINK_FILE"), p.guest_link().unwrap()).unwrap();
+        // A walk-up singer the host added by hand, with a song.
+        let walk_up = show.add_singer("Walk Up").unwrap();
+        let mut ix = index();
+        ix.songs.push(song(4, "Beyoncé", "Halo"));
+        ix.songs.push(song(5, "The Beatles", "Hey Jude"));
+        for n in 6..2000 {
+            ix.songs.push(song(
+                n,
+                &format!("Artist {}", n % 97),
+                &format!("Song number {n}"),
+            ));
+        }
+        let e = show
+            .queue_song(
+                walk_up,
+                crate::host::night::song_ref(&ix.songs[2]),
+                None,
+                false,
+            )
+            .unwrap();
+        // They're singing when the guest arrives.
+        show.start_entry(e);
+        let rules = Rules {
+            approve_new: false,
+            accepting: true,
+        };
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            p.update_lan(&lan);
+            p.tick(&mut show, &ix, rules);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let summary: Vec<serde_json::Value> = show
+            .singers()
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "away": s.away,
+                    "songs": s.queue.iter().map(|e| e.song.number).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        std::fs::write(
+            env("ABYSSAL_TEST_RESULT_FILE"),
+            serde_json::to_string_pretty(&serde_json::json!({
+                "singers": summary,
+                "guests": p.logic.guests.list.iter().map(|g| &g.name).collect::<Vec<_>>(),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+}

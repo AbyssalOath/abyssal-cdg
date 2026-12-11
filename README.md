@@ -103,7 +103,25 @@ once you know your way around.
   the option to keep the real voice in spoken parts.
 - `.ass` karaoke subtitles, `.srt`, LRC and UltraStar.
 
-The full walkthrough is in **[FEATURES.md](FEATURES.md)**, and the newest
+**Host mode** (beta, off until you turn it on)
+- Run a karaoke night: a searchable library of your `.cdg`, MP3+G and
+  karaoke video files, and your Abyssal projects and LRC/UltraStar files
+  with no export step (network shares and NAS folders too), the singer
+  rotation, and a singer screen for the TV.
+- Key and tempo changes for any song, remembered per singer, and "Open in
+  the editor" to fix a song's timing mid-show.
+- Background music between singers, from music folders or by pausing and
+  resuming Spotify, Apple Music or a browser.
+- A printable PDF songbook, or a searchable web page for the tables.
+- Song requests from guests' phones: they scan a QR code, search your
+  songs and get in line, end-to-end encrypted, through a free relay on
+  your own Cloudflare account that the app sets up for you. With no
+  internet, the app serves phones on its own Wi-Fi instead: unencrypted
+  there, but only phones with the room's link get in, other websites
+  can't reach it, and it prefers your home network's address.
+
+The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
+**[HOST_MODE.md](HOST_MODE.md)**), and the newest
 changes are in **[CHANGELOG.md](CHANGELOG.md)**.
 
 <details>
@@ -142,13 +160,14 @@ Needs Rust 1.95+ and, on Linux, a few system packages - see
 | Read this | For |
 |---|---|
 | [FEATURES.md](FEATURES.md) | Every feature, how to use it, and known limitations |
+| [HOST_MODE.md](HOST_MODE.md) | Running a karaoke night: library, rotation, singer screen, music, songbook (beta) |
 | [docs/INSTALLING.md](docs/INSTALLING.md) | Installing, first-launch warnings, verifying downloads |
 | [docs/BUILDING.md](docs/BUILDING.md) | Building from source and running the tests |
 | [BUILD_TROUBLESHOOTING.md](BUILD_TROUBLESHOOTING.md) | When `cargo build` fails |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | How the code is organized and why |
 | [docs/LEARN_THE_CODE.md](docs/LEARN_THE_CODE.md) | A code-level walkthrough of every file, and a way to learn Rust from a real app (also in the app's Codex) |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Conventions and how to propose changes |
-| [SECURITY.md](SECURITY.md) | Attack surface and reporting a vulnerability |
+| [SECURITY.md](SECURITY.md) | Attack surface, how Host mode's phone requests are protected, and reporting a vulnerability |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [DISCLAIMER.md](DISCLAIMER.md) | Your responsibility for the content you use |
 | [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) | Bundled binaries, models and dependency licenses |
