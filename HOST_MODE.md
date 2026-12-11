@@ -508,6 +508,10 @@ app answers phones on your Wi-Fi itself.
   see names and songs. Fine for a home or private Wi-Fi; see
   [With no internet](#with-no-internet-local-only-mode).
 - **One phone room at a time**, with up to 150 phones in it.
+- **On macOS, a deleted folder can stay listed for a few minutes.** macOS
+  sometimes reports the deletion of a recently added folder in a way the
+  live update misses; the automatic check (every 5 minutes) removes it,
+  or press **🔄 Rescan now**.
 - **The singer screen doesn't remember its monitor.** Drag it onto the
   TV and make it fullscreen each night.
 - Videos are decoded in software. A very old computer may need **720p**

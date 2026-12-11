@@ -1053,7 +1053,7 @@ mod tests {
         let toto = ix.songs.iter().find(|s| s.title == "Africa").unwrap();
         assert_eq!(
             toto.folder_label,
-            Path::new("Deep/Er/Still").to_string_lossy()
+            Path::new("Deep").join("Er").join("Still").to_string_lossy()
         );
         let mut numbers: Vec<u32> = ix.songs.iter().map(|s| s.number).collect();
         numbers.sort();
@@ -1141,6 +1141,14 @@ mod tests {
         });
         // Deleted folder.
         std::fs::remove_dir_all(d.0.join("Abba")).unwrap();
+        if cfg!(target_os = "macos") {
+            // macOS may report the deletion of a folder this new as
+            // "created and removed" at once, which the debouncer drops
+            // (notify-debouncer-full's push_remove_event), so the live
+            // update can miss it. The automatic check catches it: run one.
+            std::thread::sleep(Duration::from_secs(3));
+            lib.send(Cmd::RescanAll);
+        }
         wait_for(&lib, 10, "deleted folder gone", |ix| {
             num_of(ix, "SOS").is_none()
         });
