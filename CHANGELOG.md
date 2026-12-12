@@ -7,6 +7,25 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-11
+
+### Added
+
+- **More by the same artist** after **Sing this**: the answer's first
+  button is **More by ABBA** (when they have more than one song), which
+  opens that artist's songs, or keeps you where you were if you're
+  already there. **Pick another song** still goes back to the start.
+
+### Changed
+
+- **The answer after Sing this closes by itself without moving you**:
+  you stay where you were in the songs (an artist's songs, a search),
+  instead of going back to the top. A small "Closes by itself in 8…"
+  counts down under the buttons. Tapping outside it, or **See the
+  line-up**, keeps your place too.
+- **Messages show at the top** while a song or answer is open, so they
+  don't cover its buttons.
+
 ## [0.4.4] - 2026-12-11
 
 Four new things for guests' phones: a buzz when it's nearly their turn,

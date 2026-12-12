@@ -233,6 +233,8 @@ a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-he
 .done-status.ok { color: var(--good); }
 .done-status.bad { color: var(--bad); }
 button.big { min-height: 58px; font-size: 19px; }
+#done-artist { overflow-wrap: anywhere; }
+.done-timer { text-align: center; margin: 0 !important; min-height: 1.4em; }
 button.wide { width: 100%; }
 button.undo { color: var(--bad); font-size: 16px; text-decoration: underline; text-underline-offset: 3px; }
 
@@ -278,3 +280,6 @@ button.undo { color: var(--bad); font-size: 16px; text-decoration: underline; te
 .up-sub { font-size: 21px; color: var(--weak); margin-bottom: 18px !important; }
 .up-alert.now .up-sub { color: #fff; }
 .up-alert button { width: 100%; max-width: 420px; }
+
+/* With a sheet open, messages show at the top, clear of its buttons. */
+body:has(.sheet:not([hidden])) .toast { top: calc(var(--head-h) + 12px); bottom: auto; }

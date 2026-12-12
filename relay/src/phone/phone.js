@@ -1357,7 +1357,8 @@ let tab = "songs";
 // Where each tab was scrolled to, so switching back finds the same place.
 const tabScroll = {};
 function showTab(t) {
-  if (t !== tab) tabScroll[tab] = window.scrollY;
+  if (t === tab) return; // already there: stay put
+  tabScroll[tab] = window.scrollY;
   tab = t;
   for (const x of document.querySelectorAll("#tabs button")) {
     const on = x.dataset.tab === t;
@@ -1400,11 +1401,13 @@ function setHeadHeight() {
 setHeadHeight();
 window.addEventListener("resize", setHeadHeight);
 
-// After "Sing this": a big, plain answer, and the two things people want
-// next. It says whether the KJ's app took the song once it answers, offers
-// "Oops" for a wrong tap, and (once the song is safely in, or waiting to
-// send) goes back to the song list by itself after a few seconds, so a
-// guest who just puts the phone down finds it ready for the next song.
+// After "Sing this": a big, plain answer, and what people want next: more
+// by the same artist (often the next pick), the whole song list, or the
+// line-up. It says whether the KJ's app took the song once it answers,
+// offers "Oops" for a wrong tap, and (once the song is safely in, or
+// waiting to send) closes by itself after a few seconds, leaving the guest
+// where they were (until 0.4.5 it went back to the top of the list, which
+// lost their place in an artist's songs).
 let doneSeconds = 8;
 const done = { r: null, song: null, timer: null, left: 0 };
 function openDone(song, r) {
@@ -1412,6 +1415,11 @@ function openDone(song, r) {
   done.song = song;
   $("done-title").textContent = song.t;
   $("done-undo").hidden = false;
+  // More by the same artist, if they have more than this one.
+  const a = library.groups.byKey.get(song.sa);
+  const more = $("done-artist");
+  more.hidden = !a || a.songs.length < 2;
+  if (a) more.textContent = "More by " + a.name;
   if (canRequest()) renderDone("Sending it to the KJ…", "");
   else {
     renderDone("Not connected right now: it'll be sent when we're back.", "");
@@ -1428,7 +1436,7 @@ function renderDone(text, cls) {
   $("done-mark").classList.toggle("bad", bad);
 }
 function renderDoneMore() {
-  $("done-more").textContent = done.timer ? "Pick another song (" + done.left + ")" : "Pick another song";
+  $("done-timer").textContent = done.timer ? "Closes by itself in " + done.left + "…" : "";
 }
 function startDoneTimer() {
   stopDoneTimer();
@@ -1436,7 +1444,6 @@ function startDoneTimer() {
   done.timer = setInterval(() => {
     if (--done.left > 0) return renderDoneMore();
     closeDone();
-    if (tab === "songs") goHome();
   }, 1000);
   renderDoneMore();
 }
@@ -1464,9 +1471,31 @@ function doneAck(m) {
   }
   return true;
 }
+$("done-artist").addEventListener("click", () => {
+  const song = done.song;
+  closeDone();
+  if (!song) return;
+  showTab("songs");
+  // Already looking at that artist's songs: stay put.
+  if (browse.artist === song.sa && !$("search").value) return;
+  $("search").value = "";
+  $("search").blur();
+  renderSearchClear();
+  if (browse.artist !== null && history.state && history.state.artist !== undefined) {
+    // From another list (favorites, popular): swap it, so Back still goes
+    // to all the artists.
+    browse.artist = song.sa;
+    history.replaceState({ artist: song.sa }, "");
+    renderResults();
+    window.scrollTo(0, 0);
+  } else {
+    renderResults();
+    openArtist(song.sa);
+  }
+});
 $("done-more").addEventListener("click", () => { closeDone(); showTab("songs"); goHome(); });
-$("done-line").addEventListener("click", () => { closeDone(); goHome(); showTab("line"); });
-$("done-sheet").addEventListener("click", (e) => { if (e.target === $("done-sheet")) { closeDone(); goHome(); } });
+$("done-line").addEventListener("click", () => { closeDone(); showTab("line"); });
+$("done-sheet").addEventListener("click", (e) => { if (e.target === $("done-sheet")) closeDone(); });
 // "Oops": takes the song just asked for off again. Still waiting to send,
 // it's simply dropped; sent, its entry is taken off once the app's list
 // (which follows the answer) has it.

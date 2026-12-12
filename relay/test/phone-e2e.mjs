@@ -330,23 +330,50 @@ try {
   await zoe.click("#results li");
   await zoe.click("#sheet-sing");
   await waitFor(async () => (await zoe.text("done-status")).includes("in your list"), "Africa in my list");
-  assert.match(await zoe.text("done-more"), /Pick another song \(\d\)/);
+  assert.match(await zoe.text("done-timer"), /Closes by itself in \d/);
+  // Toto has only this one song: no "More by".
+  assert.equal(await zoe.visible("done-artist"), false);
   await zoe.click("#done-undo");
   assert.equal(await zoe.visible("done-sheet"), false);
   await waitFor(async () => (await zoe.text("mine-count")) === "(2)", "Africa off again");
   assert.doesNotMatch(await zoe.text("mine"), /Africa/);
-  // Left alone, the sheet goes back to the song list by itself.
+  // From the search: "More by" opens that artist's songs.
+  await zoe.type("search", "#98");
+  await waitFor(async () => (await zoe.text("results")).includes("Song number 98"), "a song by Artist 1");
+  // (The sheet as after Sing this, without asking for another song: the
+  // app only takes a few in a row.)
+  await zoe.eval(`openDone(library.byNum.get(98), "test")`);
+  assert.equal(await zoe.text("done-artist"), "More by Artist 1");
+  await zoe.shot("3d-more-by.png");
+  await zoe.click("#done-artist");
+  assert.equal(await zoe.visible("done-sheet"), false);
+  assert.ok(await zoe.visible("artist-head"));
+  assert.equal(await zoe.text("artist-name"), "Artist 1");
+  assert.equal(await zoe.eval(`document.getElementById('search').value`), "");
+  // Already in the artist's songs, scrolled down: the sheet closing by
+  // itself leaves the guest where they were, and so does "More by".
+  await zoe.eval(`window.scrollTo(0, 400)`);
+  const y = await zoe.eval(`window.scrollY`);
+  assert.ok(y > 300, "scrolled " + y);
   await zoe.eval(`doneSeconds = 1`);
-  await zoe.type("search", "africa");
-  await waitFor(async () => (await zoe.text("results")).includes("Africa"), "Africa once more");
-  await zoe.click("#results li");
+  await zoe.click("#browse-list li:nth-child(6)");
   await zoe.click("#sheet-sing");
   await waitFor(async () => !(await zoe.visible("done-sheet")), "the sheet closing by itself", 8000);
-  assert.equal(await zoe.eval(`document.getElementById('search').value`), "");
-  await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "Africa in my list for real");
+  assert.equal(await zoe.eval(`browse.artist`), "artist 1");
+  assert.equal(await zoe.eval(`window.scrollY`), y);
+  await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "a song by Artist 1 in my list");
+  await zoe.eval(`doneSeconds = 60; openDone(library.byNum.get(195), "test")`);
+  await zoe.click("#done-artist");
+  assert.equal(await zoe.visible("done-sheet"), false);
+  assert.equal(await zoe.eval(`browse.artist`), "artist 1");
+  assert.equal(await zoe.eval(`window.scrollY`), y);
+  // Taken off again from the line-up tab.
   await zoe.eval(`window.confirm = () => true`);
-  await zoe.click("#mine li:nth-child(3) button[aria-label=Remove]");
-  await waitFor(async () => (await zoe.text("mine-count")) === "(2)", "Africa taken off from the line-up tab");
+  for (const n of [3]) {
+    await zoe.click(`#mine li:nth-child(3) button[aria-label=Remove]`);
+    await waitFor(async () => (await zoe.text("mine-count")) === "(" + (n - 1) + ")", "a song off, " + (n - 1) + " left");
+  }
+  await zoe.click('#tabs button[data-tab="songs"]');
 
   // Asking for a song that isn't in the list.
   await zoe.type("search", "Rosanna");
