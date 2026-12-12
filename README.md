@@ -120,7 +120,8 @@ once you know your way around.
   there, but only phones with the room's link get in, other websites
   can't reach it, and it prefers your home network's address. Guests can
   also ask for songs you don't have yet, kept in a list for you (or sent
-  to your own request page), keep a list of favorite songs, and add a photo
+  to your own request page), and their phone tells them when you've
+  added it; they can keep a list of favorite songs, and add a photo
   for the screen when they're up. Keep your regulars between nights,
   photos and stars included (on your computer only).
 

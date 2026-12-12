@@ -3235,8 +3235,9 @@ Three things to notice:
    asks for a repaint, as the phone link's thread does for every
    message. Up to 0.4.0 the night ran from `ui()`, so minimizing the
    app froze the room: phones couldn't join, queue or send photos.
-   `logic()` mustn't draw: the singer screen, a window of its own, is
-   shown from `ui()`.
+   `logic()` mustn't draw. The singer screen, a window of its own, is
+   registered from `ui()` but draws itself (see `screen_window.rs`), so
+   it keeps playing while the main window is covered.
 2. **When the Host screen is showing, `ui()` returns early**, before the
    editor's keyboard shortcuts. Otherwise Space would tap lyrics behind
    the Host screen.
@@ -3539,6 +3540,13 @@ the picture for the singer screen.
   `host-video` thread reads frames into a `sync_channel(VIDEO_QUEUE)`
   (8 frames). `frame()` shows the one matching the audio time, drops
   late frames, and keeps early ones for later.
+- **The picture is shared.** `PictureFeed` (`Player::feed()`) holds the
+  song's picture source and a `Clock`: the audio position, when it was
+  read, and the speed. `Player::sync_clock` sets it from the `Sink` every
+  frame (and on pause, seek, stop and key changes), and
+  `PictureFeed::frame()` reads the picture at `pos + elapsed * rate`. So
+  the singer screen's own window can ask for the picture between the
+  main window's frames, or while the main window isn't drawing at all.
 - **Loading never blocks.** `play` and `preload` hand the work to a
   `host-load` thread (`spawn_load`) and get a channel back. `night.rs`
   preloads the song that's up next, so when its singer is called, it
@@ -3626,24 +3634,41 @@ screen's width, two on the same side never meet, and a card in a top
 corner never comes within `clear` of the middle (on the `UpNext` screen
 with a photo, the photo's half-width, so a code never covers the
 singer's face). It's a pure function, so a test checks every starting
-corner and number of codes. `Night::screen` puts the room's code first,
+corner and number of codes. `Night::owned_codes` puts the room's code first,
 so it gets the corner the host chose. Brightness is a gray tint on the
 white card and the code, so the dark modules stay black and the code
 keeps its contrast.
 
-`night.rs` shows the singer screen in a separate egui viewport (a second
-OS window), which the operator drags onto the TV and makes fullscreen.
-It hides the mouse pointer over that window, shows a short "double-click
-or F11" hint when the pointer moves (`draw_screen_hint`), and records the
-window's position in `PlayerPrefs::screen_pos` while it isn't
-fullscreen, to open it there next time.
+### `screen_window.rs` - the singer screen's window
+
+The singer screen is a separate egui viewport (a second OS window),
+which the operator drags onto the TV and makes fullscreen. It's a
+*deferred* viewport (`show_viewport_deferred`): it gets its own redraws
+and draws itself from its own callback. An *immediate* viewport, which
+it was until 0.4.6, is only drawn during the main window's `ui()`, and
+when a compositor (Wayland especially) stops giving a covered window
+frames, eframe stops calling `ui()`: the TV froze whenever a browser
+covered the app.
+
+A deferred viewport's callback must be `Send + Sync + 'static`, so it
+can't borrow `Night`. `ScreenShare` is an `Arc<Mutex<ScreenState>>`
+both sides hold: `Night::update_screen` (from `logic()`) writes what to
+show (`ScreenView`: `Picture`, `UpNext` or `Idle`), the QR codes
+(`OwnedCodes`) and fullscreen; the window's `window_ui` pumps the
+`PictureFeed` into its texture, draws with `display::draw`, and leaves
+what the operator did (double-click, F11, Esc, close, moved) in
+`events` for `update_screen` to act on. It hides the mouse pointer over
+the window, shows a short "double-click or F11" hint when the pointer
+moves (`draw_screen_hint`), and its position goes into
+`PlayerPrefs::screen_pos` while it isn't fullscreen, to open it there
+next time.
 
 **Gotcha:** CD+G pictures are 300x216 pixels. Stretched straight to a
 TV's size with nearest-neighbour, some source pixels become one screen
 pixel wider than others, and letters look uneven; smoothed instead,
-they blur. `night.rs` does both in turn: `upscale_pixels` repeats each
-pixel 3x3 (`PIXEL_ART_SCALE`), and the texture is then drawn with linear
-filtering, which only softens each pixel's edge.
+they blur. `screen_window.rs` does both in turn: `upscale_pixels`
+repeats each pixel 3x3 (`PIXEL_ART_SCALE`), and the texture is then
+drawn with linear filtering, which only softens each pixel's edge.
 
 ### `night.rs` - the operator's controls
 
@@ -3661,16 +3686,19 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
    (When a song ends with someone up, `song_ended` starts them straight
    away, or after the `intro_secs` introduction.)
 3. Preload the next song.
-4. Upload the newest picture as a texture.
+4. Set the picture's clock (`player.sync_clock()`) and tell the singer
+   screen what to show (`update_screen`).
 5. `music_tick` - fade the background music out for a song and back in
    afterwards. A karaoke song waits (`deferred`) until the music has
    faded, so the two never collide.
 6. `phones_tick` - let `Phones` handle what phones sent and send what
-   changed (see the next chapter).
+   changed (see the next chapter). Song requests go into the `AskBook`,
+   and when the library changes (or a request comes in),
+   `AskBook::match_library` looks for requests a song now matches; each
+   one's guest is told with `RoomLogic::ask_found`.
 7. Save the show if it changed.
 
-The singer screen is drawn separately, by `Night::show_singer_screen`
-from `ui()`.
+The singer screen draws itself, in its own window (`screen_window.rs`).
 
 **Gotcha:** the hold. `hold: Option<Option<EntryId>>` is `Some(next)`
 when the operator wants the next singer to wait: after **Wait**,
@@ -4010,6 +4038,13 @@ really..." (`RoomLogic::link`) joins the two.
    (`Why::EmptyAsk`), and each guest has their own bucket (3 at once,
    then one a minute). Accepted ones wait in `asked` until `Night`
    collects them with `take_asks()` and adds them to its `AskBook`.
+   `Night` then calls `note_ask(guest, id)`, so the guest's
+   `asks` remembers the request is theirs. When a song arrives for it,
+   `ask_found` moves it to the guest's `added` (an `AddedSong`), which
+   `ToPhone::You` carries to the phone until the guest answers the
+   alert with `AskSeen` (that guest's own only). The guest is
+   remembered by ID, not by name, so a request sent without a name is
+   still told to the phone that sent it.
 5. `Library` - sends the song list, unless the phone already has this
    version. The list is tab-separated lines (`number`, `artist`,
    `title`, `disc ID`; never file paths), gzipped if the phone can unpack
@@ -4134,12 +4169,21 @@ pictures but not `blob:` ones, so `phone.js` reads the chosen file with
 
 **`asks.rs`** keeps the list of songs guests asked for that aren't in the
 library, in `host-requests.json`. `AskBook` holds `SongAsk`s (artist,
-title, note, who asked, if they said, when, and whether the host ticked
-**Got it**) and saves the same way as the rest of Host mode: to a
+title, note, who asked, if they said, when, whether the host ticked
+**Got it**, and `found`, the song number once one matches) and saves the same way as the rest of Host mode: to a
 `.tmp` file, then renamed into place, and only when something changed
 (`save_if_changed`). It never holds more than `MAX_ASKS` (1,000): a new
 request first drops the oldest one already ticked off, then the oldest
 of all. `csv()` writes the spreadsheet export, quoting every field.
+
+`match_library(index)` checks the open requests against the library
+and returns a `Found` for each one a song now matches (marking it done,
+with `found` set). Artists and titles are compared after
+`search::normalize`, and a leading "the" is dropped from artists.
+With an artist, the song's title may have more words around the asked
+one ("Rosanna (Live)"), and the shortest such title wins; with only a
+title, it has to be the same title, or a request for "Hello" would
+match every song called Hello. A test covers each of these.
 
 **`asks_ui.rs`** is the **📝 Requests** button and window: a grid with a
 **Got it** tick and a 🗑 per request, **Delete done**, and **Export for

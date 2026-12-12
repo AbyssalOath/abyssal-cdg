@@ -247,9 +247,13 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   display.rs   The singer screen window (lyrics, "Up next", countdown) and the
                QR code cards in their corner (size, brightness).
   night.rs     The operator's controls tying rotation, player and display
-               together: auto-advance and the hold, the singer screen window
-               (fullscreen, remembered position, CD+G upscaling);
-               background-music fades.
+               together: auto-advance and the hold, the singer screen's
+               settings (fullscreen, remembered position); background-music
+               fades; matching song requests to new songs.
+  screen_window.rs The singer screen as a window of its own (an egui deferred
+               viewport that draws itself, so it keeps playing when the main
+               window is covered), sharing its state with night.rs; CD+G
+               upscaling.
   music.rs     Background music from folders (shuffle, fade, own thread).
   mediactl.rs  Background music from the user's own app: pause/resume/volume
                through MPRIS + PulseAudio/PipeWire (Linux), SMTC + WASAPI
@@ -284,7 +288,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                the OS password store (`keyring`).
   qr.rs        The join QR code as an egui image.
   asks.rs      Songs guests asked for that aren't in the library
-               (`host-requests.json`), and their CSV export.
+               (`host-requests.json`), matching them to songs added later,
+               and their CSV export.
   asks_ui.rs   The Song requests window and its top-bar button.
   photos.rs    Guests' photos (checked and re-encoded with size limits,
                saved in `host-photos/`) and regulars (`host-regulars.json`),

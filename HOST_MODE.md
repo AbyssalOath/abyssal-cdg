@@ -369,6 +369,19 @@ open. Unticking **Guests can ask for a song
 that isn't in the library** turns all of this off, your page's code
 included.
 
+**When you get the song.** Put its files in your songs folder: once the
+folder scan picks it up, the app matches it to the request by artist
+and title (case, punctuation, accents and a leading "The" don't count,
+and "Rosanna (Karaoke Version)" matches a request for Rosanna). The
+guest who asked gets a big **Your song is here!** on their phone, with
+a **Sing it!** button that opens the song, ready to request. If their
+phone isn't connected right then, they see it when they're back. It
+works for requests sent without a name too: only the phone that asked
+is told. In **📝 Requests** the request is ticked off and says "In the
+library now as #12", and a message at the top tells you. A request
+with only a title (no artist) has to match the title exactly, so a
+request for "Hello" doesn't match every song called Hello.
+
 **Guests' photos.** With **Guests can add a photo** ticked (it is to begin
 with), guests can add a photo from their phone's camera or photos, on
 the **Me** tab. It shows next to their name in your rotation, and big on
