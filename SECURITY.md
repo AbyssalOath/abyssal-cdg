@@ -126,7 +126,9 @@ what a "vulnerability" can mean here.
     room. A way around that is in scope.
   - *Guests vs. each other.* The relay assigns each phone connection its ID; a
     returning guest proves who they are with a random token the desktop stores only
-    as a SHA-256 hash. A phone that can act as, read the messages of, or remove
+    as a SHA-256 hash. A phone without the token that types a guest's name (that
+    guest's phone being offline) only waits; the host letting it in moves that
+    guest to the new phone's token, so the old token stops working. A phone that can act as, read the messages of, or remove
     another guest, or reach anything but its own songs (no other guests' songs, no
     file paths, no host controls) is in scope. So is a name or song field that
     injects markup or script into the phone page or the desktop: the page sets all

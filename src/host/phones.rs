@@ -96,9 +96,15 @@ impl std::fmt::Display for SetError {
 pub enum GuestState {
     /// Waiting for the host. `claims`: they gave the name of a singer the
     /// host added by hand, so letting them in links them to that singer.
+    /// `returning`: they gave the name of a guest already here whose phone
+    /// isn't connected (the same person back on a phone that forgot them,
+    /// e.g. a private tab or a cleared browser): letting them in gives this
+    /// phone that guest's place, songs, photo and favorites. Added in 0.4.2.
     Pending {
         #[serde(default)]
         claims: Option<SingerId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        returning: Option<GuestId>,
     },
     In,
     Declined,
@@ -143,7 +149,7 @@ impl Guests {
             .iter()
             .flat_map(|g| {
                 let claim = match g.state {
-                    GuestState::Pending { claims } => claims,
+                    GuestState::Pending { claims, .. } => claims,
                     _ => None,
                 };
                 [g.singer, claim]
@@ -407,8 +413,9 @@ impl RoomLogic {
         }
         for g in &mut self.guests.list {
             g.singer = None;
-            if let GuestState::Pending { claims } = &mut g.state {
+            if let GuestState::Pending { claims, returning } = &mut g.state {
                 *claims = None;
+                *returning = None;
             }
         }
         self.sent_rotation = None;
@@ -894,8 +901,7 @@ impl RoomLogic {
             }
         }
         // A new guest.
-        let c = self.conns.get_mut(conn).expect("checked");
-        if c.joins >= JOINS_PER_CONN {
+        if self.conns.get(conn).expect("checked").joins >= JOINS_PER_CONN {
             return refuse(Why::Full);
         }
         let name = clean_name(name.as_deref().unwrap_or(""));
@@ -911,10 +917,15 @@ impl RoomLogic {
             return refuse(Why::Full);
         }
         let lower = name.to_lowercase();
-        if live.clone().any(|g| g.name.to_lowercase() == lower) {
-            return refuse(Why::NameTaken);
-        }
-        c.joins += 1;
+        // Their own name, from a phone that forgot them: they wait for the
+        // host to say it's really them. Taken only while that guest's phone
+        // is connected (or they're still waiting themselves).
+        let returning = match live.clone().find(|g| g.name.to_lowercase() == lower) {
+            None => None,
+            Some(g) if g.state == GuestState::In && !self.online(g.id) => Some(g.id),
+            Some(_) => return refuse(Why::NameTaken),
+        };
+        self.conns.get_mut(conn).expect("checked").joins += 1;
         // The name of a singer already in the show (the host added them by
         // hand, or a guest they kicked): only the host can link a phone to
         // them, or anyone could take over someone's songs.
@@ -927,10 +938,21 @@ impl RoomLogic {
         let regular_saved = regular.is_some_and(|id| {
             self.regulars.photo(id).is_some() || !self.regulars.stars(id).is_empty()
         });
-        let state = if let Some(sid) = existing {
-            GuestState::Pending { claims: Some(sid) }
+        let state = if returning.is_some() {
+            GuestState::Pending {
+                claims: None,
+                returning,
+            }
+        } else if let Some(sid) = existing {
+            GuestState::Pending {
+                claims: Some(sid),
+                returning: None,
+            }
         } else if rules.approve_new || regular_saved {
-            GuestState::Pending { claims: None }
+            GuestState::Pending {
+                claims: None,
+                returning: None,
+            }
         } else {
             GuestState::In
         };
@@ -1114,9 +1136,16 @@ impl RoomLogic {
     /// Lets a waiting guest in (linked to the singer they named, if any).
     pub fn approve(&mut self, gid: GuestId, show: &mut Show) -> Result<Vec<Out>, SetError> {
         let g = self.guests.get(gid).ok_or(SetError::NoSuchGuest)?;
-        let GuestState::Pending { claims } = g.state else {
+        let GuestState::Pending { claims, returning } = g.state else {
             return Ok(Vec::new());
         };
+        if let Some(old) = returning.filter(|&o| {
+            self.guests
+                .get(o)
+                .is_some_and(|o| o.state == GuestState::In)
+        }) {
+            return Ok(self.take_over(gid, old, show));
+        }
         let name = g.name.clone();
         let sid = match claims.filter(|&s| show.singer(s).is_some()) {
             Some(s) => s,
@@ -1126,7 +1155,10 @@ impl RoomLogic {
                     // Never link to an existing singer without the host
                     // seeing it: mark the claim, and ask again.
                     let g = self.guests.get_mut(gid).expect("found");
-                    g.state = GuestState::Pending { claims: Some(s) };
+                    g.state = GuestState::Pending {
+                        claims: Some(s),
+                        returning: None,
+                    };
                     return Err(SetError::WouldLink);
                 }
                 Err(_) => return Err(SetError::BadName),
@@ -1175,6 +1207,35 @@ impl RoomLogic {
         self.sent_you.remove(&gid);
         out.extend(self.state_for(gid, show, true));
         out
+    }
+
+    /// A guest back on a phone that forgot them (see
+    /// `GuestState::Pending::returning`), let in: the phone becomes `old`,
+    /// keeping their place, singer, songs, photo and favorites, and the
+    /// waiting entry goes. Its token now opens `old`, so a phone `old` had
+    /// before can't come back with its own (only one phone per guest).
+    fn take_over(&mut self, gid: GuestId, old: GuestId, show: &Show) -> Vec<Out> {
+        let Some(hash) = self.guests.get(gid).map(|g| g.token_hash.clone()) else {
+            return Vec::new();
+        };
+        self.guests.list.retain(|g| g.id != gid);
+        if let Some(o) = self.guests.get_mut(old) {
+            o.token_hash = hash;
+        }
+        for c in self.conns.values_mut() {
+            if c.guest == Some(gid) {
+                c.guest = Some(old);
+            }
+        }
+        if let Some(p) = self.photos.remove(&gid) {
+            self.dirty_photos.insert(gid);
+            if let std::collections::hash_map::Entry::Vacant(e) = self.photos.entry(old) {
+                e.insert(p);
+                self.dirty_photos.insert(old);
+            }
+        }
+        self.sent_you.remove(&gid);
+        self.rewelcome(old, show)
     }
 
     /// Turns a waiting guest away.
@@ -1887,6 +1948,72 @@ mod tests {
         })
     }
 
+    /// A guest whose phone forgot them (a private tab, a cleared browser)
+    /// types their own name again: they wait for the host, and letting
+    /// them in gives the new phone their place, songs and favorites, with
+    /// no second singer. While their old phone is connected, the name is
+    /// taken.
+    #[test]
+    fn a_guest_back_on_a_phone_that_forgot_them_gets_their_place_back() {
+        let mut t = T::new();
+        let old_token = t.join("a", "Ann");
+        let ann = t.logic.guests.list[0].id;
+        let out = t.send("a", r#"{"t":"queue","r":"q1","song":2}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        t.send("a", r#"{"t":"star","r":"s1","song":3,"on":true}"#);
+        // Still connected: someone else can't take the name.
+        t.logic.joined("b", t.now);
+        let out = t.send("b", r#"{"t":"hello","v":1,"name":"ann"}"#);
+        assert_eq!(refused(&out), Some(Why::NameTaken));
+        // Ann's phone goes; she's back on a phone with no token.
+        t.logic.left("a");
+        let out = t.send("b", r#"{"t":"hello","v":1,"name":"Ann"}"#);
+        let Out::Send(_, ToPhone::Welcome { pending, token, .. }) = &out[0] else {
+            panic!("{out:?}")
+        };
+        assert!(*pending, "waits for the host");
+        let new_token = token.clone();
+        let waiting = t.logic.guests.pending().next().unwrap().id;
+        assert!(matches!(
+            t.logic.guests.get(waiting).unwrap().state,
+            GuestState::Pending {
+                returning: Some(r),
+                ..
+            } if r == ann
+        ));
+        // Waiting, she can't queue as Ann.
+        let out = t.send("b", r#"{"t":"queue","r":"q2","song":3}"#);
+        assert_eq!(acks(&out), vec![(false, Some(Why::Pending))]);
+        // Let in: the same guest, singer, songs and favorites.
+        let out = t.logic.approve(waiting, &mut t.show).unwrap();
+        assert!(out
+            .iter()
+            .any(|o| matches!(o, Out::Send(To::Conn(c), ToPhone::Welcome { pending: false, .. }) if c == "b")));
+        assert_eq!(t.logic.guests.list.len(), 1, "no second guest");
+        assert_eq!(t.show.singers().len(), 1, "no second singer");
+        assert_eq!(t.songs_of("Ann"), vec![2]);
+        assert_eq!(t.logic.guests.get(ann).unwrap().stars, vec![3]);
+        let out = t.send("b", r#"{"t":"queue","r":"q3","song":3}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.songs_of("Ann"), vec![2, 3]);
+        // The new phone's token opens Ann next time; the old one doesn't.
+        t.logic.left("b");
+        t.logic.joined("c", t.now);
+        let out = t.send(
+            "c",
+            &format!(r#"{{"t":"hello","v":1,"token":"{new_token}"}}"#),
+        );
+        assert!(
+            matches!(&out[0], Out::Send(_, ToPhone::Welcome { name, pending: false, .. }) if name == "Ann")
+        );
+        t.logic.joined("d", t.now);
+        let out = t.send(
+            "d",
+            &format!(r#"{{"t":"hello","v":1,"token":"{old_token}"}}"#),
+        );
+        assert_eq!(refused(&out), Some(Why::NotJoined));
+    }
+
     #[test]
     fn a_guest_joins_queues_songs_and_sees_the_rotation() {
         let mut t = T::new();
@@ -2298,7 +2425,10 @@ mod tests {
         let gid = t.logic.guests.list[0].id;
         assert_eq!(
             t.logic.guests.list[0].state,
-            GuestState::Pending { claims: None }
+            GuestState::Pending {
+                claims: None,
+                returning: None
+            }
         );
         // The host adds a singer called Sam by hand while the phone waits.
         let sam = t.show.add_singer("Sam").unwrap();
@@ -2309,7 +2439,10 @@ mod tests {
         );
         assert_eq!(
             t.logic.guests.list[0].state,
-            GuestState::Pending { claims: Some(sam) }
+            GuestState::Pending {
+                claims: Some(sam),
+                returning: None
+            }
         );
         assert_eq!(t.logic.guests.list[0].singer, None);
         // Second click, now that the host has seen it: linked.

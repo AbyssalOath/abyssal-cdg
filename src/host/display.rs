@@ -71,6 +71,8 @@ pub struct Codes<'a> {
     pub corner: Corner,
     /// Show them over a song's picture too.
     pub during_songs: bool,
+    /// The card's color, before dimming.
+    pub color: [u8; 3],
 }
 
 impl Codes<'_> {
@@ -83,6 +85,7 @@ impl Codes<'_> {
             brightness_pct: 100,
             corner: Corner::BottomRight,
             during_songs: true,
+            color: [255, 255, 255],
         }
     }
 }
@@ -284,7 +287,7 @@ pub fn card_layout(
 ) -> (Vec<Rect>, f32) {
     let (w, h) = (rect.width(), rect.height());
     let margin = h * 0.03;
-    let caption = (h * 0.032).max(5.0) * 1.5;
+    let caption = caption_size(h) * 1.7;
     let start = CORNERS.iter().position(|&c| c == first).unwrap_or(0);
     let corners: Vec<Corner> = (0..n.min(4)).map(|i| CORNERS[(start + i) % 4]).collect();
     let is_top = |c: &Corner| matches!(c, Corner::TopLeft | Corner::TopRight);
@@ -326,15 +329,31 @@ pub fn card_layout(
     (cards, side)
 }
 
+/// The QR captions' text size on a screen this high: big enough to read
+/// from across a room.
+fn caption_size(h: f32) -> f32 {
+    (h * 0.042).max(6.0)
+}
+
+/// The card's color and its caption's. Dimming the card dims the code's
+/// light squares with it; the dark ones stay black, so it still reads. The
+/// caption is light letters on a black band, never dimmed below 90%, so it
+/// reads at an angle in a dark room however dim the card is.
+fn card_colors(color: [u8; 3], brightness_pct: u8) -> (Color32, Color32) {
+    let dim = brightness_pct.min(100) as f32 / 100.0;
+    let shade = |k: f32| {
+        let [r, g, b] = color.map(|v| (v as f32 * k).round() as u8);
+        Color32::from_rgb(r, g, b)
+    };
+    (shade(dim), shade(dim.max(0.9)))
+}
+
 fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes, clear: f32) {
     let h = rect.height();
-    let font = FontId::proportional((h * 0.032).max(5.0));
+    let font = FontId::proportional(caption_size(h));
     let (cards, side) = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, clear);
     let pad = side * 0.06;
-    // Dimming the white card dims the code's light squares with it; the
-    // dark ones stay black, so it still reads.
-    let level = (255.0 * codes.brightness_pct.min(100) as f32 / 100.0).round() as u8;
-    let paper = Color32::from_gray(level);
+    let (paper, ink) = card_colors(codes.color, codes.brightness_pct);
     for (card, c) in cards.into_iter().zip(&codes.cards) {
         painter.rect_filled(card, pad, paper);
         let code = Rect::from_min_size(card.min + egui::vec2(pad, pad), egui::vec2(side, side));
@@ -343,6 +362,18 @@ fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes, clear: f32) {
             code,
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             paper,
+        );
+        // The band, a quiet margin of card below the code.
+        let band = Rect::from_min_max(egui::pos2(card.left(), code.bottom() + pad), card.max);
+        painter.rect_filled(
+            band,
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: pad.round().min(255.0) as u8,
+                se: pad.round().min(255.0) as u8,
+            },
+            Color32::from_gray(12),
         );
         // The caption, made smaller if it's wider than its card.
         let mut f = font.clone();
@@ -354,13 +385,7 @@ fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes, clear: f32) {
         if w > fits {
             f.size = (f.size * fits / w).max(4.0);
         }
-        painter.text(
-            egui::pos2(card.center().x, (code.bottom() + card.bottom()) / 2.0),
-            Align2::CENTER_CENTER,
-            c.caption,
-            f,
-            Color32::BLACK,
-        );
+        painter.text(band.center(), Align2::CENTER_CENTER, c.caption, f, ink);
     }
 }
 
@@ -534,6 +559,7 @@ mod tests {
                 brightness_pct: 100,
                 corner,
                 during_songs: true,
+                color: [255, 255, 255],
             };
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 draw(ui.painter(), screen, &up, &codes);
@@ -558,6 +584,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A dimmed, colored card: the code's light squares take the color,
+    /// dimmed, but the caption stays bright, light on the black band.
+    #[test]
+    fn dimmed_cards_keep_a_bright_caption() {
+        let (paper, ink) = card_colors([190, 225, 255], 40);
+        assert_eq!(paper, Color32::from_rgb(76, 90, 102));
+        assert_eq!(ink, Color32::from_rgb(171, 203, 230));
+        let (paper, ink) = card_colors([255, 255, 255], 100);
+        assert_eq!((paper, ink), (Color32::WHITE, Color32::WHITE));
     }
 
     /// The codes stay up while a song plays (so guests can join any time),

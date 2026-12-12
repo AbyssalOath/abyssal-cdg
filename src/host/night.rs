@@ -1117,7 +1117,7 @@ impl Night {
                 Some((_, wifi)) => {
                     cards.push(display::Card {
                         qr: room,
-                        caption: "2. Pick songs",
+                        caption: "2. Sign up",
                     });
                     cards.push(display::Card {
                         qr: wifi,
@@ -1126,7 +1126,7 @@ impl Night {
                 }
                 None => cards.push(display::Card {
                     qr: room,
-                    caption: "Scan to pick songs",
+                    caption: "Scan to sign up",
                 }),
             }
         }
@@ -1148,6 +1148,7 @@ impl Night {
             brightness_pct: look.brightness_pct,
             corner: screen_corner(look.corner, std::time::SystemTime::now()),
             during_songs: look.during_songs,
+            color: look.color.rgb(),
         }
     }
 

@@ -7,6 +7,42 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-11
+
+Guests coming back are recognised again, the phones' artist list stays
+put while you scroll, and the QR codes get plainer captions and a color.
+
+### Changed
+
+- **Plainer QR captions** on the singer screen: **Scan to sign up** (or
+  **2. Sign up** next to the Wi-Fi code) for the phone room, and
+  **Can't find a song?** for your own request page. If you kept the old
+  **Request a song**, it changes too; a caption you typed stays.
+- **QR captions read better**: bigger, light letters on a black band,
+  and they stay bright when you dim the codes.
+
+### Added
+
+- **A color for the QR cards** in ⚙ Host settings → 📱 Phones: white,
+  cream, yellow, mint, sky blue, lavender or pink.
+- **Guests back on a phone that forgot them** (Host mode): typing their
+  own name again no longer says it's taken and makes them pick another
+  (which left two of them, with the same photo). They wait to be let
+  in, and letting them in gives that phone their place, songs, photo
+  and favorites. While their old phone is connected, the name is still
+  taken.
+
+### Fixed
+
+- **Phones forgot their guest a day and a half after first joining**,
+  so a room kept open across nights (the QR codes on the tables) asked
+  people for their name again. A phone now remembers for as long as it
+  keeps coming back. Requests still waiting to send from an earlier
+  night are dropped.
+- **Scrolling every artist on a phone jumped back to the top** whenever
+  the line-up changed (often, while songs play). The list now stays
+  put.
+
 ## [0.4.1] - 2026-12-11
 
 Phones keep working while the app is minimized or behind other windows.

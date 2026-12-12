@@ -25,6 +25,15 @@ const $ = (id) => document.getElementById(id);
 
 const ROOM = (location.pathname.split("/")[2] || "").replace(/[^A-Za-z0-9_-]/g, "");
 const STORE = "abyssal:" + ROOM;
+// A room's QR code can stay on the tables for weeks, so the phone keeps
+// who it is there (its token, which the KJ's app checks) for as long as
+// it keeps coming back. `at` is the last visit: until 0.4.1 it was the
+// first, and phones forgot their guest a day and a half after first
+// joining, even mid-night.
+const FORGET_AFTER = 60 * 24 * 3600 * 1000;
+// Requests still waiting to send from an earlier night aren't sent now.
+const OUTBOX_STALE = 12 * 3600 * 1000;
+// (Defined before loadSaved runs, just below.)
 const saved = loadSaved();
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const hashKey = hashParams.get("k");
@@ -38,13 +47,15 @@ const PLAIN = !!saved.local && !saved.key && location.protocol === "http:";
 function loadSaved() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE) || "{}");
-    // Forget a room after a day and a half: by then it's another night.
-    if (s.at && Date.now() - s.at > 36 * 3600 * 1000) return {};
-    return s && typeof s === "object" ? s : {};
+    if (!s || typeof s !== "object") return {};
+    const idle = s.at ? Date.now() - s.at : 0;
+    if (idle > FORGET_AFTER) return {};
+    if (idle > OUTBOX_STALE) delete s.outbox;
+    return s;
   } catch { return {}; }
 }
 function saveSaved() {
-  saved.at = saved.at || Date.now();
+  saved.at = Date.now();
   try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch {}
 }
 
@@ -533,6 +544,8 @@ let lastQuery = "";
 function renderResults() {
   const list = $("results");
   const q = $("search").value;
+  const y = window.scrollY;
+  const sameSearch = q === lastQuery;
   lastQuery = q;
   list.replaceChildren();
   const status = $("lib-status");
@@ -562,6 +575,8 @@ function renderResults() {
     li.addEventListener("click", () => openSheet(s));
     list.append(li);
   }
+  // A line-up update while reading results: stay put.
+  if (sameSearch) keepScroll(y);
 }
 
 function count(n, what) {
@@ -605,6 +620,8 @@ function groupArtists(songs) {
 // letter null: every artist, A to Z, added to the page as it scrolls.
 const browse = { letter: null, artist: null, scroll: 0, shown: 0 };
 const BROWSE_CHUNK = 200;
+// What the artist list on the page shows (see renderBrowse).
+let browseView = "";
 // The starred list, shown like an artist's songs (no artist's key can be
 // this: keys are folded to letters and digits).
 const STARRED = "★";
@@ -622,6 +639,13 @@ function renderBrowse() {
   open.hidden = inList || !canStar() || !starred.length;
   open.replaceChildren(starIcon(true), "My favorite songs (" + starred.length + ")");
   const list = $("browse-list");
+  // The artists (all, or one letter's) depend only on the song list and
+  // the letter: line-up and "you" updates, which come often while songs
+  // play, leave them alone. Rebuilding would lose the guest's place.
+  const view = inList ? "" : library.ver + "|" + browse.letter;
+  if (view && view === browseView && list.childElementCount) return;
+  browseView = view;
+  const y = window.scrollY;
   list.replaceChildren();
   if (starredView) {
     $("artist-name").replaceChildren(starIcon(true), "My favorite songs");
@@ -637,6 +661,7 @@ function renderBrowse() {
       li.addEventListener("click", () => openSheet(s));
       list.append(li);
     }
+    keepScroll(y);
     return;
   }
   if (artist) {
@@ -651,6 +676,7 @@ function renderBrowse() {
       li.addEventListener("click", () => openSheet(s));
       list.append(li);
     }
+    keepScroll(y);
     return;
   }
   if (browse.letter !== null && !groups.letters.has(browse.letter)) browse.letter = null;
@@ -682,6 +708,7 @@ function renderBrowse() {
   }
   if (browse.letter !== null) {
     for (const a of groups.letters.get(browse.letter) || []) list.append(artistRow(a));
+    keepScroll(y);
     return;
   }
   // Every artist, under their letters. A big songbook has thousands, so
@@ -732,6 +759,12 @@ function renderBrowse() {
     if (watcher) watcher.observe(more);
     else addRows(rows.length);
   }
+  keepScroll(y);
+}
+// After a list was rebuilt (the song list changed, say): back to where the
+// guest was, if the browser moved them.
+function keepScroll(y) {
+  if (Math.abs(window.scrollY - y) > 1) window.scrollTo(0, y);
 }
 // The letter strip down the side of every artist: tap a letter, or slide a
 // finger along the strip, to jump there; ↑ goes back to the top.

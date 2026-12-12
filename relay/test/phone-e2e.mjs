@@ -297,6 +297,14 @@ try {
   await waitFor(async () => (await zoe.text("status-text")) === "Connected", "reconnected after reload");
   await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "my songs after reload");
   assert.equal(await zoe.eval(`state.name`), "Zoë");
+  // Last here two days ago: still the same guest (until 0.4.1 a phone
+  // forgot a day and a half after first joining, even mid-night).
+  await zoe.eval(`(() => { const s = JSON.parse(localStorage.getItem(STORE)); s.at = Date.now() - 48 * 3600 * 1000; localStorage.setItem(STORE, JSON.stringify(s)); })()`);
+  await zoe.reload();
+  await waitFor(async () => (await zoe.eval(`document.readyState`)) === "complete", "reload after two days");
+  await waitFor(async () => (await zoe.text("status-text")) === "Connected", "reconnected after two days");
+  await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "my songs after two days");
+  assert.equal(await zoe.visible("view-join"), false);
 
   // Another phone can't take Zoë's name.
   const other = await phone("other");

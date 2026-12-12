@@ -284,7 +284,8 @@ screen. CD+G songs are scaled up to the screen without smudging their
 pixels, so the lyrics stay crisp on a big TV.
 
 QR codes can show in the corners, so guests can join any time: the
-phone room's, a Wi-Fi code and your own song request page (see
+phone room's (**Scan to sign up**, or **2. Sign up** next to **1. Join
+the Wi-Fi**), a Wi-Fi code and your own song request page (see
 [Song requests from phones](#song-requests-from-phones)). **QR codes on
 the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
 
@@ -293,6 +294,10 @@ the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
   width, and two codes on the same side never meet.
 - **Brightness**: from 25% to 100%. A dimmer code is less glaring in a
   dark room; check that phones still scan it from where guests sit.
+  The caption underneath, light letters on a black band, stays bright
+  however dim the code is, so it reads from across the room.
+- **Color** of the card: white, cream, yellow, mint, sky blue, lavender
+  or pink. All are light, so the code's black squares still stand out.
 - **Corner**: where the room's code goes: bottom right, bottom left, top
   right, top left, or **Moving**, which moves to the next corner every
   minute (bottom right, bottom left, top left, top right), so it doesn't
@@ -358,8 +363,9 @@ Their name goes with it unless they untick **Put my name on it**. If you
 already take requests on your own web page, put its address in the box
 underneath (it has to start with `http://` or `https://`): phones then
 open your page instead, and with **Show its QR code on the singer
-screen** ticked, its code shows on the TV with the caption you choose,
-even when no phone room is open. Unticking **Guests can ask for a song
+screen** ticked, its code shows on the TV with the caption you choose
+(**Can't find a song?** to begin with), even when no phone room is
+open. Unticking **Guests can ask for a song
 that isn't in the library** turns all of this off, your page's code
 included.
 
@@ -412,7 +418,12 @@ In the **📱 Phones** window:
   in links that phone to that singer. The window says so before you
   click. If you add that singer while the phone is still waiting, the
   first **✔ Let in** only shows the warning, and a second click links
-  them.
+  them. If a guest comes back on a phone that has forgotten them (a
+  private tab, a cleared browser) and types the same name, they wait
+  here marked as back on a phone that forgot them: letting them in gives
+  that phone their place in line, songs, photo and favorites, with no
+  second singer. While their old phone is still connected, the name is
+  taken.
 - **Guests**, with a green dot for phones connected right now. Each
   guest's **…** menu (or right-click) has **Rename…**, **Away**, **This is
   really…** (link the phone to a singer you added by hand; their songs

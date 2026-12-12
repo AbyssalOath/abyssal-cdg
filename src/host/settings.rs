@@ -96,6 +96,59 @@ pub struct QrLook {
     /// Keep showing them while a song plays (over its picture), so guests
     /// can join any time. Added in 0.3.9.
     pub during_songs: bool,
+    /// The card's color (the code's light squares). Added in 0.4.2.
+    pub color: QrColor,
+}
+
+/// Colors for the QR cards: all light, so the code's black squares still
+/// stand out enough for any phone to read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QrColor {
+    #[default]
+    White,
+    Cream,
+    Yellow,
+    Mint,
+    Sky,
+    Lavender,
+    Pink,
+}
+
+impl QrColor {
+    pub const ALL: [QrColor; 7] = [
+        QrColor::White,
+        QrColor::Cream,
+        QrColor::Yellow,
+        QrColor::Mint,
+        QrColor::Sky,
+        QrColor::Lavender,
+        QrColor::Pink,
+    ];
+
+    pub fn rgb(self) -> [u8; 3] {
+        match self {
+            QrColor::White => [255, 255, 255],
+            QrColor::Cream => [255, 244, 222],
+            QrColor::Yellow => [255, 236, 150],
+            QrColor::Mint => [190, 245, 215],
+            QrColor::Sky => [190, 225, 255],
+            QrColor::Lavender => [222, 208, 255],
+            QrColor::Pink => [255, 208, 228],
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            QrColor::White => "White",
+            QrColor::Cream => "Cream",
+            QrColor::Yellow => "Yellow",
+            QrColor::Mint => "Mint",
+            QrColor::Sky => "Sky blue",
+            QrColor::Lavender => "Lavender",
+            QrColor::Pink => "Pink",
+        }
+    }
 }
 
 pub const QR_SIZE_RANGE: std::ops::RangeInclusive<u8> = 10..=35;
@@ -108,6 +161,7 @@ impl Default for QrLook {
             brightness_pct: 100,
             corner: QrCorner::BottomRight,
             during_songs: true,
+            color: QrColor::White,
         }
     }
 }
@@ -125,6 +179,7 @@ impl QrLook {
                 .clamp(*QR_BRIGHTNESS_RANGE.start(), *QR_BRIGHTNESS_RANGE.end()),
             corner: self.corner,
             during_songs: self.during_songs,
+            color: self.color,
         }
     }
 }
@@ -167,7 +222,10 @@ impl Default for PhonePrefs {
     }
 }
 
-pub const DEFAULT_ASK_CAPTION: &str = "Request a song";
+pub const DEFAULT_ASK_CAPTION: &str = "Can't find a song?";
+/// The default caption until 0.4.1: settings that still have it get the
+/// new one.
+const OLD_ASK_CAPTION: &str = "Request a song";
 
 impl PhonePrefs {
     /// The chosen relay's address, if it's set up.
@@ -319,9 +377,14 @@ pub fn data_dir(app_id: &str) -> Option<PathBuf> {
 
 impl HostSettings {
     pub fn load_from(dir: Option<&Path>) -> HostSettings {
-        dir.and_then(|d| std::fs::read_to_string(d.join(SETTINGS_FILENAME)).ok())
+        let mut s: HostSettings = dir
+            .and_then(|d| std::fs::read_to_string(d.join(SETTINGS_FILENAME)).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if s.phones.ask_link_caption.trim() == OLD_ASK_CAPTION {
+            s.phones.ask_link_caption = DEFAULT_ASK_CAPTION.to_string();
+        }
+        s
     }
 
     /// Best-effort save (temp file + rename). A failed save only means the
@@ -369,6 +432,23 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
 mod tests {
     use super::*;
     use crate::host::library::tests::TempDir;
+
+    /// The old default caption under the request page's code becomes the
+    /// new one; one the host typed stays.
+    #[test]
+    fn the_old_default_request_caption_gets_the_new_wording() {
+        let d = TempDir::new("settings-caption");
+        let mut s = HostSettings::default();
+        s.phones.ask_link_caption = "Request a song".into();
+        s.save_to(Some(&d.0));
+        let back = HostSettings::load_from(Some(&d.0));
+        assert_eq!(back.phones.ask_link_caption, DEFAULT_ASK_CAPTION);
+        assert_eq!(back.phones.qr.color, QrColor::White);
+        s.phones.ask_link_caption = "Ask Donnie".into();
+        s.save_to(Some(&d.0));
+        let back = HostSettings::load_from(Some(&d.0));
+        assert_eq!(back.phones.ask_link_caption, "Ask Donnie");
+    }
 
     #[test]
     fn round_trip_and_defaults() {

@@ -375,7 +375,7 @@ impl PhonesWindow {
                 if let Some(code) = room_code {
                     ui.vertical(|ui| {
                         ui.add(egui::Image::new((code, size)).corner_radius(4.0));
-                        ui.label(RichText::new("2. Scan to request songs").small());
+                        ui.label(RichText::new("2. Sign up").small());
                     });
                 }
             });
@@ -415,19 +415,20 @@ impl PhonesWindow {
         ui.separator();
 
         // Waiting to be let in.
-        let pending: Vec<(GuestId, String, Option<String>, bool)> = night
+        let pending: Vec<(GuestId, String, Option<String>, bool, bool)> = night
             .phones
             .logic
             .guests
             .pending()
             .map(|g| {
-                let claims = match g.state {
-                    GuestState::Pending { claims: Some(s) } => {
-                        night.show.singer(s).map(|s| s.name.clone())
-                    }
-                    _ => None,
+                let (claims, returning) = match g.state {
+                    GuestState::Pending { claims, returning } => (
+                        claims.and_then(|s| night.show.singer(s).map(|s| s.name.clone())),
+                        returning.is_some(),
+                    ),
+                    _ => (None, false),
                 };
-                (g.id, g.name.clone(), claims, g.regular.is_some())
+                (g.id, g.name.clone(), claims, g.regular.is_some(), returning)
             })
             .collect();
         let mut outs: Vec<Out> = Vec::new();
@@ -435,7 +436,7 @@ impl PhonesWindow {
             ui.horizontal(|ui| {
                 ui.strong("Waiting to be let in");
                 if pending.len() >= 2 && ui.button("✔ Let everyone in").clicked() {
-                    for (gid, _, _, _) in &pending {
+                    for (gid, ..) in &pending {
                         match night.phones.logic.approve(*gid, &mut night.show) {
                             Ok(o) => outs.extend(o),
                             Err(e) => night.message = Some((e.to_string(), true)),
@@ -443,10 +444,13 @@ impl PhonesWindow {
                     }
                 }
             });
-            for (gid, name, claims, regular) in pending {
+            for (gid, name, claims, regular, returning) in pending {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&name).strong());
-                    if claims.is_some() {
+                    if returning {
+                        ui.label(RichText::new("(back on a phone that forgot them: letting them in gives this phone their place in line, songs and photo)").small().weak())
+                            .on_hover_text("Their old phone isn't connected. Check it's really them: anyone can type a name.");
+                    } else if claims.is_some() {
                         ui.label(RichText::new("(a singer you added has this name: letting them in links this phone to them)").small().weak());
                     } else if regular {
                         ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo and favorite songs)").small().weak())
@@ -943,6 +947,35 @@ impl PhonesWindow {
                 "Dims the white card, so it isn't glaring in a dark room. Check a phone still \
                  reads it from where guests sit.",
             );
+            ui.end_row();
+            ui.label("Color");
+            ui.horizontal_wrapped(|ui| {
+                use crate::host::settings::QrColor;
+                for c in QrColor::ALL {
+                    let [r, g, b] = c.rgb();
+                    let fill = egui::Color32::from_rgb(r, g, b);
+                    let on = q.color == c;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::click());
+                    ui.painter().rect_filled(rect.shrink(3.0), 4.0, fill);
+                    ui.painter().rect_stroke(
+                        rect.shrink(if on { 1.0 } else { 3.0 }),
+                        5.0,
+                        egui::Stroke::new(
+                            if on { 2.5 } else { 1.0 },
+                            if on {
+                                ui.visuals().selection.stroke.color
+                            } else {
+                                egui::Color32::DARK_GRAY
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
+                    );
+                    if resp.on_hover_text(c.name()).clicked() {
+                        q.color = c;
+                    }
+                }
+            });
             ui.end_row();
             ui.label("Corner");
             ui.horizontal_wrapped(|ui| {
