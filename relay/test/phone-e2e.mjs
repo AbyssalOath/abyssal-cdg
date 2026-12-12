@@ -388,6 +388,26 @@ try {
   await waitFor(async () => (await zoe.text("toast")).includes("Sent to the KJ"), "the request sent");
   assert.equal(await zoe.visible("ask-sheet"), false);
 
+  // The KJ adds the song: Zoë's phone says so, and "Sing it!" opens it.
+  await waitFor(() => zoe.visible("added-alert"), "the song-is-here alert");
+  assert.equal(await zoe.text("added-title"), "Rosanna");
+  assert.equal(await zoe.text("added-artist"), "Toto");
+  assert.equal(await zoe.text("added-num"), "Song #2000");
+  await zoe.shot("6c-added.png");
+  await zoe.click("#added-sing");
+  assert.equal(await zoe.visible("added-alert"), false);
+  assert.ok(await zoe.visible("sheet"));
+  assert.equal(await zoe.text("sheet-title"), "Rosanna");
+  await zoe.shot("6d-added-sheet.png");
+  await zoe.eval(`closeSheet()`);
+  // Seen: not shown again, even after a reload.
+  await waitFor(async () => (await zoe.eval(`(state.you.added || []).length`)) === 0, "the app hearing it was seen");
+  await zoe.reload();
+  await waitFor(async () => (await zoe.eval(`document.readyState`)) === "complete", "reload");
+  await waitFor(async () => (await zoe.text("status-text")) === "Connected", "reconnected after reload");
+  await sleep(1000);
+  assert.equal(await zoe.visible("added-alert"), false);
+
   // Offline: the request waits in the outbox, then goes once (and only
   // once) when the connection is back.
   await zoe.offline(true);
@@ -458,6 +478,7 @@ try {
   assert.deepEqual(result.photos, ["Zoë"]);
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
+  assert.equal(result.added, 0);
   console.log("PASS", JSON.stringify(result));
 } finally {
   browser.close();

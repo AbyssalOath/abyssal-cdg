@@ -365,6 +365,7 @@ async function onApp(m) {
     case "you":
       state.you = m;
       undoNow();
+      checkAdded();
       $("away").checked = !!m.away;
       renderMine();
       renderLine();
@@ -1034,6 +1035,56 @@ function closeUpAlert() {
   if (titleBefore !== null) { document.title = titleBefore; titleBefore = null; }
 }
 $("up-ok").addEventListener("click", closeUpAlert);
+// A song the guest asked for is in the library now: a big alert, once.
+// "Sing it!" opens the song (to request it as usual); either button tells
+// the app it's been seen.
+let addedSong = null;
+function checkAdded() {
+  const list = (state.you && state.you.added) || [];
+  if (addedSong) {
+    if (list.some((a) => a.ask === addedSong.ask)) return; // still showing
+    closeAdded();
+  }
+  const seen = new Set(saved.addedSeen || []);
+  const next = list.find((a) => !seen.has(a.ask));
+  if (!next) return;
+  addedSong = next;
+  $("added-title").textContent = next.title;
+  $("added-artist").textContent = next.artist;
+  $("added-num").textContent = "Song #" + next.number;
+  $("added-alert").hidden = false;
+  $("toast").hidden = true;
+  if (buzzOn()) {
+    if (navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch {} }
+    beep(false);
+  }
+}
+function closeAdded() {
+  $("added-alert").hidden = true;
+  addedSong = null;
+}
+function seenAdded() {
+  const a = addedSong;
+  if (!a) return null;
+  // Remembered here too, so it doesn't pop up again before the app's
+  // answer arrives.
+  saved.addedSeen = [...(saved.addedSeen || []), a.ask].slice(-20);
+  saveSaved();
+  request({ t: "ask-seen", ask: a.ask });
+  closeAdded();
+  return a;
+}
+$("added-sing").addEventListener("click", () => {
+  const a = seenAdded();
+  if (!a) return;
+  // The phone may not have the new song list yet.
+  const s = library.byNum.get(a.number) || { n: a.number, t: a.title, a: a.artist };
+  showTab("songs");
+  openSheet(s);
+  checkAdded();
+});
+$("added-later").addEventListener("click", () => { seenAdded(); checkAdded(); });
+
 // Browsers only let a page make sound after a tap, so the sound is set up
 // on the guest's first tap anywhere.
 let audio = null;

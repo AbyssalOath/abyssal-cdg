@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// Video frames per second asked of ffmpeg. Karaoke videos are 30 fps (or
 /// 25/60, which ffmpeg converts); a fixed rate keeps the frame <-> time
@@ -369,6 +369,89 @@ enum LiveVisual {
     },
 }
 
+/// The song's picture, shared with the singer screen's own window.
+///
+/// The singer screen draws in a window of its own, which keeps redrawing
+/// when the app's main window is covered or minimized (when the main
+/// window gets no frames, only its logic, a few times a second). So the
+/// picture can't come only from the main window's frames: whichever
+/// window draws next takes the newest one, at the time the song's clock
+/// says. The clock is the player's position when it last looked, run on
+/// from there (the player looks every time its logic runs).
+#[derive(Clone, Default)]
+pub struct PictureFeed(Arc<Mutex<FeedState>>);
+
+#[derive(Default)]
+struct FeedState {
+    visual: Option<LiveVisual>,
+    clock: Clock,
+}
+
+/// Where the song is: `pos` seconds at `at`, moving at `rate` song
+/// seconds per second (0 while paused).
+#[derive(Clone, Copy, Debug, Default)]
+struct Clock {
+    at: Option<Instant>,
+    pos: f64,
+    rate: f64,
+    duration: f64,
+}
+
+impl Clock {
+    fn now(&self) -> f64 {
+        match self.at {
+            Some(at) => (self.pos + at.elapsed().as_secs_f64() * self.rate)
+                .clamp(0.0, self.duration.max(0.0)),
+            None => self.pos,
+        }
+    }
+}
+
+impl PictureFeed {
+    fn state(&self) -> MutexGuard<'_, FeedState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The picture at the song's current time, if it changed since anyone
+    /// last asked.
+    pub fn frame(&self) -> Option<Frame> {
+        let mut s = self.state();
+        let t = s.clock.now();
+        match s.visual.as_mut()? {
+            LiveVisual::Cdg { playback, shown } => {
+                let p = playback.seek(t);
+                if p == *shown {
+                    return None;
+                }
+                *shown = p;
+                Some(Frame {
+                    size: [cdg_decode::WIDTH, cdg_decode::HEIGHT],
+                    rgba: playback.rgba(),
+                    pixel_art: true,
+                })
+            }
+            LiveVisual::Video { stream, .. } => {
+                let s = stream.as_mut().ok()?;
+                let rgba = s.frame_at(t)?;
+                Some(Frame {
+                    size: [s.w, s.h],
+                    rgba,
+                    pixel_art: false,
+                })
+            }
+        }
+    }
+
+    /// Why the picture can't be shown (the song still plays).
+    pub fn error(&self) -> Option<String> {
+        match &self.state().visual {
+            Some(LiveVisual::Video { stream: Err(e), .. }) => Some(e.clone()),
+            Some(LiveVisual::Video { stream: Ok(s), .. }) => s.error().map(str::to_string),
+            _ => None,
+        }
+    }
+}
+
 /// What happened since the last [`Player::poll`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerEvent {
@@ -460,7 +543,7 @@ pub struct Player {
     applied: Adjust,
     shifting: Option<Shifting>,
     duration: f64,
-    visual: Option<LiveVisual>,
+    feed: PictureFeed,
     volume: f32,
     video_height: usize,
     loading: Option<Loading>,
@@ -483,7 +566,7 @@ impl Default for Player {
             applied: Adjust::default(),
             shifting: None,
             duration: 0.0,
-            visual: None,
+            feed: PictureFeed::default(),
             volume: 1.0,
             video_height: 720,
             loading: None,
@@ -592,7 +675,29 @@ impl Player {
                 s.pause();
             }
         }
+        self.sync_clock();
         Ok(())
+    }
+
+    /// The picture, for the singer screen (and the preview).
+    pub fn feed(&self) -> PictureFeed {
+        self.feed.clone()
+    }
+
+    /// Tells the picture where the song is now. Called every time the
+    /// app's logic runs, and straight after anything that moves it.
+    pub fn sync_clock(&self) {
+        let playing = self
+            .sink
+            .as_ref()
+            .is_some_and(|s| !s.is_paused() && !s.empty());
+        let clock = Clock {
+            at: Some(Instant::now()),
+            pos: self.position(),
+            rate: if playing { self.applied.speed() } else { 0.0 },
+            duration: self.duration,
+        };
+        self.feed.state().clock = clock;
     }
 
     pub fn is_paused(&self) -> bool {
@@ -731,7 +836,11 @@ impl Player {
         self.playing_audio = None;
         self.applied = Adjust::default();
         self.shifting = None;
-        self.visual = None;
+        {
+            let mut f = self.feed.state();
+            f.visual = None;
+            f.clock = Clock::default();
+        }
         self.loading = None;
         self.duration = 0.0;
         self.ended_sent = false;
@@ -741,12 +850,14 @@ impl Player {
         if let Some(s) = &self.sink {
             s.pause();
         }
+        self.sync_clock();
     }
 
     pub fn resume(&mut self) {
         if let Some(s) = &self.sink {
             s.play();
         }
+        self.sync_clock();
     }
 
     pub fn seek(&mut self, t: f64) {
@@ -755,10 +866,11 @@ impl Player {
             let _ = s.try_seek(Duration::from_secs_f64(t / self.applied.speed()));
         }
         let h = self.video_height;
-        if let Some(LiveVisual::Video { path, stream }) = &mut self.visual {
+        if let Some(LiveVisual::Video { path, stream }) = &mut self.feed.state().visual {
             *stream = VideoStream::spawn(path, t, h);
         }
         self.ended_sent = false;
+        self.sync_clock();
     }
 
     // ---- background music ----------------------------------------------
@@ -937,7 +1049,7 @@ impl Player {
             // Starts once it's in the singer's key (see `poll`).
             self.start_shift();
         }
-        self.visual = Some(match media.visual {
+        self.feed.state().visual = Some(match media.visual {
             MediaVisual::Cdg(playback) => LiveVisual::Cdg {
                 playback,
                 shown: usize::MAX,
@@ -945,44 +1057,13 @@ impl Player {
             MediaVisual::Video(path, stream) => LiveVisual::Video { path, stream },
         });
         self.song = Some(id);
+        self.sync_clock();
         Ok(())
     }
 
-    /// The picture at the current time, if it changed.
-    pub fn frame(&mut self) -> Option<Frame> {
-        let t = self.position();
-        match self.visual.as_mut()? {
-            LiveVisual::Cdg { playback, shown } => {
-                let p = playback.seek(t);
-                if p == *shown {
-                    return None;
-                }
-                *shown = p;
-                Some(Frame {
-                    size: [cdg_decode::WIDTH, cdg_decode::HEIGHT],
-                    rgba: playback.rgba(),
-                    pixel_art: true,
-                })
-            }
-            LiveVisual::Video { stream, .. } => {
-                let s = stream.as_mut().ok()?;
-                let rgba = s.frame_at(t)?;
-                Some(Frame {
-                    size: [s.w, s.h],
-                    rgba,
-                    pixel_art: false,
-                })
-            }
-        }
-    }
-
     /// Why the picture can't be shown (the song still plays).
-    pub fn picture_error(&self) -> Option<&str> {
-        match &self.visual {
-            Some(LiveVisual::Video { stream: Err(e), .. }) => Some(e),
-            Some(LiveVisual::Video { stream: Ok(s), .. }) => s.error(),
-            _ => None,
-        }
+    pub fn picture_error(&self) -> Option<String> {
+        self.feed.error()
     }
 }
 

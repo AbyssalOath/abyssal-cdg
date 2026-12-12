@@ -131,6 +131,13 @@ impl RequestsWindow {
                                 if !a.note.is_empty() {
                                     ui.label(RichText::new(&a.note).small().weak());
                                 }
+                                if let Some(n) = a.found {
+                                    ui.label(
+                                        RichText::new(format!("🎉 In the library now as #{n}"))
+                                            .small()
+                                            .color(egui::Color32::from_rgb(99, 210, 143)),
+                                    );
+                                }
                             });
                             ui.add_sized(
                                 [90.0, 18.0],

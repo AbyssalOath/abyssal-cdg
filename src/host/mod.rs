@@ -47,6 +47,7 @@ pub mod protocol;
 pub mod qr;
 pub mod relay;
 pub mod rotation;
+pub mod screen_window;
 pub mod search;
 pub mod settings;
 pub mod showfile;

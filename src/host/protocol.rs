@@ -77,6 +77,10 @@ pub enum FromPhone {
     /// 0.3.7; the phone only sends it when [`ToPhone::Rotation`] says
     /// `stars`.
     Star { r: ReqId, song: u32, on: bool },
+    /// I've seen that a song I asked for is here now ([`AddedSong`]):
+    /// stop telling me. Added in 0.4.6; the phone only sends it for a song
+    /// [`ToPhone::You`] listed in `added`.
+    AskSeen { r: ReqId, ask: u64 },
     /// Send me the song list, unless mine (`have`) is current. `gzip`: the
     /// phone can unpack gzip.
     Library {
@@ -157,6 +161,17 @@ pub struct MySong {
     /// Their note for the KJ. Added in 0.4.4.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+}
+
+/// A song the guest asked for (with [`FromPhone::Ask`]) that's in the
+/// library now. Added in 0.4.6.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedSong {
+    /// The request (for [`FromPhone::AskSeen`]).
+    pub ask: u64,
+    pub number: u32,
+    pub artist: String,
+    pub title: String,
 }
 
 /// Someone in the rotation, as every guest sees them (names only: guests
@@ -250,6 +265,10 @@ pub enum ToPhone {
         /// 0.3.7.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stars: Vec<u32>,
+        /// Songs they asked for that are in the library now, until they've
+        /// seen them. Added in 0.4.6.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        added: Vec<AddedSong>,
     },
     /// The answer to a request.
     Ack {

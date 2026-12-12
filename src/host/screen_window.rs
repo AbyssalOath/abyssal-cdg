@@ -1,0 +1,301 @@
+//! The singer screen's own window (egui calls it a deferred viewport).
+//!
+//! Until 0.4.6 the singer screen was drawn as part of the app's main
+//! window (an immediate viewport), so it could only draw when the main
+//! window did. When the main window was covered (by a browser, say),
+//! some systems (Wayland in particular) stop sending it frames, and eframe
+//! then runs only the app's logic, a few times a second, with no drawing:
+//! the picture on the TV froze, while the song played on.
+//!
+//! Now the window draws by itself, from [`ScreenShare`]: what the screen
+//! shows (written by the night's logic, which keeps running) and the
+//! song's picture ([`PictureFeed`], with its own clock), which this
+//! window pulls new frames from at its own pace. What happens in the
+//! window (a double-click, a key, closing it, moving it) is noted here
+//! for the night's logic to act on.
+
+use super::display::{self, Screen};
+use super::player::PictureFeed;
+use egui::{Color32, TextureHandle};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// What the singer screen shows, shared between the night and the
+/// screen's window.
+#[derive(Clone)]
+pub struct ScreenShare(Arc<Mutex<ScreenState>>);
+
+pub struct ScreenState {
+    feed: PictureFeed,
+    /// The song's picture, as last pulled from `feed`.
+    pub tex: Option<TextureHandle>,
+    pub view: ScreenView,
+    pub codes: OwnedCodes,
+    pub fullscreen: bool,
+    /// Show "double-click for fullscreen" until then.
+    pub hint_until: Option<Instant>,
+    /// From the window, for the night to act on (then cleared).
+    pub events: ScreenEvents,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScreenEvents {
+    pub toggle_full: bool,
+    pub exit_full: bool,
+    pub close: bool,
+    /// Where the window is now (not while fullscreen).
+    pub moved_to: Option<[f32; 2]>,
+}
+
+/// [`display::Screen`], owning what it shows.
+#[derive(Clone, PartialEq)]
+pub enum ScreenView {
+    Picture {
+        error: Option<String>,
+    },
+    UpNext {
+        singer: String,
+        photo: Option<TextureHandle>,
+        title: String,
+        artist: String,
+        /// When the song starts by itself.
+        starts_at: Option<Instant>,
+    },
+    Idle {
+        next: Vec<String>,
+        music: Option<String>,
+    },
+}
+
+/// [`display::Codes`], owning what it shows.
+#[derive(Clone, PartialEq)]
+pub struct OwnedCodes {
+    pub cards: Vec<(TextureHandle, String)>,
+    pub room_open: bool,
+    pub size_pct: u8,
+    pub brightness_pct: u8,
+    pub corner: display::Corner,
+    pub during_songs: bool,
+    pub color: [u8; 3],
+}
+
+impl Default for OwnedCodes {
+    fn default() -> Self {
+        OwnedCodes {
+            cards: Vec::new(),
+            room_open: false,
+            size_pct: 0,
+            brightness_pct: 100,
+            corner: display::Corner::BottomRight,
+            during_songs: false,
+            color: [255, 255, 255],
+        }
+    }
+}
+
+/// How much CD+G frames are blown up (nearest-neighbour) before the
+/// final smooth scaling to the screen. 3: 300x216 becomes 900x648, enough
+/// that the smoothing only softens each pixel's edge.
+pub const PIXEL_ART_SCALE: usize = 3;
+
+impl ScreenShare {
+    pub fn new(feed: PictureFeed) -> ScreenShare {
+        ScreenShare(Arc::new(Mutex::new(ScreenState {
+            feed,
+            tex: None,
+            view: ScreenView::Idle {
+                next: Vec::new(),
+                music: None,
+            },
+            codes: OwnedCodes::default(),
+            fullscreen: false,
+            hint_until: None,
+            events: ScreenEvents::default(),
+        })))
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, ScreenState> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The window's contents: call from the deferred viewport's callback.
+    pub fn window_ui(&self, ui: &mut egui::Ui, class: egui::ViewportClass) {
+        let ctx = ui.ctx().clone();
+        if class == egui::ViewportClass::EmbeddedWindow {
+            // No separate windows on this system: a small floating one
+            // inside the main window instead.
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(480.0, 270.0), egui::Sense::hover());
+            self.state().draw(&ctx, ui.painter(), rect);
+            return;
+        }
+        let mut st = self.state();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::BLACK))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let r = ui.allocate_rect(rect, egui::Sense::click());
+                st.draw(&ctx, ui.painter(), rect);
+                if r.double_clicked() {
+                    st.events.toggle_full = true;
+                }
+                if r.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::None);
+                    // Moving the mouse over the screen shows how to go
+                    // fullscreen (or leave it), briefly.
+                    if ctx.input(|i| i.pointer.is_moving()) {
+                        st.hint_until = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                }
+                if let Some(until) = st.hint_until {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if !left.is_zero() {
+                        let alpha = (left.as_secs_f32() / 0.5).min(1.0);
+                        draw_screen_hint(ui.painter(), rect, st.fullscreen, alpha);
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
+            });
+        // Remember where the window is (not while fullscreen, where it's
+        // the whole monitor), to open there next time.
+        if !st.fullscreen {
+            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+                st.events.moved_to = Some([r.min.x, r.min.y]);
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            st.events.exit_full = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            st.events.toggle_full = true;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            st.events.close = true;
+        }
+        // Keep drawing while there's something moving: a song's picture,
+        // or a countdown. Otherwise the night asks when something changes.
+        match &st.view {
+            ScreenView::Picture { .. } => ctx.request_repaint(),
+            ScreenView::UpNext {
+                starts_at: Some(_), ..
+            } => ctx.request_repaint_after(Duration::from_millis(250)),
+            _ => ctx.request_repaint_after(Duration::from_secs(1)),
+        }
+    }
+}
+
+impl ScreenState {
+    /// Takes the song's newest picture, if there is one.
+    pub fn pump(&mut self, ctx: &egui::Context) {
+        let Some(f) = self.feed.frame() else { return };
+        // CD+G pixels: blown up 3x (each pixel an even 3x3 block), then
+        // smoothed only for the last, fractional step to the screen's
+        // size. Straight nearest-neighbour to a size that isn't a whole
+        // multiple makes some pixels a screen pixel wider than others,
+        // which shows as uneven, smudgy letters.
+        let img = if f.pixel_art {
+            let (size, rgba) = upscale_pixels(f.size, &f.rgba, PIXEL_ART_SCALE);
+            egui::ColorImage::from_rgba_unmultiplied(size, &rgba)
+        } else {
+            egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba)
+        };
+        let opts = egui::TextureOptions::LINEAR;
+        match &mut self.tex {
+            Some(t) => t.set(img, opts),
+            None => self.tex = Some(ctx.load_texture("host_screen", img, opts)),
+        }
+    }
+
+    /// Draws the screen into `rect` (the window, or the preview).
+    pub fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) {
+        self.pump(ctx);
+        let screen = match &self.view {
+            ScreenView::Picture { error } => Screen::Picture {
+                tex: self.tex.as_ref(),
+                error: error.as_deref(),
+            },
+            ScreenView::UpNext {
+                singer,
+                photo,
+                title,
+                artist,
+                starts_at,
+            } => Screen::UpNext {
+                singer,
+                photo: photo.as_ref(),
+                title,
+                artist,
+                countdown: starts_at.map(|at| {
+                    at.saturating_duration_since(Instant::now())
+                        .as_secs_f32()
+                        .ceil() as u32
+                }),
+            },
+            ScreenView::Idle { next, music } => Screen::Idle {
+                next,
+                music: music.as_deref(),
+            },
+        };
+        let c = &self.codes;
+        let codes = display::Codes {
+            cards: c
+                .cards
+                .iter()
+                .map(|(qr, caption)| display::Card { qr, caption })
+                .collect(),
+            room_open: c.room_open,
+            size_pct: c.size_pct,
+            brightness_pct: c.brightness_pct,
+            corner: c.corner,
+            during_songs: c.during_songs,
+            color: c.color,
+        };
+        display::draw(painter, rect, &screen, &codes);
+    }
+}
+
+/// `rgba` (`size` pixels) with each pixel repeated `k` times across and
+/// down.
+pub fn upscale_pixels(size: [usize; 2], rgba: &[u8], k: usize) -> ([usize; 2], Vec<u8>) {
+    let [w, h] = size;
+    let mut out = Vec::with_capacity(w * h * 4 * k * k);
+    for y in 0..h {
+        let row = &rgba[y * w * 4..(y + 1) * w * 4];
+        let mut wide = Vec::with_capacity(w * 4 * k);
+        for px in row.as_chunks::<4>().0 {
+            for _ in 0..k {
+                wide.extend_from_slice(px);
+            }
+        }
+        for _ in 0..k {
+            out.extend_from_slice(&wide);
+        }
+    }
+    ([w * k, h * k], out)
+}
+
+/// "Double-click for fullscreen" (or how to leave it), along the bottom of
+/// the singer screen.
+fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool, alpha: f32) {
+    let text = if fullscreen {
+        "Double-click or Esc to leave fullscreen"
+    } else {
+        "Double-click or F11 for fullscreen"
+    };
+    let size = (rect.height() * 0.035).clamp(12.0, 28.0);
+    let galley = painter.layout_no_wrap(
+        text.to_string(),
+        egui::FontId::proportional(size),
+        Color32::from_white_alpha((230.0 * alpha) as u8),
+    );
+    let pos = egui::pos2(
+        rect.center().x - galley.size().x / 2.0,
+        rect.bottom() - galley.size().y - size * 1.5,
+    );
+    let bg = egui::Rect::from_min_size(pos, galley.size()).expand(size * 0.5);
+    painter.rect_filled(
+        bg,
+        size * 0.4,
+        Color32::from_black_alpha((180.0 * alpha) as u8),
+    );
+    painter.galley(pos, galley, Color32::WHITE);
+}

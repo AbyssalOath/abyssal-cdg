@@ -7,6 +7,30 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-11
+
+### Added
+
+- **"Your song is here!"**: when a guest asks for a song that isn't in
+  the library and you add it (drop the files in your songs folder and
+  the scan picks them up), their phone shows a big alert with the song
+  and a **Sing it!** button that opens it, ready to request. It's
+  matched by artist and title (case, punctuation, accents and a leading
+  "The" don't matter; "Rosanna (Karaoke Version)" counts). A guest who
+  wasn't connected sees it when they're back, and it shows once. In
+  📝 Requests the request is ticked off with "In the library now as
+  #N", and a message tells you the guest was told. Anonymous requests
+  work too: only the guest's own phone is told.
+
+### Fixed
+
+- **The singer screen no longer freezes when the main window is behind
+  another window** (a browser over Abyssal on the laptop, with the
+  singer screen on the TV). Some desktops (Wayland especially) stop
+  drawing a covered window, and the singer screen was drawn as part of
+  the main window, so it froze with it. It now draws itself, on its own
+  schedule, with the video and karaoke timed from the song's clock.
+
 ## [0.4.5] - 2026-12-11
 
 ### Added

@@ -23,8 +23,8 @@ use super::e2e::{self, Codec, Dir, RoomCrypto};
 use super::local::{self, LocalServer};
 use super::photos::{self, Photo, Regulars};
 use super::protocol::{
-    clean_name, to_one, FromPhone, InLine, MySong, NowSinging, PhotoState, ToPhone, ToRelay, Why,
-    VERSION,
+    clean_name, to_one, AddedSong, FromPhone, InLine, MySong, NowSinging, PhotoState, ToPhone,
+    ToRelay, Why, VERSION,
 };
 use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
 use super::rotation::{EntryId, Show, ShowError, SingerId};
@@ -60,6 +60,9 @@ const LIBRARY_EVERY: Duration = Duration::from_secs(10);
 const JOINS_PER_CONN: u32 = 3;
 /// Rotation entries sent to phones.
 const MAX_IN_LINE: usize = 100;
+/// The most song requests remembered per guest (open, and arrived but not
+/// seen yet).
+const MAX_GUEST_ASKS: usize = 20;
 /// The longest note a guest can put on a song request, in characters.
 pub const MAX_QUEUE_NOTE_CHARS: usize = 80;
 /// How many songs the phones' "Popular tonight" lists.
@@ -170,6 +173,13 @@ pub struct Guest {
     /// Songs they starred (song numbers, newest first).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stars: Vec<u32>,
+    /// Their open song requests (ids in the host's list), to tell them
+    /// when the song arrives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<u64>,
+    /// Songs they asked for that are here now, until they've seen them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<AddedSong>,
 }
 
 /// The rules' saved state: guests and the next guest number.
@@ -264,6 +274,9 @@ pub struct NewAsk {
     pub note: String,
     /// The guest's name, unless they asked to stay anonymous.
     pub from: Option<String>,
+    /// Who sent it (told on their phone when the song arrives, even if
+    /// they didn't give their name).
+    pub guest: GuestId,
 }
 
 /// Song requests (for songs not in the library) a guest can send: a few at
@@ -568,7 +581,8 @@ impl RoomLogic {
                 | FromPhone::Away { r, .. }
                 | FromPhone::Ask { r, .. }
                 | FromPhone::Photo { r, .. }
-                | FromPhone::Star { r, .. } => reply(ack(r, Err(Why::Slow))),
+                | FromPhone::Star { r, .. }
+                | FromPhone::AskSeen { r, .. } => reply(ack(r, Err(Why::Slow))),
                 _ => Vec::new(),
             };
         }
@@ -679,6 +693,20 @@ impl RoomLogic {
                     return Vec::new();
                 }
                 let res = self.photo(conn, &jpeg, rules, now);
+                reply(ack(&r, res))
+            }
+            FromPhone::AskSeen { r, ask } => {
+                if r.is_empty() || r.len() > 64 {
+                    return Vec::new();
+                }
+                let gid = self.conns.get(conn).and_then(|c| c.guest);
+                let res = match gid.and_then(|g| self.guests.get_mut(g)) {
+                    Some(g) => {
+                        g.added.retain(|a| a.ask != ask);
+                        Ok(())
+                    }
+                    None => Err(Why::NotJoined),
+                };
                 reply(ack(&r, res))
             }
             FromPhone::Star { r, song, on } => {
@@ -829,6 +857,7 @@ impl RoomLogic {
                 title,
                 note: super::protocol::clean_text(&note, MAX_NOTE_CHARS),
                 from,
+                guest: gid,
             });
             Ok(())
         })();
@@ -843,6 +872,39 @@ impl RoomLogic {
     /// The song requests that came in since last time.
     pub fn take_asks(&mut self) -> Vec<NewAsk> {
         std::mem::take(&mut self.asked)
+    }
+
+    /// The host's list took a guest's request as `ask`: remember it's
+    /// theirs, to tell them when the song arrives.
+    pub fn note_ask(&mut self, guest: GuestId, ask: u64) {
+        if let Some(g) = self.guests.get_mut(guest) {
+            g.asks.push(ask);
+            // Plenty: a guest can only send a few an hour.
+            if g.asks.len() > MAX_GUEST_ASKS {
+                g.asks.remove(0);
+            }
+        }
+    }
+
+    /// A song in the library now matches request `song.ask`: the guest who
+    /// sent it (if they're still a guest) is told on their phone, now or
+    /// when they're next connected.
+    pub fn ask_found(&mut self, song: AddedSong) -> bool {
+        let Some(g) = self
+            .guests
+            .list
+            .iter_mut()
+            .find(|g| g.asks.contains(&song.ask))
+        else {
+            return false;
+        };
+        g.asks.retain(|&a| a != song.ask);
+        g.added.retain(|a| a.ask != song.ask);
+        g.added.push(song);
+        if g.added.len() > MAX_GUEST_ASKS {
+            g.added.remove(0);
+        }
+        true
     }
 
     /// A request that changes the show: only from an admitted guest, never
@@ -1023,6 +1085,8 @@ impl RoomLogic {
             photo_blocked: false,
             regular,
             stars: Vec::new(),
+            asks: Vec::new(),
+            added: Vec::new(),
         });
         self.conns.get_mut(conn).expect("checked").guest = Some(gid);
         let mut out = vec![Out::Send(
@@ -1098,6 +1162,7 @@ impl RoomLogic {
                 PhotoState::None
             },
             stars: g.stars.clone(),
+            added: g.added.clone(),
         }
     }
 
@@ -1885,12 +1950,12 @@ impl Drop for Phones {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::host::library::SongFiles;
     use crate::host::worker::Song;
 
-    fn song(number: u32, artist: &str, title: &str) -> Song {
+    pub(crate) fn song(number: u32, artist: &str, title: &str) -> Song {
         Song {
             number,
             artist: artist.into(),
@@ -2706,12 +2771,14 @@ mod tests {
                     title: "Rosanna".into(),
                     note: "live please".into(),
                     from: Some("Ann".into()),
+                    guest: asked[0].guest,
                 },
                 NewAsk {
                     artist: String::new(),
                     title: "Hold the Line".into(),
                     note: String::new(),
                     from: None,
+                    guest: asked[0].guest,
                 },
             ]
         );
@@ -3159,6 +3226,7 @@ mod tests {
         };
         let t = Instant::now();
         let mut asks = Vec::new();
+        let mut book = crate::host::asks::AskBook::load(None);
         // The walk-up's song has 5 minutes left; songs take 4 by default.
         p.logic.timing = Timing {
             first_in: Some(300),
@@ -3167,9 +3235,23 @@ mod tests {
         while t.elapsed() < Duration::from_secs(secs) {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);
-            asks.extend(p.logic.take_asks().into_iter().map(|a| {
-                serde_json::json!({"artist": a.artist, "title": a.title, "note": a.note, "from": a.from})
-            }));
+            for a in p.logic.take_asks() {
+                asks.push(serde_json::json!({"artist": a.artist, "title": a.title, "note": a.note, "from": a.from}));
+                // The KJ gets the song a minute later: the library
+                // changes, and the guest who asked is told (as in the app).
+                let id = book.add(a.artist, a.title, a.note, a.from, 0);
+                p.logic.note_ask(a.guest, id);
+                ix.songs.push(song(2000, "Toto", "Rosanna"));
+                ix.generation += 1;
+                for f in book.match_library(&ix) {
+                    p.logic.ask_found(AddedSong {
+                        ask: f.ask,
+                        number: f.number,
+                        artist: f.artist,
+                        title: f.title,
+                    });
+                }
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         let summary: Vec<serde_json::Value> = show
@@ -3191,9 +3273,73 @@ mod tests {
                 "photos": p.logic.guests.list.iter().filter(|g| p.logic.photos.contains_key(&g.id)).map(|g| &g.name).collect::<Vec<_>>(),
                 "stars": p.logic.guests.list.iter().filter(|g| !g.stars.is_empty()).map(|g| (g.name.clone(), g.stars.clone())).collect::<std::collections::BTreeMap<_, _>>(),
                 "asks": asks,
+                "added": p.logic.guests.list.iter().map(|g| g.added.len()).sum::<usize>(),
             }))
             .unwrap(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_guest_hears_when_the_song_they_asked_for_arrives() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bob");
+        t.send(
+            "a",
+            r#"{"t":"ask","r":"k1","title":"Rosanna","anonymous":true}"#,
+        );
+        let ask = t.logic.take_asks().remove(0);
+        assert_eq!(ask.from, None);
+        t.logic.note_ask(ask.guest, 7);
+        // Nobody asked for request 8.
+        let other = AddedSong {
+            ask: 8,
+            number: 4,
+            artist: "Toto".into(),
+            title: "Hold the Line".into(),
+        };
+        assert!(!t.logic.ask_found(other));
+        let rosanna = AddedSong {
+            ask: 7,
+            number: 5,
+            artist: "Toto".into(),
+            title: "Rosanna".into(),
+        };
+        assert!(t.logic.ask_found(rosanna.clone()));
+        let added_for = |out: &[Out], conn: &str| {
+            out.iter().find_map(|o| match o {
+                Out::Send(To::Conn(c), ToPhone::You { added, .. }) if c == conn => {
+                    Some(added.clone())
+                }
+                _ => None,
+            })
+        };
+        // Told to Ann (anonymous or not: it's her phone), not to Bob.
+        let out = t.logic.refresh(&t.show, t.rules);
+        assert_eq!(added_for(&out, "a"), Some(vec![rosanna.clone()]));
+        assert_eq!(added_for(&out, "b"), None);
+        // Still there for a phone that comes back.
+        let g = t.logic.guests.list[0].clone();
+        let ToPhone::You { added, .. } = t.logic.you(&g, &t.show) else {
+            panic!()
+        };
+        assert_eq!(added, vec![rosanna]);
+        // Seen: gone. Bob can't clear Ann's.
+        let out = t.send("b", r#"{"t":"ask-seen","r":"s0","ask":7}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!(t.logic.guests.list[0].added.len(), 1);
+        let out = t.send("a", r#"{"t":"ask-seen","r":"s1","ask":7}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert!(t.logic.guests.list[0].added.is_empty());
+        let out = t.logic.refresh(&t.show, t.rules);
+        assert_eq!(added_for(&out, "a"), Some(vec![]));
+        // Found only once.
+        assert!(!t.logic.ask_found(AddedSong {
+            ask: 7,
+            number: 5,
+            artist: "Toto".into(),
+            title: "Rosanna".into(),
+        }));
     }
 }
