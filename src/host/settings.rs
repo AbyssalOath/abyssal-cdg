@@ -81,6 +81,8 @@ pub struct PhonePrefs {
     pub photos: bool,
     /// The phones' Line-up shows what everyone is singing, not only who.
     pub lineup_songs: bool,
+    /// Phones show the songs popular tonight. Added in 0.4.4.
+    pub popular: bool,
 }
 
 /// Size, brightness and place of the QR codes on the singer screen.
@@ -218,6 +220,7 @@ impl Default for PhonePrefs {
             qr: QrLook::default(),
             photos: true,
             lineup_songs: true,
+            popular: true,
         }
     }
 }

@@ -877,6 +877,12 @@ impl PhonesWindow {
              each turn. Ticked, it also shows each turn's song. Guests always see their own \
              songs at the top of that tab.",
         );
+        ui.checkbox(&mut prefs.popular, "Show guests what's popular tonight")
+            .on_hover_text(
+                "A \"Popular tonight\" list at the top of the phones' Songs tab: the songs \
+                 sung most tonight. Songs still waiting in line count too when the line-up \
+                 shows what everyone is singing.",
+            );
 
         ui.add_space(8.0);
         ui.strong("Songs you don't have");

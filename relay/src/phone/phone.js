@@ -629,12 +629,20 @@ let browseView = "";
 // The starred list, shown like an artist's songs (no artist's key can be
 // this: keys are folded to letters and digits).
 const STARRED = "★";
+// Popular tonight, shown the same way.
+const POPULAR = "🔥";
+function popularSongs() {
+  const r = state.rotation;
+  return ((r && r.popular) || []).map((n) => library.byNum.get(n)).filter(Boolean);
+}
 function renderBrowse() {
   const groups = library.groups;
   const starredView = browse.artist === STARRED;
-  const artist = browse.artist !== null && !starredView ? groups.byKey.get(browse.artist) : null;
-  if (!artist && !starredView) browse.artist = null; // gone after the list changed
-  const inList = !!artist || starredView;
+  const popularView = browse.artist === POPULAR;
+  const listView = starredView || popularView;
+  const artist = browse.artist !== null && !listView ? groups.byKey.get(browse.artist) : null;
+  if (!artist && !listView) browse.artist = null; // gone after the list changed
+  const inList = !!artist || listView;
   if (inList) showRail(false);
   $("letters").hidden = inList;
   $("artist-head").hidden = !inList;
@@ -642,6 +650,10 @@ function renderBrowse() {
   const open = $("starred-open");
   open.hidden = inList || !canStar() || !starred.length;
   open.replaceChildren(starIcon(true), "My favorite songs (" + starred.length + ")");
+  const popular = popularSongs();
+  $("popular-open").hidden = inList || !popular.length;
+  $("popular-open").replaceChildren(icon("fire"), "Popular tonight (" + popular.length + ")");
+  $("surprise").hidden = inList;
   const list = $("browse-list");
   // The artists (all, or one letter's) depend only on the song list and
   // the letter: line-up and "you" updates, which come often while songs
@@ -651,14 +663,22 @@ function renderBrowse() {
   browseView = view;
   const y = window.scrollY;
   list.replaceChildren();
-  if (starredView) {
-    $("artist-name").replaceChildren(starIcon(true), "My favorite songs");
-    $("artist-count").textContent = starred.length
-      ? count(starred.length, "song")
-      : "None yet. Tap a song, then Add to my favorites.";
+  if (listView) {
+    const songs = starredView ? starred : popularSongs();
+    if (starredView) {
+      $("artist-name").replaceChildren(starIcon(true), "My favorite songs");
+      $("artist-count").textContent = starred.length
+        ? count(starred.length, "song")
+        : "None yet. Tap a song, then Add to my favorites.";
+    } else {
+      $("artist-name").replaceChildren(icon("fire"), "Popular tonight");
+      $("artist-count").textContent = songs.length
+        ? "What people are singing tonight, most popular first."
+        : "Nothing yet tonight. Be the first!";
+    }
     const mine = mineNumbers();
     const stars = new Set(starredList());
-    for (const s of starred) {
+    for (const s of songs) {
       const li = songRow(s.n, s.t, s.a);
       li.classList.add("song");
       markSong(li, s, mine, stars);
@@ -853,6 +873,12 @@ function closeArtist() {
   window.scrollTo(0, browse.scroll);
 }
 $("starred-open").addEventListener("click", () => openArtist(STARRED));
+$("popular-open").addEventListener("click", () => openArtist(POPULAR));
+function icon(name) {
+  const i = el("span", "ic ic-" + name);
+  i.setAttribute("aria-hidden", "true");
+  return i;
+}
 $("artist-back").addEventListener("click", () => {
   if (history.state && history.state.artist !== undefined) history.back(); // -> popstate
   else closeArtist();
@@ -873,6 +899,7 @@ function renderMine() {
   const songs = (state.you && state.you.songs) || [];
   songs.forEach((s, i) => {
     const li = songRow(s.number, s.title, s.artist);
+    if (s.note) li.querySelector(".what").append(el("div", "note", "Note: " + s.note));
     const up = el("button", "mini", "↑");
     up.setAttribute("aria-label", "Earlier");
     up.disabled = i === 0;
@@ -950,6 +977,93 @@ function renderLine() {
   else if (state.you && state.you.away) text = "You're on a break. Untick it below when you're back.";
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
+  checkBuzz(place);
+}
+
+// ---- buzz when it's nearly your turn ---------------------------------------------
+//
+// While the page is open: at 2 singers away, and again when up next, the
+// phone vibrates (Android; iPhones don't let pages do that), beeps and
+// shows a big alert. Each once per song on stage (remembered across
+// reloads), never while on a break or singing.
+const BUZZ_SOON = 2;
+function buzzOn() { return saved.buzz !== false; }
+$("buzz").checked = buzzOn();
+$("buzz").addEventListener("change", (e) => {
+  saved.buzz = e.target.checked;
+  saveSaved();
+  if (e.target.checked) { unlockSound(); beep(false); }
+});
+function checkBuzz(place) {
+  const you = state.you;
+  if (!buzzOn() || !you || you.away || place < 0 || !you.songs.length) return;
+  // On stage now: no alerts about their next song until they're done.
+  const r = state.rotation;
+  if (r && r.now && r.now.name === state.name) return;
+  const stage = place === 0 ? "up" : place <= BUZZ_SOON ? "soon" : "";
+  if (!stage) return;
+  // Once per song on stage: the line moves on when it ends. (Not the
+  // guest's own song, which changes when they reorder their list.)
+  // Between songs (nobody on stage), their own next song tells one wait
+  // from another.
+  const key = r && r.now ? r.now.name + "|" + r.now.title + "|" + r.now.artist : "-|" + you.songs[0].entry;
+  const done = (saved.buzzed && saved.buzzed[key]) || "";
+  if (done === stage || done === "up") return;
+  saved.buzzed = { [key]: stage }; // only the current song matters
+  saveSaved();
+  showUpAlert(stage, place);
+}
+let titleBefore = null;
+function showUpAlert(stage, place) {
+  const up = stage === "up";
+  $("up-title").textContent = up ? "You're up next!" : "Nearly your turn!";
+  $("up-sub").textContent = up
+    ? "Head to the stage now."
+    : place === 1 ? "One singer before you. Start heading over." : place + " singers before you. Start heading over.";
+  $("up-alert").classList.toggle("now", up);
+  $("up-alert").hidden = false;
+  if (navigator.vibrate) {
+    try { navigator.vibrate(up ? [600, 200, 600, 200, 600] : [300, 150, 300]); } catch {}
+  }
+  beep(up);
+  if (titleBefore === null) titleBefore = document.title;
+  document.title = up ? "🎤 You're up next!" : "🎤 Nearly your turn!";
+}
+function closeUpAlert() {
+  $("up-alert").hidden = true;
+  if (titleBefore !== null) { document.title = titleBefore; titleBefore = null; }
+}
+$("up-ok").addEventListener("click", closeUpAlert);
+// Browsers only let a page make sound after a tap, so the sound is set up
+// on the guest's first tap anywhere.
+let audio = null;
+function unlockSound() {
+  try {
+    if (!audio) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audio = new AC();
+    }
+    if (audio && audio.state === "suspended") audio.resume();
+  } catch {}
+}
+document.addEventListener("pointerdown", unlockSound, { capture: true, passive: true });
+function beep(up) {
+  if (!audio || audio.state !== "running") return;
+  const notes = up ? [880, 1175, 1568] : [880, 1175];
+  let t = audio.currentTime;
+  for (const f of notes) {
+    const o = audio.createOscillator();
+    const g = audio.createGain();
+    o.type = "sine";
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.25);
+    o.connect(g).connect(audio.destination);
+    o.start(t);
+    o.stop(t + 0.3);
+    t += 0.3;
+  }
 }
 
 // ---- favorite songs (called stars in the messages) ------------------------------------------------------------
@@ -1152,8 +1266,15 @@ $("ask-form").addEventListener("submit", (e) => {
 
 // The sheet for one song.
 let sheetSong = null;
-function openSheet(s) {
+function openSheet(s, surprise) {
   sheetSong = s;
+  $("sheet-again").hidden = !surprise;
+  // A note for the KJ: a tap away, so it doesn't get in the way.
+  const canNote = !!(state.rotation && state.rotation.notes && state.joined);
+  $("kj-note-box").hidden = !canNote;
+  $("kj-note-open").hidden = false;
+  $("kj-note").hidden = true;
+  $("kj-note").value = "";
   $("sheet-num").textContent = "Song #" + s.n + (s.d ? "  ·  " + s.d : "");
   $("sheet-title").textContent = s.t;
   $("sheet-artist").textContent = s.a;
@@ -1180,13 +1301,37 @@ $("sheet-star").addEventListener("click", () => {
   renderSheetStar();
 });
 function closeSheet() { $("sheet").hidden = true; sheetSong = null; }
+$("kj-note-open").addEventListener("click", () => {
+  $("kj-note-open").hidden = true;
+  $("kj-note").hidden = false;
+  $("kj-note").focus();
+});
+$("kj-note").addEventListener("keydown", (e) => { if (e.key === "Enter") $("kj-note").blur(); });
+
+// Surprise me: a random song, a bit more often one that's popular tonight
+// or a favorite. Already in your list: another one.
+function surpriseSong() {
+  const mine = mineNumbers();
+  const fav = [...popularSongs(), ...starredSongs()].filter((s) => !mine.has(s.n));
+  const pool = fav.length && Math.random() < 0.35 ? fav : library.songs;
+  for (let i = 0; i < 20; i++) {
+    const s = pool[Math.floor(Math.random() * pool.length)];
+    if (s && !mine.has(s.n) && s !== sheetSong) return s;
+  }
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+$("surprise").addEventListener("click", () => { if (library.songs.length) openSheet(surpriseSong(), true); });
+$("sheet-again").addEventListener("click", () => openSheet(surpriseSong(), true));
 $("sheet-cancel").addEventListener("click", closeSheet);
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
 $("sheet-sing").addEventListener("click", () => {
   if (!sheetSong) return;
   if (!saved.token && !state.name) { closeSheet(); return showView("join"); }
   const song = sheetSong;
-  const r = request({ t: "queue", song: song.n });
+  const msg = { t: "queue", song: song.n };
+  const note = $("kj-note").value.trim();
+  if (note && !$("kj-note-box").hidden) msg.note = note;
+  const r = request(msg);
   closeSheet();
   openDone(song, r);
 });

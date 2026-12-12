@@ -60,6 +60,40 @@ const LIBRARY_EVERY: Duration = Duration::from_secs(10);
 const JOINS_PER_CONN: u32 = 3;
 /// Rotation entries sent to phones.
 const MAX_IN_LINE: usize = 100;
+/// The longest note a guest can put on a song request, in characters.
+pub const MAX_QUEUE_NOTE_CHARS: usize = 80;
+/// How many songs the phones' "Popular tonight" lists.
+const MAX_POPULAR: usize = 10;
+
+/// Popular tonight: song numbers, most often sung first (then the most
+/// recent). Songs sung or singing now count, as everyone saw them on the
+/// screen. Songs waiting in line count only when guests can see what
+/// everyone is singing anyway (`lineup_songs`), so the list never tells
+/// them more than the host chose to show.
+fn popular(show: &Show, rules: Rules) -> Vec<u32> {
+    let mut seen: HashMap<u32, (u32, u64)> = HashMap::new();
+    let mut add = |number: u32, when: u64| {
+        let e = seen.entry(number).or_insert((0, 0));
+        e.0 += 1;
+        e.1 = e.1.max(when);
+    };
+    for p in show.history() {
+        add(p.song.number, p.started);
+    }
+    if let Some(c) = show.current() {
+        add(c.entry.song.number, c.started);
+    }
+    if rules.lineup_songs {
+        for s in show.singers() {
+            for e in &s.queue {
+                add(e.song.number, e.added);
+            }
+        }
+    }
+    let mut list: Vec<(u32, (u32, u64))> = seen.into_iter().filter(|&(n, _)| n != 0).collect();
+    list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.1.1.cmp(&a.1.1)).then(a.0.cmp(&b.0)));
+    list.into_iter().take(MAX_POPULAR).map(|(n, _)| n).collect()
+}
 
 pub type GuestId = u32;
 
@@ -196,6 +230,8 @@ pub struct Rules {
     /// The phones' Line-up shows what everyone is singing (otherwise just
     /// their names).
     pub lineup_songs: bool,
+    /// Phones show the songs popular tonight.
+    pub popular: bool,
 }
 
 /// How long songs take, for the waits in the phones' Line-up. The night
@@ -557,7 +593,7 @@ impl RoomLogic {
                 let m = self.library_message(gzip);
                 reply(m)
             }
-            FromPhone::Queue { r, song } => self.request(
+            FromPhone::Queue { r, song, note } => self.request(
                 conn,
                 &r,
                 now,
@@ -579,12 +615,17 @@ impl RoomLogic {
                         .get(&song)
                         .and_then(|&i| index.songs.get(i))
                         .ok_or(Why::NoSuchSong)?;
-                    show.queue_song(sid, super::night::song_ref(s), None, false)
-                        .map(|_| ())
+                    let entry = show
+                        .queue_song(sid, super::night::song_ref(s), None, false)
                         .map_err(|e| match e {
                             ShowError::QueueFull(_) => Why::QueueFull,
                             _ => Why::NotYours,
-                        })
+                        })?;
+                    let note = super::protocol::clean_text(&note, MAX_QUEUE_NOTE_CHARS);
+                    if !note.is_empty() {
+                        let _ = show.set_note(entry, Some(note));
+                    }
+                    Ok(())
                 },
                 show,
             ),
@@ -1038,6 +1079,7 @@ impl RoomLogic {
                             number: e.song.number,
                             artist: e.song.artist.clone(),
                             title: e.song.title.clone(),
+                            note: e.note.clone().unwrap_or_default(),
                         })
                         .collect()
                 })
@@ -1102,6 +1144,8 @@ impl RoomLogic {
             ask_link: self.ask_link.clone().filter(|_| rules.asks),
             photos: rules.photos,
             stars: true,
+            notes: true,
+            popular: if rules.popular { popular(show, rules) } else { Vec::new() },
         }
     }
 
@@ -1879,6 +1923,7 @@ mod tests {
         asks: true,
         photos: true,
         lineup_songs: true,
+        popular: true,
     };
 
     struct T {
@@ -1946,6 +1991,64 @@ mod tests {
             Out::Send(_, ToPhone::Refused { why, .. }) => Some(*why),
             _ => None,
         })
+    }
+
+    /// A song request can carry a note for the KJ: cleaned, cut to
+    /// length, kept on the entry and shown back on the guest's own list.
+    #[test]
+    fn a_note_for_the_kj_rides_along_with_a_song() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        let out = t.send(
+            "a",
+            r#"{"t":"queue","r":"q1","song":2,"note":"  key down 2\n please\u202e "}"#,
+        );
+        assert_eq!(acks(&out), vec![(true, None)]);
+        let ann = t.singer("Ann");
+        let q = &t.show.singer(ann).unwrap().queue;
+        assert_eq!(q[0].note.as_deref(), Some("key down 2 please"));
+        // Too long: cut. Empty (or only spaces): no note at all.
+        let long = "x".repeat(300);
+        t.send("a", &format!(r#"{{"t":"queue","r":"q2","song":3,"note":"{long}"}}"#));
+        t.send("a", r#"{"t":"queue","r":"q3","song":1,"note":"   "}"#);
+        let q = &t.show.singer(ann).unwrap().queue;
+        assert_eq!(q[1].note.as_ref().map(|n| n.chars().count()), Some(MAX_QUEUE_NOTE_CHARS));
+        assert_eq!(q[2].note, None);
+        // Ann sees her note; phones are told notes are welcome.
+        let g = t.logic.guests.list[0].clone();
+        let ToPhone::You { songs, .. } = t.logic.you(&g, &t.show) else { panic!() };
+        assert_eq!(songs[0].note, "key down 2 please");
+        assert_eq!(songs[2].note, "");
+        assert!(matches!(t.logic.rotation(&t.show, t.rules), ToPhone::Rotation { notes: true, .. }));
+    }
+
+    /// Popular tonight: most often first, then the most recent. Songs
+    /// waiting in line count only when the line-up shows songs anyway.
+    #[test]
+    fn popular_tonight_never_shows_more_than_the_host_does() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        t.join("b", "Bo");
+        t.send("a", r#"{"t":"queue","r":"q1","song":2}"#);
+        t.send("b", r#"{"t":"queue","r":"q2","song":3}"#);
+        t.send("b", r#"{"t":"queue","r":"q3","song":2}"#);
+        let popular = |t: &T| match t.logic.rotation(&t.show, t.rules) {
+            ToPhone::Rotation { popular, .. } => popular,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(popular(&t), vec![2, 3]);
+        // Names only on the phones: nothing sung yet, so nothing to show.
+        t.rules.lineup_songs = false;
+        assert_eq!(popular(&t), Vec::<u32>::new());
+        // Singing now: everyone sees it on the screen anyway.
+        let first = t.show.next().unwrap().entry;
+        t.show.start_entry(first).expect("started");
+        let singing = t.show.current().unwrap().entry.song.number;
+        assert_eq!(popular(&t), vec![singing]);
+        // The host turned it off.
+        t.rules.lineup_songs = true;
+        t.rules.popular = false;
+        assert_eq!(popular(&t), Vec::<u32>::new());
     }
 
     /// A guest whose phone forgot them (a private tab, a cleared browser)
@@ -3032,6 +3135,7 @@ mod tests {
             asks: true,
             photos: true,
             lineup_songs: true,
+            popular: true,
         };
         let t = Instant::now();
         let mut asks = Vec::new();

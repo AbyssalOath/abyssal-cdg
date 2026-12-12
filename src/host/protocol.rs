@@ -37,8 +37,15 @@ pub enum FromPhone {
         #[serde(default)]
         name: Option<String>,
     },
-    /// Queue a song (by its song number) for me.
-    Queue { r: ReqId, song: u32 },
+    /// Queue a song (by its song number) for me. `note`: for the KJ
+    /// ("key down 2"); added in 0.4.4, sent only when
+    /// [`ToPhone::Rotation`] says `notes`.
+    Queue {
+        r: ReqId,
+        song: u32,
+        #[serde(default)]
+        note: String,
+    },
     /// Take one of my songs off.
     Remove { r: ReqId, entry: u64 },
     /// Move one of my songs earlier or later in my list.
@@ -147,6 +154,9 @@ pub struct MySong {
     pub number: u32,
     pub artist: String,
     pub title: String,
+    /// Their note for the KJ. Added in 0.4.4.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// Someone in the rotation, as every guest sees them (names only: guests
@@ -216,6 +226,14 @@ pub enum ToPhone {
         /// them. Added in 0.3.7.
         #[serde(default, skip_serializing_if = "is_false")]
         stars: bool,
+        /// A song request can carry a note for the KJ
+        /// ([`FromPhone::Queue`]'s `note`). Added in 0.4.4.
+        #[serde(default, skip_serializing_if = "is_false")]
+        notes: bool,
+        /// Popular tonight: song numbers, most sung (or asked for) first.
+        /// Empty when the host turned it off. Added in 0.4.4.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        popular: Vec<u32>,
     },
     /// This guest's own state.
     You {
@@ -419,9 +437,15 @@ mod tests {
             m,
             FromPhone::Queue {
                 r: "a1".into(),
-                song: 42
+                song: 42,
+                note: String::new(),
             }
         );
+        // With a note for the KJ (0.4.4).
+        let m: FromPhone =
+            serde_json::from_str(r#"{"t":"queue","r":"a1","song":42,"note":"key down 2"}"#)
+                .unwrap();
+        assert!(matches!(m, FromPhone::Queue { note, .. } if note == "key down 2"));
         let m: FromPhone =
             serde_json::from_str(r#"{"t":"move","r":"a2","entry":7,"up":true}"#).unwrap();
         assert!(matches!(

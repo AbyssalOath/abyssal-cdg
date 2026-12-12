@@ -7,6 +7,31 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-11
+
+Four new things for guests' phones: a buzz when it's nearly their turn,
+Surprise me, Popular tonight, and a note for the KJ on a song.
+
+### Added
+
+- **"Nearly your turn!"**: with the phone page open, a guest's phone
+  buzzes, beeps and shows a big alert when they're two singers away, and
+  again ("You're up next! Head to the stage now.") when they're next.
+  Once each per song on stage, never while they're on a break or singing.
+  iPhones don't let web pages vibrate, so there it's the beep and the
+  alert. Guests can turn it off on their Line-up tab.
+- **Surprise me** on the phones' Songs tab: a random song (a bit more
+  often a popular one or a favorite), with **Another one** to roll again.
+- **Popular tonight** on the phones: the songs sung most tonight, then
+  the most recent. Songs waiting in line count too, only when the
+  line-up shows what everyone is singing. Untick **Show guests what's
+  popular tonight** in ⚙ Host settings → 📱 Phones to hide it.
+- **A note for the KJ** on a song request (**+ Add a note for the KJ**
+  on the song, up to 80 characters): "key down 2", "it's for Sarah's
+  birthday". You see it with the song in the rotation (📝), in **Up
+  next**, and by the key and tempo buttons while it plays. The guest
+  sees it under the song in their list.
+
 ## [0.4.3] - 2026-12-11
 
 Simpler phones for a loud room late in the night: one tap back to the

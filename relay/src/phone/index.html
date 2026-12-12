@@ -39,6 +39,8 @@
       </div>
       <p id="lib-status" class="hint"></p>
       <div id="browse" hidden>
+        <button id="surprise" type="button" class="surprise"><span class="ic ic-dice" aria-hidden="true"></span>Surprise me</button>
+        <button id="popular-open" type="button" class="starred-open" hidden></button>
         <button id="starred-open" type="button" class="starred-open" hidden></button>
         <div id="letters" class="letters"></div>
         <div id="artist-head" class="artist-head" hidden>
@@ -67,6 +69,8 @@
       </div>
       <p id="mine-limit" class="hint"></p>
       <label class="toggle big-toggle"><input type="checkbox" id="away"> I'm taking a break (skip me for now)</label>
+      <label class="toggle big-toggle"><input type="checkbox" id="buzz"> Buzz me when it's nearly my turn</label>
+      <p class="hint buzz-hint">Keep this page open: it buzzes and beeps when you're 2 away, and when you're up next.</p>
       <h2 class="line-head">Line-up</h2>
       <ol id="line" class="list"></ol>
       <p id="line-empty" class="hint">Nobody's in line yet.</p>
@@ -104,7 +108,12 @@
     <p class="sheet-title" id="sheet-title"></p>
     <p class="sheet-artist" id="sheet-artist"></p>
     <p id="sheet-note" class="hint" hidden></p>
+    <div id="kj-note-box" hidden>
+      <button id="kj-note-open" type="button" class="plain kj-note-open">+ Add a note for the KJ</button>
+      <input id="kj-note" maxlength="80" placeholder="e.g. key down 2, or it's for Sarah's birthday" autocapitalize="sentences" enterkeyhint="done" hidden>
+    </div>
     <button id="sheet-sing" class="primary big">Sing this</button>
+    <button id="sheet-again" class="big" hidden><span class="ic ic-dice" aria-hidden="true"></span>Another one</button>
     <button id="sheet-star" hidden></button>
     <button id="sheet-show">Show the KJ</button>
     <button id="sheet-cancel" class="plain">Back to the songs</button>
@@ -143,6 +152,12 @@
   <p class="card-title" id="card-title"></p>
   <p class="card-artist" id="card-artist"></p>
   <p class="hint">Show this to the KJ. Tap to close.</p>
+</div>
+<div id="up-alert" class="up-alert" role="alertdialog" aria-live="assertive" hidden>
+  <div class="ic ic-mic up-ic" aria-hidden="true"></div>
+  <p id="up-title" class="up-title"></p>
+  <p id="up-sub" class="up-sub"></p>
+  <button id="up-ok" class="primary big">OK, I'm coming!</button>
 </div>
 <div id="toast" class="toast" hidden></div>
 </body>

@@ -401,8 +401,18 @@ On their phone, a guest:
   favorites** on a song), and find them again under **My favorite
   songs** above the letters. Your app keeps them, so they're there on
   another phone too;
+- can tap **Surprise me** for a random song, or look at **Popular
+  tonight**: the songs sung most tonight (and the ones waiting in line,
+  when the line-up shows songs). Untick **Show guests what's popular
+  tonight** to hide it;
 - adds songs, reorders or removes their own, and can say they're
-  taking a break;
+  taking a break. A song can carry a short note for you ("key down 2",
+  "it's for Sarah's birthday"): it shows with the song in your rotation
+  (📝), in **Up next**, and by the key and tempo buttons while it plays;
+- gets a buzz, a beep and a big "Nearly your turn!" on their phone at
+  two singers away, and "You're up next!" after that, while the page is
+  open (iPhones don't let web pages vibrate, so there it's the beep and
+  the alert). Guests can turn it off on their Line-up tab;
 - sees the line-up: each turn coming up, with the singer's song (unless
   you untick **Show what everyone is singing, not only who**) and about
   how long until it starts, worked out from the songs' lengths (a

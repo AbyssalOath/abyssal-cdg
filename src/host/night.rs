@@ -249,6 +249,7 @@ impl Night {
             asks: self.phone_prefs.asks,
             photos: self.phone_prefs.photos,
             lineup_songs: self.phone_prefs.lineup_songs,
+            popular: self.phone_prefs.popular,
         }
     }
 
@@ -1332,6 +1333,11 @@ impl Night {
         use super::keyshift::{MAX_KEY, MAX_TEMPO, MIN_TEMPO, TEMPO_STEP};
         let Some(c) = self.show.current() else { return };
         let (singer, song) = (c.singer, c.entry.song.id.clone());
+        // The singer's note from their phone ("key down 2"), by the
+        // controls it's usually about.
+        if let Some(note) = c.entry.note.clone() {
+            note_label(ui, &note);
+        }
         let mut adj = self.player.adjust();
         let before = adj;
         let small = |ui: &mut egui::Ui, text: &str, enabled: bool| {
@@ -1390,9 +1396,12 @@ impl Night {
                         .map(|s| s.name.as_str())
                         .unwrap_or("");
                     let e = self.show.entry(t.entry);
-                    let what = e
+                    let mut what = e
                         .map(|e| format!("{} ({})", e.song.title, e.song.artist))
                         .unwrap_or_default();
+                    if let Some(n) = e.and_then(|e| e.note.as_deref()) {
+                        what.push_str(&format!(" · 📝 {n}"));
+                    }
                     match self.countdown {
                         Some(at) => ui.label(format!(
                             "Up next: {who} - {what} · starting in {} s",
@@ -2180,12 +2189,18 @@ impl Night {
                             if let Some(d) = e.duet_with.and_then(|d| self.show.singer(d)) {
                                 t.push_str(&format!(" (with {})", d.name));
                             }
-                            let r = ui.add(
+                            if let Some(n) = &e.note {
+                                t.push_str(&format!("  📝 {n}"));
+                            }
+                            let mut r = ui.add(
                                 egui::Label::new(RichText::new(t).small())
                                     .selectable(false)
                                     .truncate()
                                     .sense(egui::Sense::click()),
                             );
+                            if let Some(n) = &e.note {
+                                r = r.on_hover_text(format!("Note from {}: {n}", s.name));
+                            }
                             if repeat {
                                 ui.label(
                                     RichText::new("⚠")
@@ -2424,6 +2439,16 @@ fn screen_corner(c: super::settings::QrCorner, now: std::time::SystemTime) -> di
     }
 }
 
+/// A singer's note for the KJ, as a highlighted label.
+fn note_label(ui: &mut egui::Ui, note: &str) {
+    ui.label(
+        RichText::new(format!("📝 {note}"))
+            .strong()
+            .color(Color32::from_rgb(242, 193, 78)),
+    )
+    .on_hover_text("The singer's note, from their phone.");
+}
+
 /// "Double-click for fullscreen" (or how to leave it), along the bottom of
 /// the singer screen while the mouse moves over it. `alpha` fades it out.
 fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool, alpha: f32) {
@@ -2454,6 +2479,16 @@ fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_icon_is_in_the_apps_fonts() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        let font = egui::FontId::proportional(14.0);
+        let has = ctx.fonts_mut(|f| f.has_glyph(&font, '📝'));
+        out.textures_delta.clear();
+        assert!(has);
+    }
     use crate::host::library::tests::TempDir;
     use crate::host::library::SongFiles;
 

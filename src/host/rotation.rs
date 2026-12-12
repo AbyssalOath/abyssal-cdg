@@ -56,6 +56,10 @@ pub struct Entry {
     pub duet_with: Option<SingerId>,
     /// When it was queued (show clock).
     pub added: u64,
+    /// The singer's note for the KJ ("key down 2"), from their phone.
+    /// Added in 0.4.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +358,17 @@ impl Show {
 
     pub fn current(&self) -> Option<&Current> {
         self.current.as_ref()
+    }
+
+    /// Sets (or, `None`, clears) the note on a queued song.
+    pub fn set_note(&mut self, entry: EntryId, note: Option<String>) -> Result<(), ShowError> {
+        for s in &mut self.singers {
+            if let Some(e) = s.queue.iter_mut().find(|e| e.id == entry) {
+                e.note = note.filter(|n| !n.is_empty());
+                return Ok(());
+            }
+        }
+        Err(ShowError::NoSuchEntry)
     }
 
     pub fn history(&self) -> &[Played] {
@@ -763,6 +778,7 @@ impl Show {
                 song,
                 duet_with,
                 added,
+                note: None,
             });
         if !self.cycle.contains(&singer) {
             self.place_in_cycle(singer);
