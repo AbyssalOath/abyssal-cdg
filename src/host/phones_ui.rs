@@ -875,7 +875,7 @@ impl PhonesWindow {
         .on_hover_text(
             "Each guest's Line-up tab lists who's up, in order, with about how long until \
              each turn. Ticked, it also shows each turn's song. Guests always see their own \
-             songs under My songs.",
+             songs at the top of that tab.",
         );
 
         ui.add_space(8.0);

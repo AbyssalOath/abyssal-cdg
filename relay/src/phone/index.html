@@ -33,7 +33,10 @@
   <section id="view-app" class="view" hidden>
     <div id="pending" class="notice" hidden>Waiting for the KJ to let you in. You can look for songs meanwhile.</div>
     <div id="tab-songs" class="tab">
-      <input id="search" type="search" placeholder="Search artist, title or song number" enterkeyhint="search" autocomplete="off" spellcheck="false">
+      <div class="search-box">
+        <input id="search" type="search" placeholder="Search artist, title or song number" enterkeyhint="search" autocomplete="off" spellcheck="false">
+        <button id="search-clear" type="button" class="search-clear" aria-label="Clear the search" hidden><span class="ic ic-x" aria-hidden="true"></span></button>
+      </div>
       <p id="lib-status" class="hint"></p>
       <div id="browse" hidden>
         <button id="starred-open" type="button" class="starred-open" hidden></button>
@@ -53,7 +56,25 @@
         <a id="ask-link" class="button" target="_blank" rel="noopener noreferrer" hidden>Request it on the KJ's page</a>
       </div>
     </div>
-    <div id="tab-mine" class="tab" hidden>
+    <div id="tab-line" class="tab" hidden>
+      <div id="now" class="now" hidden></div>
+      <p id="place" class="place"></p>
+      <h2>Your songs <span id="mine-count" class="hint"></span></h2>
+      <ul id="mine" class="list"></ul>
+      <div id="mine-empty">
+        <p class="hint">No songs yet.</p>
+        <button id="mine-find" type="button" class="primary wide">Find a song</button>
+      </div>
+      <p id="mine-limit" class="hint"></p>
+      <label class="toggle big-toggle"><input type="checkbox" id="away"> I'm taking a break (skip me for now)</label>
+      <h2 class="line-head">Line-up</h2>
+      <ol id="line" class="list"></ol>
+      <p id="line-empty" class="hint">Nobody's in line yet.</p>
+    </div>
+    <div id="tab-me" class="tab" hidden>
+      <p class="hint me-label">You're singing as</p>
+      <p id="me-name" class="me-name"></p>
+      <p class="hint">The KJ calls out this name and shows it on the screen. To change it, ask the KJ.</p>
       <div id="photo-box" class="photo-box" hidden>
         <img id="photo-img" alt="Your photo" width="64" height="64" hidden>
         <div class="photo-text">
@@ -65,17 +86,6 @@
           <input id="photo-file" type="file" accept="image/*" hidden>
         </div>
       </div>
-      <h2 id="mine-title">My songs</h2>
-      <ul id="mine" class="list"></ul>
-      <p id="mine-empty" class="hint">No songs yet. Find one under Songs.</p>
-      <p id="mine-limit" class="hint"></p>
-      <label class="toggle"><input type="checkbox" id="away"> I'm taking a break (skip me for now)</label>
-    </div>
-    <div id="tab-line" class="tab" hidden>
-      <div id="now" class="now" hidden></div>
-      <p id="place" class="place"></p>
-      <ol id="line" class="list"></ol>
-      <p id="line-empty" class="hint">Nobody's in line yet.</p>
     </div>
   </section>
   <section id="view-end" class="view center" hidden>
@@ -84,9 +94,9 @@
   </section>
 </main>
 <nav id="tabs" hidden>
-  <button data-tab="songs" class="active">Songs</button>
-  <button data-tab="mine">My songs <span id="mine-count"></span></button>
-  <button data-tab="line">Line-up</button>
+  <button data-tab="songs" class="active"><span class="ic ic-mic" aria-hidden="true"></span>Songs</button>
+  <button data-tab="line"><span class="ic ic-list" aria-hidden="true"></span>Line-up</button>
+  <button data-tab="me"><span class="ic ic-me" aria-hidden="true"></span>Me</button>
 </nav>
 <div id="sheet" class="sheet" hidden>
   <div class="sheet-body">
@@ -94,10 +104,20 @@
     <p class="sheet-title" id="sheet-title"></p>
     <p class="sheet-artist" id="sheet-artist"></p>
     <p id="sheet-note" class="hint" hidden></p>
-    <button id="sheet-sing" class="primary">Sing this</button>
+    <button id="sheet-sing" class="primary big">Sing this</button>
     <button id="sheet-star" hidden></button>
     <button id="sheet-show">Show the KJ</button>
-    <button id="sheet-cancel" class="plain">Cancel</button>
+    <button id="sheet-cancel" class="plain">Back to the songs</button>
+  </div>
+</div>
+<div id="done-sheet" class="sheet" hidden>
+  <div class="sheet-body">
+    <p id="done-mark" class="done-mark" aria-hidden="true">✓</p>
+    <p class="sheet-title" id="done-title"></p>
+    <p id="done-status" class="done-status" role="status"></p>
+    <button id="done-more" class="primary big">Pick another song</button>
+    <button id="done-line" class="big">See the line-up</button>
+    <button id="done-undo" class="plain undo">Oops, not that one: take it off</button>
   </div>
 </div>
 <div id="ask-sheet" class="sheet" hidden>

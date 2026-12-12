@@ -4659,8 +4659,8 @@ programs.
 1. **On the phone (`phone.js`).** `request` gives the message a fresh
    request ID (`newId`) and puts `{t: "queue", r, song: 1234}` in the
    outbox, saved in `localStorage` so a reload or lost signal doesn't
-   lose it. **My songs** shows it straight away, marked "Waiting to
-   send". `flushOutbox` seals each waiting message with the room key (`seal`, Web Crypto
+   lose it. **Your songs** (on the Line-up tab) shows it straight
+   away, marked "Waiting to send". `flushOutbox` seals each waiting message with the room key (`seal`, Web Crypto
    AES-GCM, associated data `"<room>|g"`) and sends `{d: "<sealed>"}`
    over the WebSocket.
 2. **At the relay (`worker.js`, `Room.webSocketMessage`).** The message
@@ -4694,7 +4694,7 @@ programs.
    `Dir::FromHost` and hands them to the relay thread, which sends them
    on its next pass, within 40 ms.
 7. **Back on the phone.** The `Ack` takes the request out of the outbox,
-   and the `You` message redraws **My songs**. The line-up tab shows
+   and the `You` message redraws **Your songs**. The Line-up tab shows
    Sam's place.
 8. **The show saves itself** (`Night::logic` -> `save_if_changed`
    -> `showfile::save`), so a crash now wouldn't lose Sam's song.

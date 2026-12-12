@@ -370,8 +370,8 @@ that isn't in the library** turns all of this off, your page's code
 included.
 
 **Guests' photos.** With **Guests can add a photo** ticked (it is to begin
-with), guests can add a photo from their phone's camera or photos, under
-**My songs**. It shows next to their name in your rotation, and big on
+with), guests can add a photo from their phone's camera or photos, on
+the **Me** tab. It shows next to their name in your rotation, and big on
 the singer screen with "Up next" when they're called up. The phone
 crops it square and shrinks it before sending, which also leaves out
 where it was taken and any other details the camera saved; the app

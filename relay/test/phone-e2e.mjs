@@ -203,21 +203,34 @@ try {
   await zoe.shot("3-sheet.png");
   await zoe.click("#sheet-sing");
   await waitFor(async () => (await zoe.text("mine-count")) === "(1)", "the song in my list");
+  // A plain answer, and one tap back to the full song list.
+  assert.ok(await zoe.visible("done-sheet"));
+  assert.equal(await zoe.text("done-title"), "Halo");
+  await waitFor(async () => (await zoe.text("done-status")).includes("in your list"), "the app's answer on the sheet");
+  assert.equal(await zoe.visible("toast"), false);
+  await zoe.shot("3b-done.png");
+  await zoe.click("#done-more");
+  assert.equal(await zoe.visible("done-sheet"), false);
+  assert.equal(await zoe.eval(`document.getElementById('search').value`), "");
+  assert.ok(await zoe.visible("browse"));
   await zoe.type("search", "#5");
   await waitFor(async () => (await zoe.text("results")).includes("Hey Jude"), "search by number");
   await zoe.click("#results li");
   await zoe.click("#sheet-sing");
   await waitFor(async () => (await zoe.text("mine-count")) === "(2)", "a second song");
 
-  // My songs: reorder.
-  await zoe.click('#tabs button[data-tab="mine"]');
+  // Your songs, on the line-up tab: reorder.
+  await zoe.click("#done-line");
+  assert.ok(await zoe.visible("tab-line"));
   await waitFor(async () => (await zoe.eval(`document.querySelectorAll('#mine li button').length`)) === 6, "both songs confirmed by the app");
   assert.match(await zoe.text("mine"), /Halo.*Hey Jude/);
   await zoe.click("#mine li:nth-child(2) button[aria-label=Earlier]");
   await waitFor(async () => /Hey Jude.*Halo/.test(await zoe.text("mine")), "the reorder");
 
-  // A photo: a big camera-sized picture, shrunk on the phone to a small
+  // A photo, on the Me tab: a big camera-sized picture, shrunk on the phone to a small
   // square JPEG before it's sent.
+  await zoe.click('#tabs button[data-tab="me"]');
+  assert.equal(await zoe.text("me-name"), "Zoë");
   assert.ok(await zoe.visible("photo-box"));
   assert.match(await zoe.text("photo-status"), /Add a photo/);
   await zoe.eval(`(async () => {
@@ -235,7 +248,7 @@ try {
   const sent = await zoe.eval(`localStorage.getItem("abyssal:photo").length * 0.75`);
   assert.ok(sent > 500 && sent <= 7500, "sent " + sent + " bytes");
   assert.equal(await zoe.eval(`document.getElementById('photo-img').naturalWidth`), 160);
-  await zoe.shot("4-mine.png");
+  await zoe.shot("4-me.png");
 
   // The line-up: the walk-up singer is singing, Zoë is next.
   await zoe.click('#tabs button[data-tab="line"]');
@@ -247,6 +260,13 @@ try {
   // 5 minutes left of the walk-up's song, then 4 for Hey Jude.
   assert.match(await zoe.text("line"), /Halo — Beyoncé\s*You\s*~9 min/);
   await zoe.shot("5-line.png");
+  // Scrolled to the bottom, the last singer clears the tab bar (until
+  // 0.4.3 a page longer than the screen lost its end under it).
+  await zoe.eval(`document.getElementById('line').append(...Array.from({ length: 30 }, (_, i) => { const li = document.createElement('li'); li.textContent = 'Filler ' + i; return li; }))`);
+  await zoe.eval(`window.scrollTo(0, document.documentElement.scrollHeight)`);
+  assert.ok(await zoe.eval(`document.querySelector('#line li:last-child').getBoundingClientRect().bottom <= document.getElementById('tabs').getBoundingClientRect().top`),
+    "the end of the line-up hidden under the tab bar");
+  await zoe.eval(`renderLine()`);
 
   // Show the KJ.
   await zoe.click('#tabs button[data-tab="songs"]');
@@ -258,6 +278,39 @@ try {
   assert.equal(await zoe.text("card-name"), "Zoë");
   await zoe.shot("6-card.png");
   await zoe.click("#card");
+  // Tapping Songs while on it goes back to the start, from a search or an
+  // artist's songs.
+  await zoe.click('#tabs button[data-tab="songs"]');
+  assert.equal(await zoe.eval(`document.getElementById('search').value`), "");
+  assert.ok(await zoe.visible("letters"));
+  await zoe.click("#browse-list li.artist");
+  await waitFor(() => zoe.visible("artist-head"), "an artist's songs");
+  await zoe.click('#tabs button[data-tab="songs"]');
+  await waitFor(() => zoe.visible("letters"), "back to every artist");
+  assert.equal(await zoe.eval(`browse.artist`), null);
+  // "Oops" right after asking takes the song off again.
+  await zoe.type("search", "africa");
+  await waitFor(async () => (await zoe.text("results")).includes("Africa"), "Africa again");
+  await zoe.click("#results li");
+  await zoe.click("#sheet-sing");
+  await waitFor(async () => (await zoe.text("done-status")).includes("in your list"), "Africa in my list");
+  assert.match(await zoe.text("done-more"), /Pick another song \(\d\)/);
+  await zoe.click("#done-undo");
+  assert.equal(await zoe.visible("done-sheet"), false);
+  await waitFor(async () => (await zoe.text("mine-count")) === "(2)", "Africa off again");
+  assert.doesNotMatch(await zoe.text("mine"), /Africa/);
+  // Left alone, the sheet goes back to the song list by itself.
+  await zoe.eval(`doneSeconds = 1`);
+  await zoe.type("search", "africa");
+  await waitFor(async () => (await zoe.text("results")).includes("Africa"), "Africa once more");
+  await zoe.click("#results li");
+  await zoe.click("#sheet-sing");
+  await waitFor(async () => !(await zoe.visible("done-sheet")), "the sheet closing by itself", 8000);
+  assert.equal(await zoe.eval(`document.getElementById('search').value`), "");
+  await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "Africa in my list for real");
+  await zoe.eval(`window.confirm = () => true`);
+  await zoe.click("#mine li:nth-child(3) button[aria-label=Remove]");
+  await waitFor(async () => (await zoe.text("mine-count")) === "(2)", "Africa taken off from the line-up tab");
 
   // Asking for a song that isn't in the list.
   await zoe.type("search", "Rosanna");
@@ -281,7 +334,8 @@ try {
   await waitFor(async () => (await zoe.text("results")).includes("Bohemian"), "search while offline");
   await zoe.click("#results li");
   await zoe.click("#sheet-sing");
-  await zoe.click('#tabs button[data-tab="mine"]');
+  assert.match(await zoe.text("done-status"), /Not connected/);
+  await zoe.click("#done-line");
   await waitFor(async () => (await zoe.text("mine")).includes("Waiting to send"), "the outbox");
   assert.ok(await zoe.visible("banner"));
   await zoe.shot("7-offline.png");

@@ -7,6 +7,46 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-11
+
+Simpler phones for a loud room late in the night: one tap back to the
+song list, nothing hidden under the tab bar, and three tabs instead of
+four things to find.
+
+### Changed
+
+- **Phones have three tabs: Songs, Line-up and Me.** A guest's own songs
+  (to move up, down or take off) and **I'm taking a break** are now on
+  the **Line-up** tab, above everyone in line. Their name and photo are
+  on **Me**. The **My songs** tab is gone.
+- **Bigger tab bar, with icons**, and the tab you're on is marked with a
+  bar along its top.
+- **Bigger text and buttons** on the phones: song titles, artists, the
+  letter buttons, the ↑ ↓ × buttons and **Sing this**. A song's **Cancel**
+  now says **Back to the songs**.
+
+### Added
+
+- **After Sing this**, a big answer: the song, then "It's in your list.
+  Listen for your name!" (or why not), with **Pick another song** and
+  **See the line-up**. Pick another song goes back to the full song
+  list, at the top.
+- **Tapping Songs while on it goes back to the start**: the search is
+  cleared and the full artist list shows, at the top.
+- **A ✕ in the search box** clears it, on every phone.
+- **‹ All artists stays on screen** while scrolling an artist's songs.
+- **"Oops, not that one: take it off"** on that answer, for a wrong tap.
+- **The answer goes back to the song list by itself** after 8 seconds
+  (counted down on **Pick another song**), so a phone put down on the
+  table is ready for the next song. It stays put when the song wasn't
+  taken, so the reason can be read.
+
+### Fixed
+
+- **The end of a long page was hidden under the tab bar** on phones:
+  the **Request it on the KJ's page** button below a long search, and
+  the last singer in a long line-up.
+
 ## [0.4.2] - 2026-12-11
 
 Guests coming back are recognised again, the phones' artist list stays

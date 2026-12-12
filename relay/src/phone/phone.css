@@ -9,17 +9,23 @@
   --good: #63d28f;
   --warn: #f2c14e;
   --bad: #ff7a7a;
-  --tabs-h: 58px;
+  --tabs-h: 64px;
+  --head-h: 52px;
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
-html, body { margin: 0; height: 100%; }
+/* min-height, not height: with the body held to the screen's height, a
+   page longer than the screen spilled out past the body's bottom padding,
+   and its last rows (the "Request it on the KJ's page" button, the last
+   singer in the line-up) ended up hidden under the tab bar. */
+html { height: 100%; }
+body { margin: 0; min-height: 100%; }
 body {
   background: var(--bg);
   color: var(--text);
-  font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 18px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   -webkit-text-size-adjust: 100%;
   padding-bottom: calc(var(--tabs-h) + env(safe-area-inset-bottom));
 }
@@ -46,7 +52,7 @@ header {
 main { padding: 12px 14px; }
 .view.center { min-height: 60vh; display: flex; flex-direction: column; justify-content: center; text-align: center; }
 .big { font-size: 22px; font-weight: 600; }
-.hint { color: var(--weak); font-size: 14px; }
+.hint { color: var(--weak); font-size: 15px; }
 .error { color: var(--bad); }
 .notice { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; color: var(--weak); }
 h1 { font-size: 24px; margin: 8px 0; }
@@ -74,25 +80,25 @@ form button { width: 100%; margin-top: 14px; }
 .list { list-style: none; margin: 8px 0; padding: 0; }
 .list li {
   display: flex; align-items: center; gap: 10px;
-  padding: 11px 4px; border-bottom: 1px solid var(--line);
+  padding: 14px 4px; border-bottom: 1px solid var(--line); min-height: 64px;
 }
 .list li.song { cursor: pointer; }
 .list li:active { background: var(--panel); }
-.num { color: var(--weak); font-variant-numeric: tabular-nums; font-size: 14px; min-width: 3.2em; }
+.num { color: var(--weak); font-variant-numeric: tabular-nums; font-size: 15px; min-width: 3.2em; }
 .what { flex: 1; min-width: 0; }
-.what .t { font-weight: 600; overflow-wrap: anywhere; }
-.what .a { color: var(--weak); font-size: 15px; overflow-wrap: anywhere; }
-.tag { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--line); color: var(--weak); white-space: nowrap; }
+.what .t { font-size: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.what .a { color: var(--weak); font-size: 16px; overflow-wrap: anywhere; }
+.tag { font-size: 14px; padding: 2px 8px; border-radius: 99px; background: var(--line); color: var(--weak); white-space: nowrap; }
 .tag.mine { background: #24402f; color: var(--good); }
 .tag.wait { background: #3a2f12; color: var(--warn); }
-.mini { min-height: 40px; min-width: 40px; padding: 6px 10px; }
+.mini { min-height: 48px; min-width: 48px; padding: 6px 10px; font-size: 20px; }
 li.you { background: #241f3a; border-radius: 10px; }
 
 .toggle { display: flex; gap: 10px; align-items: center; color: var(--text); margin-top: 18px; }
 .toggle input { width: 22px; height: 22px; }
 
 .now { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
-.now .label { color: var(--weak); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
+.now .label { color: var(--weak); font-size: 14px; text-transform: uppercase; letter-spacing: .06em; }
 .now .who { font-size: 20px; font-weight: 700; }
 .place { font-size: 18px; font-weight: 600; color: var(--accent); }
 
@@ -104,8 +110,17 @@ nav {
 nav button {
   flex: 1; border: none; border-radius: 0; background: none;
   height: var(--tabs-h); color: var(--weak); font-size: 15px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 4px;
 }
-nav button.active { color: var(--accent); font-weight: 700; }
+nav button.active { color: var(--accent); font-weight: 700; box-shadow: inset 0 3px 0 var(--accent); }
+/* Icons drawn here, not font characters (not every phone has emoji), in
+   the color of the text around them. */
+.ic { display: inline-block; width: 24px; height: 24px; flex: none; background: currentColor;
+  -webkit-mask: var(--ic) no-repeat center / contain; mask: var(--ic) no-repeat center / contain; }
+.ic-mic { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='9' y='2.5' width='6' height='12' rx='3'/%3E%3Cpath d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21.5M8.5 21.5h7'/%3E%3C/svg%3E"); }
+.ic-list { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h11'/%3E%3Ccircle cx='4.5' cy='6' r='1.2'/%3E%3Ccircle cx='4.5' cy='12' r='1.2'/%3E%3Ccircle cx='4.5' cy='18' r='1.2'/%3E%3C/svg%3E"); }
+.ic-me { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='8' r='4'/%3E%3Cpath d='M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7'/%3E%3C/svg%3E"); }
+.ic-x { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 6l12 12M18 6L6 18'/%3E%3C/svg%3E"); }
 
 .sheet {
   position: fixed; inset: 0; z-index: 10;
@@ -119,8 +134,8 @@ nav button.active { color: var(--accent); font-weight: 700; }
 }
 .sheet-body p { margin: 0; }
 .sheet-num { color: var(--weak); }
-.sheet-title { font-size: 21px; font-weight: 700; }
-.sheet-artist { color: var(--weak); margin-bottom: 6px !important; }
+.sheet-title { font-size: 24px; font-weight: 700; }
+.sheet-artist { color: var(--weak); font-size: 19px; margin-bottom: 6px !important; }
 
 .card {
   position: fixed; inset: 0; z-index: 20;
@@ -148,8 +163,8 @@ a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-he
   border-radius: 12px; border: 1px solid var(--accent); color: var(--accent); background: var(--panel); }
 #ask-form label.toggle { margin-bottom: 4px; }
 
-.letters { display: grid; grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 6px; margin: 4px 0 8px; }
-.letters button { min-height: 42px; padding: 4px 0; font-weight: 700; }
+.letters { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 6px; margin: 4px 0 8px; }
+.letters button { min-height: 48px; padding: 4px 0; font-weight: 700; font-size: 19px; }
 .letters button.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .letters button:disabled { opacity: .3; }
 .artist-head { margin: 0 0 4px; }
@@ -176,8 +191,8 @@ a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-he
 .rail button:disabled { opacity: .25; }
 .rail button.top { font-size: 15px; }
 .rail button.on { background: var(--accent); color: var(--accent-ink); }
-.when { color: var(--weak); font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.list li.artist .count { color: var(--weak); font-size: 14px; font-variant-numeric: tabular-nums; }
+.when { color: var(--weak); font-size: 15px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.list li.artist .count { color: var(--weak); font-size: 15px; font-variant-numeric: tabular-nums; }
 .list li.artist .go { color: var(--weak); font-size: 22px; line-height: 1; }
 
 .photo-box { display: flex; gap: 14px; align-items: center; margin: 4px 0 14px; padding: 12px;
@@ -194,3 +209,38 @@ a.button { text-align: center; text-decoration: none; padding: 12px 16px; min-he
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23f2c14e' d='M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z'/%3E%3C/svg%3E") no-repeat center / contain; }
 .ic-star.empty { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23a39cbd' stroke-width='2' stroke-linejoin='round' d='M12 2.5l2.9 6.1 6.6.8-4.9 4.6 1.3 6.6L12 17.3l-5.9 3.3 1.3-6.6-4.9-4.6 6.6-.8z'/%3E%3C/svg%3E"); }
 #sheet-star.on { color: var(--warn); border-color: var(--warn); }
+
+/* Search, with a big clear button (not every phone shows one). */
+.search-box { position: relative; }
+.search-box input { padding-right: 52px; }
+.search-clear { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  min-height: 44px; width: 44px; padding: 0; border: none; background: none; color: var(--weak);
+  display: flex; align-items: center; justify-content: center; }
+.search-clear .ic { width: 20px; height: 20px; }
+
+/* One artist's songs: the way back stays on screen while scrolling. */
+.artist-head { position: sticky; top: var(--head-h); z-index: 3; background: var(--bg);
+  padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+#artist-back { font-size: 18px; color: var(--accent); font-weight: 600; min-height: 48px; }
+
+/* After asking for a song. */
+.done-mark { font-size: 46px; line-height: 1; color: var(--good); text-align: center; font-weight: 800; }
+#done-sheet .sheet-title { text-align: center; overflow-wrap: anywhere; }
+.done-mark.bad { color: var(--bad); }
+.done-status { text-align: center; color: var(--weak); font-size: 17px; margin-bottom: 6px !important; }
+.done-status.ok { color: var(--good); }
+.done-status.bad { color: var(--bad); }
+button.big { min-height: 58px; font-size: 19px; }
+button.wide { width: 100%; }
+button.undo { color: var(--bad); font-size: 16px; text-decoration: underline; text-underline-offset: 3px; }
+
+/* Line-up tab. */
+.big-toggle { padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+.big-toggle input { width: 26px; height: 26px; flex: none; }
+.line-head { margin-top: 24px; }
+#mine-empty p { margin: 4px 0 8px; }
+
+/* Me tab. */
+.me-label { margin: 8px 0 0; }
+.me-name { font-size: 28px; font-weight: 700; margin: 2px 0 6px; overflow-wrap: anywhere; }
+#tab-me .photo-box { margin-top: 18px; }

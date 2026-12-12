@@ -364,6 +364,7 @@ async function onApp(m) {
       break;
     case "you":
       state.you = m;
+      undoNow();
       $("away").checked = !!m.away;
       renderMine();
       renderLine();
@@ -452,7 +453,10 @@ function onAck(m) {
   }
   saved.outbox.splice(i, 1);
   saveSaved();
-  if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
+  // Refused after "Oops": nothing to take off.
+  if (m.r === undoReq) { if (!m.ok) undoSong = null; undoReq = null; }
+  if (req.t === "queue" && doneAck(m)) { /* shown on the sheet */ }
+  else if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
   else if (req.t === "queue") toast("Added to your songs.");
   else if (req.t === "ask") toast("Sent to the KJ. Thanks!");
   else if (req.t === "photo" && !req.quiet) toast(req.jpeg ? "Photo added." : "Photo removed.");
@@ -897,8 +901,9 @@ function renderMine() {
   $("mine-empty").hidden = count > 0;
   const limit = state.you && state.you.limit;
   $("mine-limit").textContent = limit ? "Up to " + limit + " songs at a time." : "";
-  $("mine-title").textContent = state.name ? state.name + "'s songs" : "My songs";
+  $("me-name").textContent = state.name || "";
 }
+$("mine-find").addEventListener("click", () => { showTab("songs"); goHome(); });
 
 $("away").addEventListener("change", (e) => request({ t: "away", on: e.target.checked }));
 
@@ -942,7 +947,7 @@ function renderLine() {
   else if (place === 0) text = "You're up next!";
   else if (place > 0 && mins != null) text = "You're up in about " + mins + (mins === 1 ? " minute" : " minutes") + " (number " + (place + 1) + " in line).";
   else if (place > 0) text = "You're number " + (place + 1) + " in line.";
-  else if (state.you && state.you.away) text = "You're on a break. Untick it under My songs when you're back.";
+  else if (state.you && state.you.away) text = "You're on a break. Untick it below when you're back.";
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
 }
@@ -1180,9 +1185,10 @@ $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) close
 $("sheet-sing").addEventListener("click", () => {
   if (!sheetSong) return;
   if (!saved.token && !state.name) { closeSheet(); return showView("join"); }
-  request({ t: "queue", song: sheetSong.n });
-  if (!canRequest()) toast("Not connected right now: it'll be sent when we're back.");
+  const song = sheetSong;
+  const r = request({ t: "queue", song: song.n });
   closeSheet();
+  openDone(song, r);
 });
 $("sheet-show").addEventListener("click", () => {
   if (!sheetSong) return;
@@ -1195,12 +1201,155 @@ $("sheet-show").addEventListener("click", () => {
 });
 $("card").addEventListener("click", () => { $("card").hidden = true; });
 
+// ---- getting around -------------------------------------------------------------
+//
+// Made for a loud, dark room late in the night: big buttons, and always
+// one tap back to the start. Tapping Songs while already there, "Pick
+// another song" after asking for one, and the ✕ in the search box all go
+// back to the full song list, at the top.
+
+let tab = "songs";
+// Where each tab was scrolled to, so switching back finds the same place.
+const tabScroll = {};
+function showTab(t) {
+  if (t !== tab) tabScroll[tab] = window.scrollY;
+  tab = t;
+  for (const x of document.querySelectorAll("#tabs button")) {
+    const on = x.dataset.tab === t;
+    x.classList.toggle("active", on);
+    x.setAttribute("aria-current", on ? "page" : "false");
+  }
+  for (const n of ["songs", "line", "me"]) $("tab-" + n).hidden = n !== t;
+  window.scrollTo(0, t === "songs" ? tabScroll.songs || 0 : 0);
+}
+function goHome() {
+  $("search").value = "";
+  $("search").blur();
+  renderSearchClear();
+  browse.letter = null;
+  browse.shown = 0;
+  const inArtist = browse.artist !== null;
+  browse.artist = null; // first: the popstate that history.back() fires then does nothing
+  if (inArtist && history.state && history.state.artist !== undefined) history.back();
+  renderResults();
+  window.scrollTo(0, 0);
+  tabScroll.songs = 0;
+}
 for (const b of document.querySelectorAll("#tabs button")) {
   b.addEventListener("click", () => {
-    for (const x of document.querySelectorAll("#tabs button")) x.classList.toggle("active", x === b);
-    for (const t of ["songs", "mine", "line"]) $("tab-" + t).hidden = t !== b.dataset.tab;
-    window.scrollTo(0, 0);
+    if (b.dataset.tab === "songs" && tab === "songs") goHome();
+    else showTab(b.dataset.tab);
   });
+}
+function renderSearchClear() {
+  $("search-clear").hidden = !$("search").value;
+}
+$("search").addEventListener("input", renderSearchClear);
+$("search-clear").addEventListener("click", () => {
+  goHome();
+  $("search").focus();
+});
+function setHeadHeight() {
+  document.documentElement.style.setProperty("--head-h", document.querySelector("header").offsetHeight + "px");
+}
+setHeadHeight();
+window.addEventListener("resize", setHeadHeight);
+
+// After "Sing this": a big, plain answer, and the two things people want
+// next. It says whether the KJ's app took the song once it answers, offers
+// "Oops" for a wrong tap, and (once the song is safely in, or waiting to
+// send) goes back to the song list by itself after a few seconds, so a
+// guest who just puts the phone down finds it ready for the next song.
+let doneSeconds = 8;
+const done = { r: null, song: null, timer: null, left: 0 };
+function openDone(song, r) {
+  done.r = r;
+  done.song = song;
+  $("done-title").textContent = song.t;
+  $("done-undo").hidden = false;
+  if (canRequest()) renderDone("Sending it to the KJ…", "");
+  else {
+    renderDone("Not connected right now: it'll be sent when we're back.", "");
+    startDoneTimer();
+  }
+  $("done-sheet").hidden = false;
+}
+function renderDone(text, cls) {
+  const st = $("done-status");
+  st.textContent = text;
+  st.className = "done-status " + cls;
+  const bad = cls === "bad";
+  $("done-mark").textContent = bad ? "!" : "✓";
+  $("done-mark").classList.toggle("bad", bad);
+}
+function renderDoneMore() {
+  $("done-more").textContent = done.timer ? "Pick another song (" + done.left + ")" : "Pick another song";
+}
+function startDoneTimer() {
+  stopDoneTimer();
+  done.left = doneSeconds;
+  done.timer = setInterval(() => {
+    if (--done.left > 0) return renderDoneMore();
+    closeDone();
+    if (tab === "songs") goHome();
+  }, 1000);
+  renderDoneMore();
+}
+function stopDoneTimer() {
+  clearInterval(done.timer);
+  done.timer = null;
+  renderDoneMore();
+}
+function closeDone() {
+  stopDoneTimer();
+  $("done-sheet").hidden = true;
+  done.r = null;
+  done.song = null;
+}
+// Answered while the sheet is open: shown there, not as a toast.
+function doneAck(m) {
+  if ($("done-sheet").hidden || m.r !== done.r) return false;
+  if (m.ok) {
+    renderDone("It's in your list. Listen for your name!", "ok");
+    startDoneTimer();
+  } else {
+    renderDone(WHY_TEXT[m.why] || "The KJ's app said no to that.", "bad");
+    $("done-undo").hidden = true;
+    stopDoneTimer();
+  }
+  return true;
+}
+$("done-more").addEventListener("click", () => { closeDone(); showTab("songs"); goHome(); });
+$("done-line").addEventListener("click", () => { closeDone(); goHome(); showTab("line"); });
+$("done-sheet").addEventListener("click", (e) => { if (e.target === $("done-sheet")) { closeDone(); goHome(); } });
+// "Oops": takes the song just asked for off again. Still waiting to send,
+// it's simply dropped; sent, its entry is taken off once the app's list
+// (which follows the answer) has it.
+let undoSong = null, undoReq = null;
+$("done-undo").addEventListener("click", () => {
+  const { r, song } = done;
+  closeDone();
+  if (!song) return;
+  const i = saved.outbox.findIndex((m) => m.r === r);
+  if (i >= 0 && !inFlight.has(r)) {
+    saved.outbox.splice(i, 1);
+    saveSaved();
+    renderMine();
+    renderResults();
+  } else {
+    undoSong = song.n;
+    undoReq = r;
+    undoNow();
+  }
+  toast("OK, “" + song.t + "” is off your list.");
+});
+function undoNow() {
+  if (undoSong === null || !state.you) return;
+  // The newest entry for that song: an earlier request for it stays.
+  const mine = (state.you.songs || []).filter((x) => x.number === undoSong);
+  if (!mine.length) return;
+  request({ t: "remove", entry: mine[mine.length - 1].entry });
+  undoSong = null;
 }
 
 let toastTimer = null;
