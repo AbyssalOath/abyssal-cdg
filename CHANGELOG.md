@@ -7,6 +7,18 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+Phones keep working while the app is minimized or behind other windows.
+
+### Fixed
+
+- **Phones work while the app is minimized or behind other windows**
+  (Host mode): guests couldn't join, add songs or send photos until the
+  app was brought back to the front (unless the singer screen was open
+  and showing), and songs didn't move on by themselves. The night now
+  keeps running when the window isn't drawn.
+
 ## [0.4.0] - 2026-12-11
 
 The singer screen introduces each singer again between songs, and phones

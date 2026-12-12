@@ -193,13 +193,24 @@ impl HostState {
         }
     }
 
-    /// Keeps the night running (player, auto-advance, saving, the singer
-    /// screen) whether or not the Host screen is showing. Call every frame.
-    pub fn background(&mut self, ctx: &egui::Context) {
+    /// Keeps the night running (player, auto-advance, phones, saving)
+    /// whether or not the Host screen is showing. No drawing: call it from
+    /// eframe's `App::logic`, which also runs while the window is
+    /// minimized or hidden behind others (when `ui` doesn't), so phones
+    /// can still join, queue and send photos then.
+    pub fn logic(&mut self, ctx: &egui::Context) {
         self.ensure_running(ctx);
         let visible = self.is_active();
         if let (Some(night), Some(lib)) = (&mut self.night, &self.library) {
-            night.background(ctx, &lib.snapshot(), visible);
+            night.logic(ctx, &lib.snapshot(), visible);
+        }
+    }
+
+    /// The singer screen's window, while it's open. Call from `ui`, after
+    /// [`Self::logic`].
+    pub fn singer_screen(&mut self, ctx: &egui::Context) {
+        if let Some(night) = &mut self.night {
+            night.show_singer_screen(ctx);
         }
     }
 

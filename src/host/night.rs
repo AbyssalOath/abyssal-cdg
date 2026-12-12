@@ -634,11 +634,15 @@ impl Night {
 
     // ---- every frame ------------------------------------------------------
 
-    /// Runs playback, auto-advance, preloading, saving and the singer
-    /// screen. Call every frame while Host mode is on.
+    /// Runs playback, auto-advance, preloading, the phones and saving.
+    /// Call every frame while Host mode is on, before
+    /// [`Self::show_singer_screen`]. No drawing, so it can run while the
+    /// app's window is minimized or hidden behind others (eframe's
+    /// `App::logic`), when no frames are drawn: phones keep queueing and
+    /// songs keep advancing.
     /// `host_visible`: the Host screen is showing (background music only
     /// plays while it is, or while the singer screen is open).
-    pub fn background(&mut self, ctx: &egui::Context, index: &LibraryIndex, host_visible: bool) {
+    pub fn logic(&mut self, ctx: &egui::Context, index: &LibraryIndex, host_visible: bool) {
         for ev in self.player.poll() {
             match ev {
                 PlayerEvent::Started(id) => {
@@ -734,6 +738,11 @@ impl Night {
         self.music_tick(ctx, host_visible);
         self.phones_tick(ctx, index);
         self.save_if_changed();
+    }
+
+    /// The singer screen's window, while it's open. Drawing: only from
+    /// the app's `ui`, after [`Self::logic`].
+    pub fn show_singer_screen(&mut self, ctx: &egui::Context) {
         if self.screen_open {
             self.singer_screen(ctx);
         } else {
@@ -2491,7 +2500,7 @@ mod tests {
         );
         let a = n.show.add_singer("Alex").unwrap();
         n.queue_by_id(a, Path::new("/nope/a.mp4"), &idx);
-        n.background(&ctx, &idx, true);
+        n.logic(&ctx, &idx, true);
         let back = Night::new(
             Some(d.0.clone()),
             PlayerPrefs::default(),
@@ -2517,7 +2526,7 @@ mod tests {
         assert!(n.show.current().is_some());
         let until = Instant::now() + Duration::from_secs(10);
         while n.show.current().is_some() && Instant::now() < until {
-            n.background(&ctx, &idx, true);
+            n.logic(&ctx, &idx, true);
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(n.show.current().is_none());
@@ -2566,28 +2575,28 @@ mod tests {
             n.show.options.auto_advance_secs,
             Some(crate::host::rotation::DEFAULT_AUTO_ADVANCE_SECS)
         );
-        n.background(&ctx, &idx, true);
+        n.logic(&ctx, &idx, true);
         assert!(n.countdown.is_none(), "nobody's up");
         // Someone queues while nothing plays: the countdown starts.
         let a = n.show.add_singer("Alex").unwrap();
         n.queue_by_id(a, &bad, &idx);
-        n.background(&ctx, &idx, true);
+        n.logic(&ctx, &idx, true);
         let at = n.countdown.expect("counting down");
         assert!(at > Instant::now() + Duration::from_secs(25));
         // When it's up, the song starts by itself.
         n.countdown = Some(Instant::now());
-        n.background(&ctx, &idx, true);
+        n.logic(&ctx, &idx, true);
         assert!(n.show.current().is_some(), "started");
         // It won't play: back in the queue, and held there (no retrying
         // every 30 seconds).
         let until = Instant::now() + Duration::from_secs(10);
         while n.show.current().is_some() && Instant::now() < until {
-            n.background(&ctx, &idx, true);
+            n.logic(&ctx, &idx, true);
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(n.show.current().is_none());
         for _ in 0..3 {
-            n.background(&ctx, &idx, true);
+            n.logic(&ctx, &idx, true);
         }
         assert!(n.countdown.is_none(), "held after a failure");
         // Opening the app with someone up doesn't start the night either.
@@ -2596,16 +2605,16 @@ mod tests {
             PlayerPrefs::default(),
             MusicPrefs::default(),
         );
-        back.background(&ctx, &idx, true);
-        back.background(&ctx, &idx, true);
+        back.logic(&ctx, &idx, true);
+        back.logic(&ctx, &idx, true);
         assert!(back.show.next().is_some() && back.countdown.is_none());
         // With the switch off, someone new being up starts nothing.
         let mut off = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
         off.show.options.auto_advance_secs = None;
-        off.background(&ctx, &idx, true);
+        off.logic(&ctx, &idx, true);
         let b = off.show.add_singer("Bo").unwrap();
         off.queue_by_id(b, &bad, &idx);
-        off.background(&ctx, &idx, true);
+        off.logic(&ctx, &idx, true);
         assert!(off.countdown.is_none());
         assert_eq!(off.show.options.auto_advance_delay, 30, "delay kept");
     }
@@ -2670,7 +2679,7 @@ mod tests {
         }
         let ctx = egui::Context::default();
         n.countdown = Some(Instant::now());
-        n.background(&ctx, &idx, true);
+        n.logic(&ctx, &idx, true);
         let now = n.show.current().map(|c| c.singer);
         assert_eq!(now, n.show.singer_named("Bo"), "Bo's song after the intro");
     }
@@ -2720,7 +2729,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut n = Night::new(Some(d.0.clone()), PlayerPrefs::default(), prefs);
         let tick = |n: &mut Night| {
-            n.background(&ctx, &idx, true);
+            n.logic(&ctx, &idx, true);
             std::thread::sleep(Duration::from_millis(10));
         };
         // Music starts by itself (when there's a sound device).

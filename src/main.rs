@@ -9101,6 +9101,16 @@ impl KaraokeApp {
 const AUTOSAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl eframe::App for KaraokeApp {
+    /// Runs before every frame, and also while the window is minimized or
+    /// hidden behind others (when `ui` doesn't run): Host mode's night
+    /// (phones, playback, auto-advance) has to keep going then.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(feature = "host")]
+        self.host.logic(ctx);
+        #[cfg(not(feature = "host"))]
+        let _ = ctx;
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // egui 0.37: panels are shown inside the root `Ui` (not on the
         // `Context`); everything else here still works through `ctx`.
@@ -9194,7 +9204,7 @@ impl eframe::App for KaraokeApp {
         #[cfg(feature = "host")]
         {
             self.host.draw_prompt(ctx, self.show_disclaimer_modal);
-            self.host.background(ctx);
+            self.host.singer_screen(ctx);
             if self.host.is_active() {
                 if let Some(audio) = self.audio.as_mut() {
                     if audio.is_playing() {

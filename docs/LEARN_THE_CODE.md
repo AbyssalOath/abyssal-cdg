@@ -3190,13 +3190,23 @@ parent, `host/mod.rs`. Three things keep it separate from the editor:
 
 ### How `main.rs` hands over
 
-In `main.rs`'s `ui()`, right after the editor's own housekeeping:
+In `main.rs`, eframe's `logic()` runs Host mode's night before every
+frame, and also while the window is minimized or hidden behind others:
+
+```rust
+fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    #[cfg(feature = "host")]
+    self.host.logic(ctx);
+}
+```
+
+Then in `ui()`, right after the editor's own housekeeping:
 
 ```rust
 #[cfg(feature = "host")]
 {
     self.host.draw_prompt(ctx, self.show_disclaimer_modal);
-    self.host.background(ctx);
+    self.host.singer_screen(ctx);
     if self.host.is_active() {
         // ... pause the editor's audio ...
         for request in self.host.ui(ui) {
@@ -3216,9 +3226,17 @@ In `main.rs`'s `ui()`, right after the editor's own housekeeping:
 
 Three things to notice:
 
-1. **`background` runs every frame, whichever screen is showing.** A
-   song playing on the TV keeps playing, and phones keep getting
-   answers, even while the operator is in the editor.
+1. **`logic` runs every frame, whichever screen is showing, and also
+   when no frame is drawn.** A song playing on the TV keeps playing,
+   and phones keep getting answers, even while the operator is in the
+   editor. eframe doesn't call `ui()` at all while the window is
+   minimized or covered (macOS, and Wayland compositors, stop asking
+   for frames then), but it still calls `logic()` whenever something
+   asks for a repaint, as the phone link's thread does for every
+   message. Up to 0.4.0 the night ran from `ui()`, so minimizing the
+   app froze the room: phones couldn't join, queue or send photos.
+   `logic()` mustn't draw: the singer screen, a window of its own, is
+   shown from `ui()`.
 2. **When the Host screen is showing, `ui()` returns early**, before the
    editor's keyboard shortcuts. Otherwise Space would tap lyrics behind
    the Host screen.
@@ -3633,7 +3651,7 @@ filtering, which only softens each pixel's edge.
 and the phones together, and draws the operator's controls: the
 transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
 
-**`Night::background`, every frame:**
+**`Night::logic`, every frame** (and while the window is hidden):
 
 1. Handle player events (`player.poll()`): a song started, ended or
    failed. A failed song goes back into its singer's queue with a
@@ -3649,7 +3667,10 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
    faded, so the two never collide.
 6. `phones_tick` - let `Phones` handle what phones sent and send what
    changed (see the next chapter).
-7. Save the show if it changed, and draw the singer screen if it's open.
+7. Save the show if it changed.
+
+The singer screen is drawn separately, by `Night::show_singer_screen`
+from `ui()`.
 
 **Gotcha:** the hold. `hold: Option<Option<EntryId>>` is `Some(next)`
 when the operator wants the next singer to wait: after **Wait**,
@@ -4001,7 +4022,7 @@ ask for songs, and the host's request page if there is one) and each connected g
 sends them only if they differ from what was last sent
 (`sent_rotation`, `sent_you`). Most frames send nothing.
 
-**`Phones::tick`, every frame** (from `Night::background`): make sure the
+**`Phones::tick`, every frame** (from `Night::logic`): make sure the
 link is running while a room is open; turn each `LinkEvent` into
 `RoomLogic` calls, opening sealed messages on the way in; tell phones
 when the library changes; `refresh`; seal and send everything; save
@@ -4675,7 +4696,7 @@ programs.
 7. **Back on the phone.** The `Ack` takes the request out of the outbox,
    and the `You` message redraws **My songs**. The line-up tab shows
    Sam's place.
-8. **The show saves itself** (`Night::background` -> `save_if_changed`
+8. **The show saves itself** (`Night::logic` -> `save_if_changed`
    -> `showfile::save`), so a crash now wouldn't lose Sam's song.
 9. **Sam's turn.** When the operator presses **▶ Start next singer** (or
    the auto-advance countdown ends), `Night::start_next` calls
