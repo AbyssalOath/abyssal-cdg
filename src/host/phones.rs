@@ -91,7 +91,12 @@ fn popular(show: &Show, rules: Rules) -> Vec<u32> {
         }
     }
     let mut list: Vec<(u32, (u32, u64))> = seen.into_iter().filter(|&(n, _)| n != 0).collect();
-    list.sort_by(|a, b| b.1.0.cmp(&a.1.0).then(b.1.1.cmp(&a.1.1)).then(a.0.cmp(&b.0)));
+    list.sort_by(|a, b| {
+        b.1 .0
+            .cmp(&a.1 .0)
+            .then(b.1 .1.cmp(&a.1 .1))
+            .then(a.0.cmp(&b.0))
+    });
     list.into_iter().take(MAX_POPULAR).map(|(n, _)| n).collect()
 }
 
@@ -1145,7 +1150,11 @@ impl RoomLogic {
             photos: rules.photos,
             stars: true,
             notes: true,
-            popular: if rules.popular { popular(show, rules) } else { Vec::new() },
+            popular: if rules.popular {
+                popular(show, rules)
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -2009,17 +2018,28 @@ mod tests {
         assert_eq!(q[0].note.as_deref(), Some("key down 2 please"));
         // Too long: cut. Empty (or only spaces): no note at all.
         let long = "x".repeat(300);
-        t.send("a", &format!(r#"{{"t":"queue","r":"q2","song":3,"note":"{long}"}}"#));
+        t.send(
+            "a",
+            &format!(r#"{{"t":"queue","r":"q2","song":3,"note":"{long}"}}"#),
+        );
         t.send("a", r#"{"t":"queue","r":"q3","song":1,"note":"   "}"#);
         let q = &t.show.singer(ann).unwrap().queue;
-        assert_eq!(q[1].note.as_ref().map(|n| n.chars().count()), Some(MAX_QUEUE_NOTE_CHARS));
+        assert_eq!(
+            q[1].note.as_ref().map(|n| n.chars().count()),
+            Some(MAX_QUEUE_NOTE_CHARS)
+        );
         assert_eq!(q[2].note, None);
         // Ann sees her note; phones are told notes are welcome.
         let g = t.logic.guests.list[0].clone();
-        let ToPhone::You { songs, .. } = t.logic.you(&g, &t.show) else { panic!() };
+        let ToPhone::You { songs, .. } = t.logic.you(&g, &t.show) else {
+            panic!()
+        };
         assert_eq!(songs[0].note, "key down 2 please");
         assert_eq!(songs[2].note, "");
-        assert!(matches!(t.logic.rotation(&t.show, t.rules), ToPhone::Rotation { notes: true, .. }));
+        assert!(matches!(
+            t.logic.rotation(&t.show, t.rules),
+            ToPhone::Rotation { notes: true, .. }
+        ));
     }
 
     /// Popular tonight: most often first, then the most recent. Songs
