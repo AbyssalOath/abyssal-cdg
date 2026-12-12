@@ -179,12 +179,15 @@ pub struct Options {
     /// off so the quick on/off switch doesn't forget it.
     #[serde(default = "default_delay")]
     pub auto_advance_delay: u32,
-    /// With auto-advance on, the pause between one song ending and the
-    /// next singer's starting, when someone is already up (0: straight
-    /// on). The countdown above is for the first singer of the night, or
-    /// the first after a break with nobody up. Added in 0.3.9.
-    #[serde(default)]
-    pub gap_secs: u32,
+    /// With auto-advance on, how long the singer screen shows who's up
+    /// (their name and song, counting down) between one song ending and
+    /// the next starting, when someone is already up (0: straight on).
+    /// The countdown above is for the first singer of the night, or the
+    /// first after a break with nobody up. Added in 0.4.0, in place of
+    /// 0.3.9's `gap_secs` (0 by default, which skipped the singer's
+    /// introduction): a night saved by 0.3.9 gets the new default.
+    #[serde(default = "default_intro")]
+    pub intro_secs: u32,
     /// Warn when a song was already sung tonight.
     #[serde(default = "yes")]
     pub warn_repeats: bool,
@@ -201,6 +204,11 @@ pub const DEFAULT_AUTO_ADVANCE_SECS: u32 = 30;
 fn default_delay() -> u32 {
     DEFAULT_AUTO_ADVANCE_SECS
 }
+/// Seconds the singer screen shows who's up between two songs.
+pub const DEFAULT_INTRO_SECS: u32 = 5;
+fn default_intro() -> u32 {
+    DEFAULT_INTRO_SECS
+}
 fn yes() -> bool {
     true
 }
@@ -214,7 +222,7 @@ impl Default for Options {
             max_queued: None,
             auto_advance_secs: Some(DEFAULT_AUTO_ADVANCE_SECS),
             auto_advance_delay: DEFAULT_AUTO_ADVANCE_SECS,
-            gap_secs: 0,
+            intro_secs: DEFAULT_INTRO_SECS,
             warn_repeats: true,
             duet_counts_for_both: false,
         }
@@ -1403,6 +1411,20 @@ mod tests {
             .insert("auto_advance_secs".into(), 45.into());
         let on: Options = serde_json::from_value(v).unwrap();
         assert_eq!(on.auto_advance_secs, Some(45));
+    }
+
+    /// 0.3.9 saved `gap_secs: 0`, which went straight from one song into
+    /// the next with no introduction. A night saved then gets the new
+    /// "show who's up" intro.
+    #[test]
+    fn a_night_saved_by_0_3_9_gets_the_singer_introduction() {
+        let mut v = serde_json::to_value(Options::default()).unwrap();
+        let o = v.as_object_mut().unwrap();
+        o.remove("intro_secs");
+        o.insert("gap_secs".into(), 0.into());
+        let old: Options = serde_json::from_value(v).unwrap();
+        assert_eq!(old.intro_secs, DEFAULT_INTRO_SECS);
+        assert!((3..=5).contains(&DEFAULT_INTRO_SECS));
     }
 
     #[test]

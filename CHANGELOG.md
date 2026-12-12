@@ -7,6 +7,28 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
+The singer screen introduces each singer again between songs, and phones
+get a letter strip to jump through every artist.
+
+### Changed
+
+- **Each singer is introduced again between songs** (Host mode): when a
+  song ends and someone's up, the singer screen shows their name and
+  song with a short countdown (5 seconds to begin with) before it
+  starts. 0.3.9 went straight into the next song, so nobody knew whose
+  turn it was. **Between songs, show who's up for** in ⚙ Rotation sets
+  it (0 to 120 seconds; 0 goes straight on, as in 0.3.9). It replaces
+  0.3.9's **Between songs, when someone's up: wait**, and a night saved
+  by 0.3.9 gets the 5 seconds.
+
+### Added
+
+- **A letter strip down the side of every artist** on phones: tap a
+  letter, or slide a finger along the strip, to jump there; **↑** at the
+  top goes back to the top of the list.
+
 ## [0.3.9] - 2026-12-11
 
 No break between singers while people are in line, a Line-up that shows

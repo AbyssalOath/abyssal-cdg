@@ -364,7 +364,7 @@ impl Night {
     /// CD+G plays 7,200 bytes a second), else the night's average.
     fn line_timing(&mut self, index: &LibraryIndex) -> super::phones::Timing {
         use super::phones::{Timing, DEFAULT_SONG_SECS};
-        let gap = self.show.options.gap_secs;
+        let gap = self.show.options.intro_secs;
         let first_in = if self.show.current().is_some() {
             let len = self.player.duration();
             let left = if len > 0.0 {
@@ -536,17 +536,18 @@ impl Night {
     }
 
     /// The song played to the end. With auto-advance, if someone's already
-    /// up, their song starts straight away (or after the pause the host
-    /// set): the countdown is only for starting again after a break.
+    /// up, the singer screen shows who (name, song, a short countdown) and
+    /// then their song starts, or straight away if the host set 0: the
+    /// long countdown is only for starting again after a break.
     fn song_ended(&mut self, index: &LibraryIndex) {
         self.playing = None;
         self.player.stop();
         self.tex = None;
         self.show.finish_current(true);
         if self.show.options.auto_advance_secs.is_some() && self.show.next().is_some() {
-            match self.show.options.gap_secs {
+            match self.show.options.intro_secs {
                 0 => self.start_next(index),
-                gap => self.countdown = Some(Instant::now() + Duration::from_secs(gap as u64)),
+                s => self.countdown = Some(Instant::now() + Duration::from_secs(s as u64)),
             }
         }
     }
@@ -1288,14 +1289,17 @@ impl Night {
         let o = &mut self.show.options;
         let mut on = o.auto_advance_secs.is_some();
         let hover = format!(
-            "On: when a song ends and someone's up, their song starts straight away{}. When \
-             someone is up while nothing plays (the start of the night, or after the line ran \
-             out), the singer screen counts down {} seconds first. Off: you start each singer, \
-             for a break or an announcement. Both times are in ⚙ Rotation.",
-            if o.gap_secs > 0 {
-                format!(" (after {} seconds)", o.gap_secs)
+            "On: when a song ends and someone's up, {}. When someone is up while nothing plays \
+             (the start of the night, or after the line ran out), the singer screen counts down \
+             {} seconds first. Off: you start each singer, for a break or an announcement. Both \
+             times are in ⚙ Rotation.",
+            if o.intro_secs > 0 {
+                format!(
+                    "the singer screen shows who's up and their song for {} seconds, then it starts",
+                    o.intro_secs
+                )
             } else {
-                String::new()
+                "their song starts straight away".to_string()
             },
             o.auto_advance_delay
         );
@@ -1906,16 +1910,17 @@ impl Night {
         ui.add_enabled_ui(o.auto_advance_secs.is_some(), |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                ui.label("Between songs, when someone's up: wait");
+                ui.label("Between songs, show who's up for");
                 ui.add(
-                    egui::DragValue::new(&mut o.gap_secs)
+                    egui::DragValue::new(&mut o.intro_secs)
                         .range(0..=120)
                         .suffix(" s"),
                 )
                 .on_hover_text(
-                    "0: the next singer's song starts as soon as the last one ends, with no \
-                         break, as long as people are in line. Music plays only when the line \
-                         runs out.",
+                    "When a song ends and someone's up, the singer screen shows their name and \
+                         song, counting down, then their song starts (5 seconds to begin with). \
+                         0: it starts straight away, with no introduction. Music plays only \
+                         when the line runs out.",
                 );
             });
         });
@@ -2605,9 +2610,9 @@ mod tests {
         assert_eq!(off.show.options.auto_advance_delay, 30, "delay kept");
     }
 
-    /// When a song ends and someone's up, auto-advance starts them straight
-    /// away (no countdown), or after the pause the host set; with Auto
-    /// off, it waits for the host.
+    /// When a song ends and someone's up, auto-advance shows who's up for
+    /// a few seconds and then starts them, or straight away with 0; with
+    /// Auto off, it waits for the host.
     #[test]
     fn the_next_singer_starts_straight_after_a_song() {
         let d = TempDir::new("night-gap");
@@ -2616,7 +2621,7 @@ mod tests {
         let idx = index_with(&[("A", "One", &a_file), ("B", "Two", &b_file)]);
         let setup = |gap: u32, auto: bool| {
             let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
-            n.show.options.gap_secs = gap;
+            n.show.options.intro_secs = gap;
             if !auto {
                 n.show.options.auto_advance_secs = None;
             }
@@ -2646,6 +2651,28 @@ mod tests {
         let mut n = setup(0, false);
         n.song_ended(&idx);
         assert!(n.show.current().is_none() && n.countdown.is_none());
+
+        // By default: Bo's name and song on the singer screen, counting
+        // down from 5, then the song.
+        let mut n = setup(crate::host::rotation::DEFAULT_INTRO_SECS, true);
+        n.song_ended(&idx);
+        match n.screen() {
+            Screen::UpNext {
+                singer,
+                title,
+                countdown,
+                ..
+            } => {
+                assert_eq!((singer, title), ("Bo", "Two"));
+                assert_eq!(countdown, Some(5));
+            }
+            _ => panic!("the singer screen should introduce Bo"),
+        }
+        let ctx = egui::Context::default();
+        n.countdown = Some(Instant::now());
+        n.background(&ctx, &idx, true);
+        let now = n.show.current().map(|c| c.singer);
+        assert_eq!(now, n.show.singer_named("Bo"), "Bo's song after the intro");
     }
 
     #[test]

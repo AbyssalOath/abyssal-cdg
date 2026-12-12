@@ -235,14 +235,16 @@ Also in ⚙ Rotation:
 
 - **Songs per turn** (1 or 2) and **Most songs a singer can queue**.
 - **Start the next singer by itself**. While people are in line, each
-  song starts as soon as the last one ends, with no break. When someone
+  song follows the last with only a short introduction (below). When someone
   is up while nothing plays (the first singer of the night, or the first
   after the line ran out and the music came on), the singer screen shows
   who's up and counts down first (5 to 300 seconds, 30 to begin with).
   It's on for a new night; a new night keeps what the last one had, and
   a night saved by 0.3.5 or earlier keeps the setting it had.
-- **Between songs, when someone's up: wait** a few seconds (0 to 120, 0
-  to begin with), if singers need a moment to get to the microphone.
+- **Between songs, show who's up for** a few seconds (0 to 120, 5 to
+  begin with): when a song ends and someone's up, the singer screen
+  shows their name and song, counting down, then their song starts. 0
+  goes straight into the next song with no introduction.
 - **Warn when a song was already sung tonight.**
 - **A duet counts as a song for both singers** (for Fair play).
 
@@ -385,7 +387,8 @@ On their phone, a guest:
 - searches your whole song list by artist, title or song number, even
   with a weak signal: the list is kept on the phone;
 - or browses it like a songbook: every artist, A to Z, to scroll
-  through, or one letter's (sorted the same way, so "The Beatles" are
+  through (a strip of letters down the side jumps to one, and ↑ back to
+  the top), or one letter's (sorted the same way, so "The Beatles" are
   under B), then an artist's songs. The phone's Back button goes back to
   the artists;
 - can add songs they like to sing to their favorites (**Add to my

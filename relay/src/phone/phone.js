@@ -614,6 +614,7 @@ function renderBrowse() {
   const artist = browse.artist !== null && !starredView ? groups.byKey.get(browse.artist) : null;
   if (!artist && !starredView) browse.artist = null; // gone after the list changed
   const inList = !!artist || starredView;
+  if (inList) showRail(false);
   $("letters").hidden = inList;
   $("artist-head").hidden = !inList;
   const starred = starredSongs();
@@ -653,6 +654,7 @@ function renderBrowse() {
     return;
   }
   if (browse.letter !== null && !groups.letters.has(browse.letter)) browse.letter = null;
+  showRail(browse.letter === null);
   const bar = $("letters");
   bar.replaceChildren();
   const all = el("button", browse.letter === null ? "active all" : "all", "All");
@@ -693,12 +695,26 @@ function renderBrowse() {
   }
   let at = 0;
   const more = el("li", "more");
+  // The rail jumps to a letter, adding the rows down to it first.
+  jumpTo = (l) => {
+    const i = rows.indexOf(l);
+    if (i < 0) return;
+    if (i >= at) addRows(i - at + BROWSE_CHUNK);
+    const head = list.querySelector('li.letter-head[data-l="' + CSS.escape(l) + '"]');
+    if (!head) return;
+    const top = document.querySelector("header").offsetHeight;
+    window.scrollTo(0, head.getBoundingClientRect().top + window.scrollY - top - 4);
+  };
   const addRows = (n) => {
     const end = Math.min(rows.length, at + n);
     const frag = document.createDocumentFragment();
     for (; at < end; at++) {
       const r = rows[at];
-      frag.append(typeof r === "string" ? el("li", "letter-head", r === "#" ? "#  (numbers and symbols)" : r) : artistRow(r));
+      if (typeof r === "string") {
+        const head = el("li", "letter-head", r === "#" ? "#  (numbers and symbols)" : r);
+        head.dataset.l = r;
+        frag.append(head);
+      } else frag.append(artistRow(r));
     }
     browse.shown = at;
     more.before(frag);
@@ -717,6 +733,68 @@ function renderBrowse() {
     else addRows(rows.length);
   }
 }
+// The letter strip down the side of every artist: tap a letter, or slide a
+// finger along the strip, to jump there; ↑ goes back to the top.
+let jumpTo = () => {};
+function showRail(on) {
+  const rail = $("rail");
+  rail.hidden = !on;
+  $("browse").classList.toggle("with-rail", on);
+  if (!on) return;
+  rail.style.top = document.querySelector("header").offsetHeight + "px";
+  rail.replaceChildren();
+  const top = el("button", "top", "↑");
+  top.type = "button";
+  top.dataset.l = "top";
+  top.setAttribute("aria-label", "Back to the top");
+  rail.append(top);
+  for (const l of LETTERS) {
+    const b = el("button", "", l);
+    b.type = "button";
+    b.dataset.l = l;
+    b.disabled = !library.groups.letters.has(l);
+    b.setAttribute("aria-label", l === "#" ? "Jump to numbers and symbols" : "Jump to " + l);
+    rail.append(b);
+  }
+}
+function railGo(b) {
+  if (!b || b.disabled || !b.dataset.l) return;
+  for (const o of $("rail").querySelectorAll("button.on")) o.classList.remove("on");
+  b.classList.add("on");
+  if (b.dataset.l === "top") window.scrollTo(0, 0);
+  else jumpTo(b.dataset.l);
+}
+{
+  const rail = $("rail");
+  let sliding = false;
+  const at = (e) => {
+    const b = document.elementFromPoint(e.clientX, e.clientY);
+    return b && b.closest ? b.closest("#rail button") : null;
+  };
+  const stop = () => {
+    sliding = false;
+    setTimeout(() => { for (const o of rail.querySelectorAll("button.on")) o.classList.remove("on"); }, 400);
+  };
+  rail.addEventListener("pointerdown", (e) => {
+    sliding = true;
+    if (rail.setPointerCapture) rail.setPointerCapture(e.pointerId);
+    railGo(at(e));
+    e.preventDefault();
+  });
+  rail.addEventListener("pointermove", (e) => {
+    if (!sliding) return;
+    const b = at(e);
+    if (b && !b.classList.contains("on")) railGo(b);
+  });
+  rail.addEventListener("pointerup", stop);
+  rail.addEventListener("pointercancel", stop);
+  // Keyboards (and screen readers) press the buttons instead.
+  rail.addEventListener("click", (e) => { if (e.detail === 0) railGo(e.target.closest("button")); });
+}
+window.addEventListener("resize", () => {
+  if (!$("rail").hidden) $("rail").style.top = document.querySelector("header").offsetHeight + "px";
+});
+
 function artistRow(a) {
   const li = el("li", "artist");
   const w = el("div", "what");

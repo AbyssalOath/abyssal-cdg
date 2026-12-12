@@ -138,6 +138,13 @@ try {
   assert.equal(await zoe.eval(`[...document.querySelectorAll('#browse-list li.letter-head')].map((h) => h.textContent).join()`), "A,B,Q,T");
   assert.match(await zoe.text("browse-list"), /›BThe Beatles1›/);
   await zoe.shot("1-all-artists.png");
+  // The letter strip down the side jumps through every artist; ↑ is the top.
+  assert.ok(await zoe.visible("rail"));
+  assert.equal(await zoe.eval(`document.querySelector('#rail button[data-l="Z"]').disabled`), true);
+  await zoe.eval(`document.querySelector('#rail button[data-l="Q"]').click()`);
+  await waitFor(async () => (await zoe.eval(`scrollY`)) > 1000, "jumped to Q");
+  await zoe.eval(`document.querySelector('#rail button.top').click()`);
+  await waitFor(async () => (await zoe.eval(`scrollY`)) === 0, "back to the top");
   // A letter: just its artists. "ABBA" plus "Artist 0" to "Artist 96".
   await zoe.eval(`[...document.querySelectorAll('#letters button')].find((b) => b.textContent === 'A').click()`);
   await waitFor(async () => (await zoe.eval(`document.querySelectorAll('#browse-list li').length`)) === 98, "the A artists");
@@ -153,6 +160,7 @@ try {
   assert.equal(await zoe.text("artist-count"), "1 song");
   assert.match(await zoe.text("browse-list"), /Hey Jude/);
   assert.equal(await zoe.visible("letters"), false);
+  assert.equal(await zoe.visible("rail"), false);
   await zoe.shot("1b-artist.png");
   await zoe.click("#browse-list li");
   await waitFor(() => zoe.visible("sheet"), "the song sheet from browsing");

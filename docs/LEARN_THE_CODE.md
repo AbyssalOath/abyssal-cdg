@@ -3481,8 +3481,9 @@ repeatable: no sleeping, no "roughly 2 seconds later".
 (`None` = off). It's `Some(30)` by default, and `auto_advance_delay`
 remembers the number of seconds while it's off, so the **⏭ Auto**
 switch can turn it back on with the same delay. That countdown is for
-starting after a break; `gap_secs` is the pause when a song ends and
-someone is already up (0: straight on; see `Night::song_ended`).
+starting after a break; `intro_secs` (5 by default) is how long the
+singer screen introduces the next singer when a song ends and someone
+is already up (0: straight on; see `Night::song_ended`).
 
 `line_up()` is `upcoming()` and then, in the round-robin styles, more
 rounds the same way round until every queued song is placed: the
@@ -3640,7 +3641,7 @@ transport bar (`transport_ui`) and the rotation panel (`rotation_ui`).
 2. Run the auto-advance countdown, if one is set: start it when someone
    is next and nothing is playing, unless the next singer is on hold.
    (When a song ends with someone up, `song_ended` starts them straight
-   away, or after `gap_secs`.)
+   away, or after the `intro_secs` introduction.)
 3. Preload the next song.
 4. Upload the newest picture as a texture.
 5. `music_tick` - fade the background music out for a song and back in
