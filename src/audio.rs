@@ -205,6 +205,13 @@ impl Iterator for FileDecoder {
         }
         let sample = *self.buffer.as_ref()?.samples().get(self.offset)?;
         self.offset += 1;
+        // The next packet is decoded as soon as this one runs out, so
+        // `current_frame_len()` only says 0 at the end of the file. rodio's
+        // `skip_duration` (the editor's seek) stops at a 0, so until 0.4.7
+        // a seek only skipped one packet and the song started over.
+        if self.buffer.as_ref().is_some_and(|b| self.offset >= b.len()) {
+            self.refill();
+        }
         Some(sample)
     }
 }
@@ -760,6 +767,27 @@ mod tests {
             assert!(a == b, "{}: samples differ", path.display());
         }
         let _ = std::fs::remove_file(&wav);
+    }
+
+    /// Seeking in the editor is `open_decoder(..).skip_duration(pos)`.
+    /// rodio's skip stops when `current_frame_len()` says 0, so the decoder
+    /// must never say 0 while there's more to decode: from 0.3.5 to 0.4.6
+    /// it did after every packet, so a seek skipped one packet and the song
+    /// played from the start while the time showed the new position.
+    #[test]
+    fn skipping_into_a_file_really_skips() {
+        for name in ["tone-440hz-1s.mp3", "tone-440hz-1s.m4a"] {
+            let full = open_decoder(&fixture(name)).unwrap().count();
+            let rest = open_decoder(&fixture(name))
+                .unwrap()
+                .skip_duration(Duration::from_millis(500))
+                .count();
+            let skipped = (full - rest) as f64 / 22_050.0;
+            assert!(
+                (0.49..0.51).contains(&skipped),
+                "{name}: skipped {skipped:.3} s of 0.5"
+            );
+        }
     }
 
     #[test]

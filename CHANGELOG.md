@@ -7,6 +7,17 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-13
+
+### Fixed
+
+- **Jumping to a spot in the song in the editor started the audio over
+  from the beginning** (clicking the timeline or progress bar, the arrow
+  keys, ⏪/⏩), while the time and markers showed the new spot. Broken
+  since 0.3.5, on every system: the decoder added then (to stop `.m4a`
+  files crashing the app) told the skip-ahead it had run out of audio
+  after about a fortieth of a second. Host mode wasn't affected.
+
 ## [0.4.6] - 2026-12-11
 
 ### Added
