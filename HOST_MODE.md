@@ -647,13 +647,13 @@ app answers phones on your Wi-Fi itself.
 
 - Host mode is a beta: please keep the files you need for a paid show
   backed up, and [report anything odd](https://github.com/AbyssalOath/abyssal-cdg/issues).
-- **Not yet proven at a real show.** It has been tested on large
-  libraries and on test computers, but not yet with a real TV over HDMI,
-  a PA and a full room. Try a run-through on your own setup before the
-  first night.
-- **Phone requests are brand new.** They've been tested in phone
-  browsers on a test relay and in local-only mode, not yet at a busy
-  night. Keep a pen and paper handy the first time.
+- **Proven at a small party, not yet at a busy night.** A full night
+  with about 4 guests went smoothly: a laptop with the singer screen on a
+  TV over HDMI, a PA over Bluetooth, wireless mics, and guests scanning
+  the room's QR code to join, request songs and get in line through a
+  free Cloudflare relay. It hasn't yet had a full room or a paid show.
+  Try a run-through on your own setup before the first night, and keep a
+  pen and paper handy the first time.
 - **Phone requests over the internet need your own relay.** The app sets
   one up on your own (free) Cloudflare account, or you can run one
   yourself. There's no shared relay to use instead yet.
