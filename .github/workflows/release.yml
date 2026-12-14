@@ -508,6 +508,25 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Release notes from the changelog
+        # This version's section of CHANGELOG.md (from its "## [x.y.z]"
+        # heading to the next one). The release fails if there isn't one,
+        # so a version is never released without notes.
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no section for $v"
+            exit 1
+          fi
+          printf '\n---\n\nTo check a download, compare it with `SHA256SUMS.txt` below (`sha256sum -c SHA256SUMS.txt --ignore-missing`).\n' >> release-notes.md
+
       - name: Download artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -528,4 +547,6 @@ jobs:
         with:
           name: ${{ github.ref_name }}
           files: dist/*
+          body_path: release-notes.md
+          # Adds the "Full Changelog" compare link after the notes.
           generate_release_notes: true
