@@ -13,6 +13,7 @@ use super::music::{MusicLibrary, Shuffle};
 use super::phones::{Phones, Rules};
 use super::player::{self, Player, PlayerEvent};
 use super::reactions::Tally;
+use super::recap::{self, Recap};
 use super::rotation::{EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style};
 use super::screen_window::{OwnedCodes, ScreenShare, ScreenView};
 use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs};
@@ -127,6 +128,10 @@ pub struct Night {
     confirm_new_night: bool,
     /// The cheers for the current song (or the one on `card`).
     tally: Tally,
+    /// The song those are for (its `started`).
+    tally_for: Option<u64>,
+    /// The kept recaps of past nights changed (or should be read again).
+    pub nights_changed: bool,
     /// The crowd's card, for a few seconds after a song.
     card: Option<CheerCard>,
     /// N was pressed during this song, and when: again soon after means
@@ -252,6 +257,8 @@ impl Night {
             devices: None,
             confirm_new_night: false,
             tally: Tally::default(),
+            tally_for: None,
+            nights_changed: false,
             card: None,
             skip_asked: None,
             keys: Shortcuts::default(),
@@ -381,10 +388,7 @@ impl Night {
                 ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
             }
         }
-        let now_s = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let now_s = unix_now();
         for a in self.phones.logic.take_asks() {
             let song = match (a.artist.is_empty(), a.title.is_empty()) {
                 (false, false) => format!("{} - {}", a.artist, a.title),
@@ -543,7 +547,9 @@ impl Night {
     /// Plays the show's current song.
     fn play_current(&mut self, index: &LibraryIndex) {
         self.card = None;
+        self.keep_cheers();
         self.tally = Tally::default();
+        self.tally_for = self.show.current().map(|c| c.started);
         let Some(c) = self.show.current() else { return };
         let id = c.entry.song.id.clone();
         let label = format!("{} - {}", c.entry.song.artist, c.entry.song.title);
@@ -641,6 +647,46 @@ impl Night {
             && self.phone_prefs.crowd_card
             && self.phones.is_open()
             && self.phones.logic.phones_here() > 0
+    }
+
+    /// Keeps the cheers with their song, for the recap.
+    fn keep_cheers(&mut self) {
+        if let Some(started) = self.tally_for {
+            self.show.set_cheers(started, self.tally.0);
+        }
+    }
+
+    /// The nights in the show (usually just tonight), oldest first.
+    pub fn recaps(&self) -> Vec<Recap> {
+        recap::nights(self.show.history(), |id| {
+            self.show.singer(id).map(|s| s.name.clone())
+        })
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir.as_deref()
+    }
+
+    /// Clears the night, keeping its recap.
+    fn new_night(&mut self) {
+        self.player.stop();
+        self.playing = None;
+        self.countdown = None;
+        // Stopped by this: part of the night all the same.
+        self.show.finish_current(false);
+        self.show.stamp(unix_now());
+        self.keep_cheers();
+        self.card = None;
+        if let Some(dir) = self.data_dir.clone() {
+            for r in self.recaps() {
+                if let Err(e) = recap::keep(&dir, &r, unix_now()) {
+                    self.warn(format!("Couldn't keep the night's recap: {e}"));
+                }
+            }
+        }
+        self.nights_changed = true;
+        self.show.new_night();
+        self.phones.logic.new_night();
     }
 
     /// Puts up the crowd's card for the current song, which is ending.
@@ -818,6 +864,10 @@ impl Night {
             } else {
                 ctx.request_repaint_after(left);
             }
+        }
+        // (Not for every cheer while the card is up: each change is saved.)
+        if self.card.is_none() {
+            self.keep_cheers();
         }
         // Someone else is up next: any hold is over.
         let next = self.show.next().map(|t| t.entry);
@@ -1146,6 +1196,7 @@ impl Night {
     }
 
     fn save_if_changed(&mut self) {
+        self.show.stamp(unix_now());
         if self.saved.as_ref() == Some(&self.show) {
             return;
         }
@@ -2747,14 +2798,10 @@ impl Night {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
-                    ui.label("This clears every singer, their queued songs and tonight's history. Rotation settings are kept.");
+                    ui.label("This clears every singer, their queued songs and tonight's history. Rotation settings are kept, and so is the night's 📊 Recap.");
                     ui.horizontal(|ui| {
                         if ui.button("Clear and start fresh").clicked() {
-                            self.player.stop();
-                            self.playing = None;
-                            self.countdown = None;
-                            self.show.new_night();
-                            self.phones.logic.new_night();
+                            self.new_night();
                             close = true;
                         }
                         close |= ui.button("Cancel").clicked();
@@ -2765,6 +2812,14 @@ impl Night {
             }
         }
     }
+}
+
+/// Seconds since 1970.
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// The first code's corner now (the others take the next ones round):
@@ -3084,6 +3139,41 @@ mod tests {
         n.logic(&ctx, &idx, true);
         let now = n.show.current().map(|c| c.singer);
         assert_eq!(now, n.show.singer_named("Bo"), "Bo's song after the intro");
+    }
+
+    #[test]
+    fn a_new_night_keeps_the_last_ones_recap_with_its_cheers() {
+        let d = TempDir::new("night-recap");
+        let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
+        let ctx = egui::Context::default();
+        let dir = Some(d.0.clone());
+        let mut n = Night::new(dir, PlayerPrefs::default(), MusicPrefs::default());
+        n.show.options.auto_advance_secs = None;
+        let a = n.show.add_singer("Ann").unwrap();
+        for _ in 0..2 {
+            n.queue_by_id(a, Path::new("/nope/a.mp4"), &idx);
+        }
+        n.start_next(&idx);
+        n.save_if_changed();
+        n.tally.add(crate::host::reactions::Reaction::Fire);
+        n.song_ended(&idx);
+        // A cheer during the card still counts for that song...
+        n.tally.add(crate::host::reactions::Reaction::Clap);
+        n.logic(&ctx, &idx, true);
+        assert_eq!(n.show.history()[0].cheers, [1, 1, 0, 0, 0]);
+        assert!(n.show.history()[0].at > 0 && n.show.history()[0].ended > 0);
+        // ...and none are carried to the next one.
+        n.start_next(&idx);
+        assert_eq!(n.show.history()[0].cheers, [1, 1, 0, 0, 0]);
+        n.new_night();
+        assert!(n.show.history().is_empty() && n.show.singers().is_empty());
+        let kept = recap::kept(&d.0);
+        assert_eq!(kept.len(), 1);
+        let songs: Vec<u32> = kept[0].1.songs.iter().map(|s| s.cheer_count()).collect();
+        assert_eq!(songs, [2, 0]);
+        // Nothing sung: nothing to keep.
+        n.new_night();
+        assert_eq!(recap::kept(&d.0).len(), 1);
     }
 
     #[test]

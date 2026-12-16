@@ -62,6 +62,16 @@ pub struct Entry {
     /// Added in 0.4.4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Since when its singer has been waiting to sing it, in seconds since
+    /// 1970: from when it was queued, their last song ended or they came
+    /// back from a break, whichever is last. 0: not known (see
+    /// [`Show::stamp`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    waiting_since: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -235,6 +245,13 @@ impl Default for Options {
     }
 }
 
+/// Someone who sang a song: their name is kept in case they leave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Who {
+    pub id: SingerId,
+    pub name: String,
+}
+
 /// A song that was played (or started) tonight.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Played {
@@ -246,6 +263,20 @@ pub struct Played {
     /// Played to the end (or the operator moved on normally), as opposed
     /// to skipped.
     pub completed: bool,
+    /// The singer, or both. Added in 0.4.8, like all below.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub who: Vec<Who>,
+    /// When it started and ended, in seconds since 1970 (0: not known).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub at: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub ended: u64,
+    /// How many seconds they waited for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited: Option<u32>,
+    /// The crowd's cheers for it, in `Reaction::ALL`'s order.
+    #[serde(default)]
+    pub cheers: [u32; 5],
 }
 
 /// Who sings what, upcoming.
@@ -265,6 +296,9 @@ pub struct Current {
     #[serde(default)]
     pub partner: Option<SingerId>,
     pub started: u64,
+    /// In seconds since 1970 (0: not known).
+    #[serde(default)]
+    at: u64,
     prev_last_turn: Option<u64>,
     prev_after: Option<SingerId>,
     prev_turn_left: Option<(SingerId, u8)>,
@@ -430,6 +464,45 @@ impl Show {
             }
         }
         Err(ShowError::NoSuchEntry)
+    }
+
+    /// Notes the real time (seconds since 1970) of what has just happened:
+    /// songs queued, started and ended since the last call. Everything else
+    /// here runs on the show clock; this is for the recap. Call it often.
+    /// It changes nothing when nothing has happened.
+    pub fn stamp(&mut self, now: u64) {
+        for s in self.singers.iter_mut().filter(|s| !s.away) {
+            for e in s.queue.iter_mut().filter(|e| e.waiting_since == 0) {
+                e.waiting_since = now;
+            }
+        }
+        if let Some(c) = self.current.as_mut().filter(|c| c.at == 0) {
+            c.at = now;
+        }
+        if let Some(p) = self.history.last_mut() {
+            if p.at > 0 && p.ended == 0 {
+                p.ended = now;
+            }
+        }
+    }
+
+    /// A singer's wait for their songs starts over (with the next
+    /// [`Self::stamp`]).
+    fn restart_wait(&mut self, id: SingerId) {
+        if let Some(s) = self.singer_mut(id) {
+            for e in &mut s.queue {
+                e.waiting_since = 0;
+            }
+        }
+    }
+
+    /// The crowd's cheers for the song that `started` then, once it's in
+    /// the history (they can still come in for a few seconds after it).
+    pub fn set_cheers(&mut self, started: u64, cheers: [u32; 5]) {
+        let mut recent = self.history.iter_mut().rev();
+        if let Some(p) = recent.find(|p| p.started == started) {
+            p.cheers = cheers;
+        }
     }
 
     pub fn history(&self) -> &[Played] {
@@ -772,6 +845,7 @@ impl Show {
 
     pub fn set_away(&mut self, id: SingerId, away: bool) -> Result<(), ShowError> {
         self.singer_mut(id).ok_or(ShowError::NoSuchSinger)?.away = away;
+        self.restart_wait(id);
         self.tick();
         Ok(())
     }
@@ -840,6 +914,7 @@ impl Show {
                 duet_with,
                 added,
                 note: None,
+                waiting_since: 0,
             });
         if !self.cycle.contains(&singer) {
             self.place_in_cycle(singer);
@@ -1012,6 +1087,7 @@ impl Show {
             entry,
             partner,
             started: now,
+            at: 0,
             prev_last_turn,
             prev_after,
             prev_turn_left,
@@ -1030,7 +1106,25 @@ impl Show {
             song: c.entry.song,
             started: c.started,
             completed,
+            who: [Some(c.singer), c.partner]
+                .into_iter()
+                .flatten()
+                .filter_map(|id| self.singer(id))
+                .map(|s| Who {
+                    id: s.id,
+                    name: s.name.clone(),
+                })
+                .collect(),
+            at: c.at,
+            ended: 0,
+            waited: (c.at > 0 && c.entry.waiting_since > 0)
+                .then(|| c.at.saturating_sub(c.entry.waiting_since) as u32),
+            cheers: [0; 5],
         };
+        // Their next songs' waits start now.
+        for id in [Some(c.singer), c.partner].into_iter().flatten() {
+            self.restart_wait(id);
+        }
         self.history.push(played.clone());
         self.tick();
         Some(played)

@@ -9,6 +9,11 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ### Added
 
+- **The night's recap** in Host mode (**📊 Recap** at the top): songs,
+  singers, cheers, the crowd's favorites, who sang the most, the longest
+  wait, and the songs guests asked for that you don't have, ready to
+  copy. **Save as a picture…** makes one to post, with or without
+  singers' names. Past nights are kept when you start a new one.
 - **Duets**: two singers on one song. Right-click a queued song and
   choose **🎤 Sing with…** to add, change or remove a partner, with or
   without phones. Both names (and photos) show on the singer screen, the

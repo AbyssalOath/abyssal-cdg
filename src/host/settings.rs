@@ -463,6 +463,7 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         let _ = std::fs::remove_file(dir.join(super::asks::ASKS_FILENAME));
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::asks::ASKS_FILENAME)));
         super::photos::remove_all(dir);
+        super::recap::remove_all(dir);
     }
     let kept = HostSettings {
         enabled: false,
@@ -547,6 +548,8 @@ mod tests {
         std::fs::write(&cache, "{}").unwrap();
         let asks = d.0.join(crate::host::asks::ASKS_FILENAME);
         std::fs::write(&asks, "{}").unwrap();
+        let night = crate::host::recap::Recap::default();
+        crate::host::recap::keep(&d.0, &night, 1).unwrap();
         HostSettings {
             enabled: true,
             prompt_shown: true,
@@ -564,6 +567,7 @@ mod tests {
         assert!(!d.0.join(STORE_FILENAME).exists());
         assert!(!cache.exists(), "the library cache goes too");
         assert!(!asks.exists(), "and the song requests");
+        assert!(crate::host::recap::kept(&d.0).is_empty(), "and past nights");
         assert!(song.exists(), "song files are never touched");
         assert!(other.exists(), "editor files are never touched");
     }

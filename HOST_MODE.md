@@ -298,6 +298,31 @@ history to start fresh; your rotation settings are kept. An open phone
 room stays open with the same QR code, and phone guests who have left are
 forgotten, so their names are free again.
 
+### The night's recap
+
+**📊 Recap**, at the top of the Host screen, adds up the night as it
+goes: how many songs, singers and cheers, the crowd's favorites, who sang
+the most, and every song in order. For you, it also shows the longest
+wait (from asking for a song, or from that singer's last one, to singing
+it; breaks don't count), and the songs guests asked for that night that
+aren't in your library, with **📋 Copy** to take the list shopping. A song
+stopped in its first minute doesn't count as sung.
+
+- **💾 Save as a picture…** saves what you see on the left as a PNG to
+  post. Change the heading to your night's or venue's name (it starts
+  with your songbook's title, if you've changed that).
+- Untick **Show singers' names** to leave them out of the picture and the
+  text.
+- **📋 Copy as text** copies the numbers and the list of songs.
+
+**🌙 New night…** keeps the recap. Pick an earlier night at the top of
+the window; **🗑 Delete this recap…** removes one. If you don't use New
+night, a gap of 8 hours without a song starts another night in the
+recap. Songs sung before 0.4.8 have no times or cheers.
+
+Recaps stay on your computer, singers' names included, also when you
+close the phone room and forget its guests.
+
 ## The singer screen
 
 **📺 Singer screen** opens a second window for the TV or projector. Drag
@@ -729,6 +754,7 @@ editor's preferences:
 | `host-library.json` | Song numbers and the names you fixed by hand. |
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
+| `host-nights/` | The recaps of past nights (one small file each): the songs, who sang them and the cheers. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |
 | `host-regulars.json` | Your regulars: the names you kept when closing a room, their favorite songs (by song number), and when they were last there. |

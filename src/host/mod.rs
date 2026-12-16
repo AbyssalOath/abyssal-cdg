@@ -46,6 +46,8 @@ pub mod player;
 pub mod protocol;
 pub mod qr;
 pub mod reactions;
+pub mod recap;
+pub mod recap_ui;
 pub mod relay;
 pub mod rotation;
 pub mod screen_window;
@@ -102,6 +104,7 @@ pub struct HostState {
     songbook: songbook::SongbookWindow,
     phones_win: phones_ui::PhonesWindow,
     requests_win: asks_ui::RequestsWindow,
+    recap_win: recap_ui::RecapWindow,
     /// The editor's recent projects, read when the Host screen opens, for
     /// "Open in the editor" (`to_editor.rs`).
     projects: Vec<to_editor::KnownProject>,
@@ -130,6 +133,7 @@ impl HostState {
             songbook: Default::default(),
             phones_win: Default::default(),
             requests_win: Default::default(),
+            recap_win: Default::default(),
             projects: Vec::new(),
             requests: Vec::new(),
         }
@@ -359,9 +363,10 @@ impl HostState {
                 {
                     self.settings_open = true;
                 }
-                if let Some(n) = &self.night {
+                if let Some(n) = &mut self.night {
                     self.phones_win.button(ui, n);
                     self.requests_win.button(ui, &n.asks);
+                    self.recap_win.button(ui, n);
                 }
                 ui.label(egui::RichText::new("⌨ Shortcuts").weak())
                     .on_hover_text(shortcuts::HELP);
@@ -407,6 +412,8 @@ impl HostState {
         if let Some(n) = &mut self.night {
             let asks_on = self.settings.phones.asks;
             self.requests_win.ui(ui.ctx(), &mut n.asks, asks_on);
+            let room = &self.settings.songbook.title;
+            self.recap_win.ui(ui.ctx(), n, room);
             if self.phones_win.ui(ui.ctx(), n, &mut self.settings.phones)
                 && !ui.ctx().input(|i| i.pointer.any_down())
             {
@@ -523,7 +530,7 @@ impl HostState {
                             ui.add_space(8.0);
                             ui.label(
                                 "Or also delete Host mode's saved data: song numbers, name \
-                                 fixes, tonight's show and these settings. Your song and music \
+                                 fixes, tonight's show, past nights' recaps and these settings. Your song and music \
                                  files are never touched.",
                             );
                             if ui.button("Turn off and remove Host data…").clicked() {
@@ -555,7 +562,7 @@ impl HostState {
                 ui.label(
                     "This turns Host mode off and deletes its saved data: the karaoke and \
                      music folder lists, song numbers, names you fixed by hand, tonight's \
-                     show and Host settings.",
+                     show, past nights' recaps and Host settings.",
                 );
                 ui.label(
                     egui::RichText::new("Your song and music files are not touched.").strong(),

@@ -297,6 +297,10 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                (`host-requests.json`), matching them to songs added later,
                and their CSV export.
   asks_ui.rs   The Song requests window and its top-bar button.
+  recap.rs     The night's recap, worked out from the show's history, and the
+               recaps of past nights (`host-nights/`).
+  recap_ui.rs  The Recap window, and its picture as a PNG (egui's own drawing,
+               filled in off screen).
   photos.rs    Guests' photos (checked and re-encoded with size limits,
                saved in `host-photos/`) and regulars (`host-regulars.json`),
                kept when the host closes a room.
