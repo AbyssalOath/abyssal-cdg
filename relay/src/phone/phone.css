@@ -100,6 +100,28 @@ li.you { background: #241f3a; border-radius: 10px; }
 .now { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
 .now .label { color: var(--weak); font-size: 14px; text-transform: uppercase; letter-spacing: .06em; }
 .now .who { font-size: 20px; font-weight: 700; }
+/* Cheers for whoever is singing: big targets, made for tapping fast. */
+.cheer { margin: 0 0 14px; }
+.cheer-who { margin: 0 0 8px; font-weight: 700; overflow-wrap: anywhere; }
+.cheer-buttons { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.cheer-buttons button {
+  position: relative; min-width: 0; min-height: 76px; padding: 8px 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+  font-size: 14px; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+}
+.cheer-buttons button:active { background: var(--line); transform: scale(.94); }
+.cheer-buttons .ic { width: 32px; height: 32px; pointer-events: none; }
+.ic-clap { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5.2' y='7.5' width='6' height='13.5' rx='3' transform='rotate(-16 8.2 14)'/%3E%3Crect x='12.8' y='7.5' width='6' height='13.5' rx='3' transform='rotate(16 15.8 14)'/%3E%3Cpath d='M12 2v2.5M7 2.5l1 2M17 2.5l-1 2'/%3E%3C/svg%3E"); }
+.ic-heart { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath fill='black' d='M12 20.5C6 16 3 12.8 3 8.9 3 6.2 5.1 4 7.7 4c1.8 0 3.4 1 4.3 2.6C12.900 5 14.500 4 16.300 4 18.900 4 21 6.200 21 8.900c0 3.900-3 7.100-9 11.600z'/%3E%3C/svg%3E"); }
+.ic-laugh { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9.5'/%3E%3Cpath d='M7 9.500l1.500-1.500L10 9.500M14 9.500l1.500-1.500L17 9.500'/%3E%3Cpath fill='black' d='M7 13.500h10c0 3-2.200 5-5 5s-5-2-5-5z'/%3E%3C/svg%3E"); }
+[data-cheer=clap] .ic { color: #ffd666; }
+[data-cheer=fire] .ic { color: #ff8a3d; }
+[data-cheer=heart] .ic { color: #ff5c7a; }
+[data-cheer=laugh] .ic { color: #ffe85c; }
+[data-cheer=party] .ic { color: #b9a7ff; }
+.cheer-pop { position: absolute; left: 50%; top: 8px; margin-left: -16px; z-index: 4; animation: cheer-pop .8s ease-out forwards; }
+@keyframes cheer-pop { to { transform: translateY(-70px) scale(1.3); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .cheer-pop { display: none; } }
 .place { font-size: 18px; font-weight: 600; color: var(--accent); }
 
 nav {

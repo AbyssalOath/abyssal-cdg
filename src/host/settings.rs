@@ -7,6 +7,7 @@
 use super::naming::NameOrder;
 use super::store::STORE_FILENAME;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const SETTINGS_FILENAME: &str = "host.json";
@@ -83,6 +84,12 @@ pub struct PhonePrefs {
     pub lineup_songs: bool,
     /// Phones show the songs popular tonight. Added in 0.4.4.
     pub popular: bool,
+    /// Guests can cheer from their phones: reactions float up the sides of
+    /// the singer screen. Added in 0.4.8.
+    pub reactions: bool,
+    /// Show the crowd's cheers for a few seconds after each song. Added in
+    /// 0.4.8.
+    pub crowd_card: bool,
 }
 
 /// Size, brightness and place of the QR codes on the singer screen.
@@ -221,6 +228,8 @@ impl Default for PhonePrefs {
             photos: true,
             lineup_songs: true,
             popular: true,
+            reactions: true,
+            crowd_card: false,
         }
     }
 }
@@ -352,6 +361,35 @@ pub struct PlayerPrefs {
     /// doesn't); there it opens where the system puts it.
     #[serde(default)]
     pub screen_pos: Option<[f32; 2]>,
+    /// Milliseconds the singer screen runs behind the audio, for speakers
+    /// that play late (Bluetooth), by sound output: the name in `device`,
+    /// or "" for the system default. None for an output: no delay.
+    #[serde(default)]
+    pub screen_delay_ms: BTreeMap<String, u32>,
+}
+
+/// The longest screen delay offered, in milliseconds.
+pub const MAX_SCREEN_DELAY_MS: u32 = 500;
+
+impl PlayerPrefs {
+    /// The screen delay for the sound output chosen now.
+    pub fn screen_delay(&self) -> u32 {
+        let device = self.device.as_deref().unwrap_or("");
+        self.screen_delay_ms
+            .get(device)
+            .map_or(0, |ms| (*ms).min(MAX_SCREEN_DELAY_MS))
+    }
+
+    /// Sets the screen delay for the sound output chosen now.
+    pub fn set_screen_delay(&mut self, ms: u32) {
+        let device = self.device.clone().unwrap_or_default();
+        if ms == 0 {
+            self.screen_delay_ms.remove(&device);
+        } else {
+            self.screen_delay_ms
+                .insert(device, ms.min(MAX_SCREEN_DELAY_MS));
+        }
+    }
 }
 
 fn full_volume() -> f32 {
@@ -369,6 +407,7 @@ impl Default for PlayerPrefs {
             device: None,
             video_height: 720,
             screen_pos: None,
+            screen_delay_ms: BTreeMap::new(),
         }
     }
 }
@@ -451,6 +490,27 @@ mod tests {
         s.save_to(Some(&d.0));
         let back = HostSettings::load_from(Some(&d.0));
         assert_eq!(back.phones.ask_link_caption, "Ask Donnie");
+    }
+
+    #[test]
+    fn each_sound_output_keeps_its_own_screen_delay() {
+        let d = TempDir::new("settings-delay");
+        let mut s = HostSettings::default();
+        assert_eq!(s.player.screen_delay(), 0);
+        s.player.set_screen_delay(80);
+        s.player.device = Some("PA".into());
+        assert_eq!(s.player.screen_delay(), 0);
+        s.player.set_screen_delay(9999);
+        s.save_to(Some(&d.0));
+        let mut back = HostSettings::load_from(Some(&d.0)).player;
+        assert_eq!(back.screen_delay(), MAX_SCREEN_DELAY_MS);
+        back.device = None;
+        assert_eq!(back.screen_delay(), 80);
+        back.set_screen_delay(0);
+        assert_eq!(back.screen_delay_ms.len(), 1, "no delay isn't kept");
+        // Settings from before there was a delay.
+        let old: PlayerPrefs = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert_eq!(old.screen_delay(), 0);
     }
 
     #[test]

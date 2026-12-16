@@ -7,6 +7,30 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+### Added
+
+- **Cheers from guests' phones**: while someone sings, the phones'
+  Line-up tab has five big buttons (Clap, Fire, Love, Haha, Party). Each
+  tap floats up the edge of the singer screen, beside the lyrics and
+  clear of the QR codes. On to begin with; turn it off in ⚙ Host settings
+  → 📱 Phones. Relays need updating for phones to get the buttons.
+- **The crowd's card** (off to begin with, same place): for 8 seconds
+  after a song, the singer's name and how many of each cheer they got,
+  still counting while people clap.
+- **Screen delay for Bluetooth speakers** in Host mode (⚙ Host settings →
+  🔈 Playback): Bluetooth speakers play a little late, so the lyrics ran
+  ahead of the music. Hold the singer screen back by up to 500 ms to
+  match, for CD+G songs and videos. It applies as you move it, and each
+  sound output keeps its own. Off (0) to begin with. **👆 Tap-along test**
+  works it out for you: tap along to a click and it measures how late the
+  speakers are.
+- **Keyboard shortcuts for running the show** in Host mode: **Space**
+  pauses and resumes, **N** starts the next singer (twice during a song,
+  so a stray press can't cut anyone off), **←** / **→** jump 10 seconds,
+  and **−** / **+** change the key. They work on the Host screen and the
+  singer screen, and not while you're typing. The list is under
+  **⌨ Shortcuts** at the top.
+
 ## [0.4.7] - 2026-12-13
 
 ### Fixed

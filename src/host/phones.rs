@@ -26,6 +26,7 @@ use super::protocol::{
     clean_name, to_one, AddedSong, FromPhone, InLine, MySong, NowSinging, PhotoState, ToPhone,
     ToRelay, Why, VERSION,
 };
+use super::reactions::Reaction;
 use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
 use super::rotation::{EntryId, Show, ShowError, SingerId};
 use super::worker::LibraryIndex;
@@ -287,6 +288,10 @@ const ASK_EVERY: Duration = Duration::from_secs(60);
 /// half minute.
 const PHOTO_BURST: f64 = 3.0;
 const PHOTO_EVERY: Duration = Duration::from_secs(30);
+/// Cheers that count from one guest: a quick burst, then this many a
+/// second (tapping faster is fun, but one phone isn't a crowd).
+const CHEER_BURST: f64 = 8.0;
+const CHEERS_PER_SEC: f64 = 4.0;
 /// Most songs a guest can star.
 pub const MAX_STARS: usize = 300;
 
@@ -374,6 +379,11 @@ pub struct RoomLogic {
     /// Guests' photos (saved by [`Phones`] in `host-photos/`).
     pub photos: HashMap<GuestId, Photo>,
     photo_buckets: HashMap<GuestId, Bucket>,
+    /// Who guests can cheer for now, if anyone (set by the night).
+    pub cheer_for: Option<SingerId>,
+    cheer_buckets: HashMap<GuestId, Bucket>,
+    /// Cheers that came in (see [`RoomLogic::take_cheers`]).
+    cheers: Vec<Reaction>,
     /// Guests whose photo file needs writing or deleting.
     dirty_photos: BTreeSet<GuestId>,
     /// Guests kept from earlier rooms.
@@ -405,6 +415,9 @@ impl RoomLogic {
             asked: Vec::new(),
             photos: HashMap::new(),
             photo_buckets: HashMap::new(),
+            cheer_for: None,
+            cheer_buckets: HashMap::new(),
+            cheers: Vec::new(),
             dirty_photos: BTreeSet::new(),
             regulars: Regulars::default(),
         }
@@ -412,6 +425,12 @@ impl RoomLogic {
 
     pub fn online(&self, guest: GuestId) -> bool {
         self.conns.values().any(|c| c.guest == Some(guest))
+    }
+
+    /// How many guests' phones are here now.
+    pub fn phones_here(&self) -> usize {
+        let here: HashSet<GuestId> = self.conns.values().filter_map(|c| c.guest).collect();
+        here.len()
     }
 
     fn conns_of(&self, guest: GuestId) -> Vec<String> {
@@ -695,6 +714,16 @@ impl RoomLogic {
                 let res = self.photo(conn, &jpeg, rules, now);
                 reply(ack(&r, res))
             }
+            FromPhone::React {
+                clap,
+                fire,
+                heart,
+                laugh,
+                party,
+            } => {
+                self.cheer(conn, [clap, fire, heart, laugh, party], now);
+                Vec::new()
+            }
             FromPhone::AskSeen { r, ask } => {
                 if r.is_empty() || r.len() > 64 {
                     return Vec::new();
@@ -721,6 +750,36 @@ impl RoomLogic {
 
     /// Stars a song for a guest, or takes the star off. Like a photo, it
     /// never puts them in the rotation, and doing it twice is harmless.
+    /// Cheers from an admitted guest, for someone else's song.
+    fn cheer(&mut self, conn: &str, taps: [u8; 5], now: Instant) {
+        let Some(gid) = self.conns.get(conn).and_then(|c| c.guest) else {
+            return;
+        };
+        let may = self.guests.get(gid).is_some_and(|g| {
+            g.state == GuestState::In && self.cheer_for.is_some() && g.singer != self.cheer_for
+        });
+        if !may {
+            return;
+        }
+        let bucket = self
+            .cheer_buckets
+            .entry(gid)
+            .or_insert_with(|| Bucket::full(CHEER_BURST, now));
+        for (r, n) in Reaction::ALL.into_iter().zip(taps) {
+            for _ in 0..n {
+                if !bucket.take(CHEER_BURST, CHEERS_PER_SEC, now) {
+                    return;
+                }
+                self.cheers.push(r);
+            }
+        }
+    }
+
+    /// The cheers since last time.
+    pub fn take_cheers(&mut self) -> Vec<Reaction> {
+        std::mem::take(&mut self.cheers)
+    }
+
     fn star(&mut self, conn: &str, song: u32, on: bool, index: &LibraryIndex) -> Result<(), Why> {
         let gid = self
             .conns
@@ -1220,6 +1279,10 @@ impl RoomLogic {
             } else {
                 Vec::new()
             },
+            react: self
+                .cheer_for
+                .and_then(|s| show.singer(s))
+                .map(|s| s.name.clone()),
         }
     }
 
@@ -2105,6 +2168,43 @@ pub(crate) mod tests {
             t.logic.rotation(&t.show, t.rules),
             ToPhone::Rotation { notes: true, .. }
         ));
+    }
+
+    #[test]
+    fn guests_cheer_for_someone_elses_song() {
+        let mut t = T::new();
+        for (c, name) in [("a", "Ann"), ("b", "Bo")] {
+            t.join(c, name);
+            t.send(c, r#"{"t":"queue","r":"q","song":2}"#);
+        }
+        let claps = r#"{"t":"react","clap":2,"party":1}"#;
+        // Nobody's singing.
+        assert!(t.send("b", claps).is_empty());
+        assert!(t.logic.take_cheers().is_empty());
+        let ann = t.singer("Ann");
+        t.logic.cheer_for = Some(ann);
+        assert!(matches!(
+            t.logic.rotation(&t.show, t.rules),
+            ToPhone::Rotation { react: Some(n), .. } if n == "Ann"
+        ));
+        assert!(t.send("b", claps).is_empty(), "not answered");
+        assert_eq!(
+            t.logic.take_cheers(),
+            [Reaction::Clap, Reaction::Clap, Reaction::Party]
+        );
+        // Not for your own song, nor before joining.
+        t.send("a", claps);
+        t.logic.joined("x", t.now);
+        t.send("x", claps);
+        assert!(t.logic.take_cheers().is_empty());
+        // One phone isn't a crowd.
+        t.now += Duration::from_secs(60);
+        for _ in 0..5 {
+            t.send("b", r#"{"t":"react","fire":255}"#);
+        }
+        let n = t.logic.take_cheers().len();
+        assert!((8..=20).contains(&n), "{n} counted");
+        assert_eq!(t.logic.phones_here(), 2);
     }
 
     /// Popular tonight: most often first, then the most recent. Songs
@@ -3226,6 +3326,7 @@ pub(crate) mod tests {
         };
         let t = Instant::now();
         let mut asks = Vec::new();
+        let mut cheers = crate::host::reactions::Tally::default();
         let mut book = crate::host::asks::AskBook::load(None);
         // The walk-up's song has 5 minutes left; songs take 4 by default.
         p.logic.timing = Timing {
@@ -3235,6 +3336,10 @@ pub(crate) mod tests {
         while t.elapsed() < Duration::from_secs(secs) {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);
+            p.logic.cheer_for = show.current().map(|c| c.singer);
+            for r in p.logic.take_cheers() {
+                cheers.add(r);
+            }
             for a in p.logic.take_asks() {
                 asks.push(serde_json::json!({"artist": a.artist, "title": a.title, "note": a.note, "from": a.from}));
                 // The KJ gets the song a minute later: the library
@@ -3273,6 +3378,7 @@ pub(crate) mod tests {
                 "photos": p.logic.guests.list.iter().filter(|g| p.logic.photos.contains_key(&g.id)).map(|g| &g.name).collect::<Vec<_>>(),
                 "stars": p.logic.guests.list.iter().filter(|g| !g.stars.is_empty()).map(|g| (g.name.clone(), g.stars.clone())).collect::<std::collections::BTreeMap<_, _>>(),
                 "asks": asks,
+                "cheers": cheers.0,
                 "added": p.logic.guests.list.iter().map(|g| g.added.len()).sum::<usize>(),
             }))
             .unwrap(),

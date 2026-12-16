@@ -241,6 +241,11 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                tempo changes swapped in mid-song. Projects and lyrics files
                are rendered to CD+G by `render_for_host` in main.rs (the same
                steps as an export's CD+G, lead-in included).
+  reactions.rs Cheers from phones: floating up the sides of the singer screen
+               (clear of the lyrics and QR codes), and the crowd's card.
+  shortcuts.rs Keyboard shortcuts for running the show (night.rs acts on them).
+  tap_test.rs  The tap-along test that measures the screen delay (how late
+               Bluetooth speakers play): its clicks and the sums.
   keyshift.rs  Key change and tempo: a phase vocoder (identity phase locking)
                plus a windowed-sinc resampler, over the song's whole audio on
                a background thread. Remembered per singer and song in rotation.rs.

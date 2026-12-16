@@ -81,6 +81,22 @@ pub enum FromPhone {
     /// stop telling me. Added in 0.4.6; the phone only sends it for a song
     /// [`ToPhone::You`] listed in `added`.
     AskSeen { r: ReqId, ask: u64 },
+    /// Cheers for whoever is singing: how many taps of each since the last
+    /// one (the phone sends at most one of these a second). Not answered.
+    /// Added in 0.4.8; the phone only sends it when [`ToPhone::Rotation`]
+    /// says `react`.
+    React {
+        #[serde(default)]
+        clap: u8,
+        #[serde(default)]
+        fire: u8,
+        #[serde(default)]
+        heart: u8,
+        #[serde(default)]
+        laugh: u8,
+        #[serde(default)]
+        party: u8,
+    },
     /// Send me the song list, unless mine (`have`) is current. `gzip`: the
     /// phone can unpack gzip.
     Library {
@@ -249,6 +265,10 @@ pub enum ToPhone {
         /// Empty when the host turned it off. Added in 0.4.4.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         popular: Vec<u32>,
+        /// Guests can cheer ([`FromPhone::React`]) for this singer now.
+        /// Added in 0.4.8.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        react: Option<String>,
     },
     /// This guest's own state.
     You {

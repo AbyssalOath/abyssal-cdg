@@ -199,6 +199,23 @@ waits until you start them), and **⏭ Next singer** (end this song and
 start the next one now). **▶ Play it again** replays a song from the
 "Already sung tonight" list.
 
+### Keyboard shortcuts
+
+| Key | What it does |
+|---|---|
+| **Space** | Pause or resume the song |
+| **N** | Start the next singer. While someone is singing, press it twice (within 3 seconds), so a stray press can't cut them off |
+| **←** / **→** | Back or ahead 10 seconds |
+| **−** / **+** | Key down or up a semitone (**=** works as **+** too) |
+| **F11** / **Esc** | On the singer screen: fullscreen on or off |
+
+They work on the Host screen and when the singer screen's window is the
+active one. While you're typing in a box (a search, a singer's name) the
+keys type as usual: click outside the box (or press Enter or Esc) first.
+If you start typing a name with no box active, the shortcuts ignore it
+(apart from a first letter N). Point at **⌨ Shortcuts**
+at the top of the Host screen for this list.
+
 ### Key and tempo
 
 Next to the song's progress bar:
@@ -315,6 +332,19 @@ the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
 - **Sound output**: the system default, or a specific device (for example
   the TV over HDMI, or a mixer's USB input). **🔄 Look for devices again**
   after plugging one in.
+- **Screen delay** (0 to 500 ms, 0 to begin with): holds the lyrics back
+  for speakers that play late. Bluetooth speakers often lag by 150-250 ms,
+  so the lyrics run ahead of the music. Play a song you know, stand where
+  the singer does, and raise it until the words change color as you hear
+  them; it applies as you move it. The sound itself isn't changed. Each
+  sound output keeps its own delay. **System default** counts as one
+  output, so if you switch speakers in your computer's own sound
+  settings, check the delay again. Speakers on a cable need none.
+  **👆 Tap-along test** works the delay out for you, between songs: it
+  plays a steady click through the speakers, and you tap the Space bar (or
+  the button) exactly when you hear each one, 12 times. **Use** sets what
+  it found; fine-tune it by ear with a song if needed. Background music
+  from your folders is silent meanwhile; pause your own music app first.
 - **Volume** for karaoke songs.
 - **Video quality**: 1080p, or **720p (lighter on older computers)** if
   videos stutter.
@@ -431,6 +461,9 @@ On their phone, a guest:
   how long until it starts, worked out from the songs' lengths (a
   `.cdg`'s from its size; others as they played, or the night's
   average);
+- can cheer for whoever is singing (not themselves), with five big
+  buttons on the Line-up tab: **Clap**, **Fire**, **Love**, **Haha** and
+  **Party** (see [Cheers](#cheers));
 - can show you a big **Show the KJ** card with their name and next song;
 - can add a photo for the screen (if you allow it).
 
@@ -491,6 +524,29 @@ spreadsheet…** to save the list as a `.csv` file. The list is kept
 between nights, up to 1,000 requests (the oldest ticked ones go first
 when it's full). A message on the Host screen says when a new request
 comes in.
+
+### Cheers
+
+Each tap on a guest's phone floats up the edge of the singer screen and
+fades. They stay in a narrow strip at each side: on a `.cdg` song on a
+widescreen TV that's the black bars, so they never touch the lyrics, and
+on a video it's the very edge. They keep clear of the QR codes, and only
+so many show at once however fast people tap.
+
+In **⚙ Host settings → 📱 Phones**, under **Cheers**:
+
+- **Guests can cheer for the singer from their phones** (ticked to begin
+  with).
+- **Show the crowd's cheers on the singer screen after each song** (off
+  to begin with): for 8 seconds, "Give it up for" the singer, with how
+  many of each cheer they got. Guests can keep cheering while it's up,
+  and the numbers go up as they do. It counts applause and doesn't grade
+  the singing. The next singer's intro follows it. It shows when a song
+  ends or you press **⏹ Stop**; **⏭ Next singer** skips it.
+
+If you use your own Cloudflare relay, update it after updating Abyssal
+(the **📱 Phones** window offers it), or phones keep the old page without
+the buttons.
 
 ### With no internet: local-only mode
 

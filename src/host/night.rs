@@ -12,10 +12,13 @@ use super::mediactl::OtherApps;
 use super::music::{MusicLibrary, Shuffle};
 use super::phones::{Phones, Rules};
 use super::player::{self, Player, PlayerEvent};
+use super::reactions::Tally;
 use super::rotation::{EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style};
 use super::screen_window::{OwnedCodes, ScreenShare, ScreenView};
 use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs};
+use super::shortcuts::{self, Shortcut, Shortcuts};
 use super::showfile;
+use super::tap_test::{Outcome, TapTest, TAPS};
 use super::ui::{filter_sort, SortCol};
 use super::worker::{LibraryIndex, Song};
 use egui::{Color32, RichText};
@@ -122,6 +125,17 @@ pub struct Night {
     /// Sound devices found when the menu was first opened.
     devices: Option<Vec<String>>,
     confirm_new_night: bool,
+    /// The cheers for the current song (or the one on `card`).
+    tally: Tally,
+    /// The crowd's card, for a few seconds after a song.
+    card: Option<CheerCard>,
+    /// N was pressed during this song, and when: again soon after means
+    /// the next singer (see [`Self::shortcut`]).
+    skip_asked: Option<(EntryId, Instant)>,
+    keys: Shortcuts,
+    /// The tap-along test for the screen delay, and when it was last on
+    /// screen (it stops when its settings tab is closed).
+    tap_test: Option<(TapTest, Instant)>,
     /// Where the operator is dragging the song position bar to.
     scrub: Option<f64>,
     pub music_prefs: MusicPrefs,
@@ -167,6 +181,21 @@ pub struct Night {
 /// shouldn't cut the music dead).
 const MAX_FADE_STEP: f32 = 0.25;
 
+/// Who the crowd's card is for.
+struct CheerCard {
+    singer: SingerId,
+    name: String,
+    song: String,
+    until: Instant,
+}
+
+/// How long the crowd's card stays up. Guests can still cheer meanwhile:
+/// that's when people clap.
+const CARD_SECS: u32 = 8;
+
+/// How long N waits to be pressed again before it skips someone's song.
+const SKIP_WAIT: Duration = Duration::from_secs(3);
+
 /// What "My music app" can do on this system.
 #[cfg(target_os = "macos")]
 const OTHER_APP_NOTE: &str = "Works with Spotify and Apple Music. macOS asks once whether Abyssal \
@@ -192,6 +221,7 @@ impl Night {
         player.set_volume(prefs.volume);
         player.set_video_height(prefs.video_height as usize);
         player.prefer_device(prefs.device.clone());
+        player.set_screen_delay(prefs.screen_delay());
         Night {
             data_dir,
             saved: Some(show.clone()),
@@ -219,6 +249,11 @@ impl Night {
             expanded: None,
             devices: None,
             confirm_new_night: false,
+            tally: Tally::default(),
+            card: None,
+            skip_asked: None,
+            keys: Shortcuts::default(),
+            tap_test: None,
             scrub: None,
             music_prefs,
             music_lib: None,
@@ -330,7 +365,19 @@ impl Night {
         if self.phones.is_open() {
             self.phones.logic.timing = self.line_timing(index);
         }
+        self.phones.logic.cheer_for = self.cheer_for();
         self.phones.tick(&mut self.show, index, rules);
+        let cheers = self.phones.logic.take_cheers();
+        if !cheers.is_empty() {
+            for &r in &cheers {
+                self.tally.add(r);
+            }
+            self.screen.state().floats.add(&cheers, Instant::now());
+            ctx.request_repaint();
+            if self.screen_open {
+                ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
+            }
+        }
         let now_s = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -389,7 +436,8 @@ impl Night {
     /// CD+G plays 7,200 bytes a second), else the night's average.
     fn line_timing(&mut self, index: &LibraryIndex) -> super::phones::Timing {
         use super::phones::{Timing, DEFAULT_SONG_SECS};
-        let gap = self.show.options.intro_secs;
+        let card = if self.cards_on() { CARD_SECS } else { 0 };
+        let gap = self.show.options.intro_secs + card;
         let first_in = if self.show.current().is_some() {
             let len = self.player.duration();
             let left = if len > 0.0 {
@@ -489,6 +537,8 @@ impl Night {
 
     /// Plays the show's current song.
     fn play_current(&mut self, index: &LibraryIndex) {
+        self.card = None;
+        self.tally = Tally::default();
         let Some(c) = self.show.current() else { return };
         let id = c.entry.song.id.clone();
         let label = format!("{} - {}", c.entry.song.artist, c.entry.song.title);
@@ -568,12 +618,53 @@ impl Night {
         self.playing = None;
         self.player.stop();
         self.screen.state().tex = None;
+        self.show_card();
         self.show.finish_current(true);
         if self.show.options.auto_advance_secs.is_some() && self.show.next().is_some() {
-            match self.show.options.intro_secs {
+            // The crowd's card first, if there is one.
+            let card = if self.card.is_some() { CARD_SECS } else { 0 };
+            match self.show.options.intro_secs + card {
                 0 => self.start_next(index),
                 s => self.countdown = Some(Instant::now() + Duration::from_secs(s as u64)),
             }
+        }
+    }
+
+    /// The crowd can cheer and the host wants the card after songs.
+    fn cards_on(&self) -> bool {
+        self.phone_prefs.reactions
+            && self.phone_prefs.crowd_card
+            && self.phones.is_open()
+            && self.phones.logic.phones_here() > 0
+    }
+
+    /// Puts up the crowd's card for the current song, which is ending.
+    fn show_card(&mut self) {
+        self.card = None;
+        if !self.cards_on() {
+            return;
+        }
+        let Some(c) = self.show.current() else { return };
+        let Some(s) = self.show.singer(c.singer) else {
+            return;
+        };
+        self.card = Some(CheerCard {
+            singer: c.singer,
+            name: s.name.clone(),
+            song: format!("{} - {}", c.entry.song.title, c.entry.song.artist),
+            until: Instant::now() + Duration::from_secs(CARD_SECS as u64),
+        });
+    }
+
+    /// Who guests can cheer for: whoever is singing, or just has.
+    fn cheer_for(&self) -> Option<SingerId> {
+        if !self.phone_prefs.reactions {
+            None
+        } else if self.playing.is_some() {
+            let c = self.show.current().filter(|_| !self.karaoke_loading())?;
+            Some(c.singer)
+        } else {
+            self.card.as_ref().map(|c| c.singer)
         }
     }
 
@@ -584,6 +675,10 @@ impl Night {
 
     /// Stops the song (counted as sung, but no auto-advance).
     fn stop(&mut self) {
+        // (Not a song that hadn't started.)
+        if self.playing.is_some() && !self.karaoke_loading() {
+            self.show_card();
+        }
         self.deferred = None;
         self.player.stop();
         self.playing = None;
@@ -701,6 +796,14 @@ impl Night {
                 }
             }
         }
+        if let Some(c) = &self.card {
+            let left = c.until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.card = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         // Someone else is up next: any hold is over.
         let next = self.show.next().map(|t| t.entry);
         if self.hold.is_some_and(|held| held != next) {
@@ -739,8 +842,11 @@ impl Night {
                 }
             }
         }
+        self.tap_test_tick();
         self.player.sync_clock();
-        self.update_screen(ctx);
+        for key in self.update_screen(ctx) {
+            self.shortcut(key, index);
+        }
         if self.playing.is_some() {
             ctx.request_repaint();
         }
@@ -843,7 +949,11 @@ impl Night {
         }
         // Equal-loudness-ish curve: a linear volume ramp sounds like it
         // drops off a cliff at the end.
-        let v = self.music_gain * self.music_gain * p.volume;
+        let mut v = self.music_gain * self.music_gain * p.volume;
+        if self.tap_test_running() {
+            // Only the clicks, or there's no beat to tap to.
+            v = 0.0;
+        }
         self.player.music_set_volume(v);
         if self.music_gain <= 0.0 && self.music_target <= 0.0 && self.player.music_active() {
             self.player.music_stop();
@@ -1054,6 +1164,14 @@ impl Night {
                 error: self.player.picture_error(),
             };
         }
+        if let Some(c) = self.card.as_ref().filter(|_| self.playing.is_none()) {
+            return ScreenView::Cheers {
+                singer: c.name.clone(),
+                song: c.song.clone(),
+                tally: self.tally,
+                phones: self.phones.logic.phones_here(),
+            };
+        }
         // Loading the current song, or between songs: who's up.
         let (entry, singer) = match self.show.current() {
             Some(c) if self.playing.is_some() => (Some(&c.entry), Some(c.singer)),
@@ -1091,8 +1209,9 @@ impl Night {
 
     /// Tells the singer screen what to show, takes the song's newest
     /// picture, and acts on what happened in the screen's window. Every
-    /// time the logic runs, even with the main window covered.
-    fn update_screen(&mut self, ctx: &egui::Context) {
+    /// time the logic runs, even with the main window covered. Returns the
+    /// shortcuts pressed in that window.
+    fn update_screen(&mut self, ctx: &egui::Context) -> Vec<Shortcut> {
         let view = self.screen_view();
         let codes = self.owned_codes();
         let events = {
@@ -1108,7 +1227,7 @@ impl Night {
             std::mem::take(&mut st.events)
         };
         if !self.screen_open {
-            return;
+            return Vec::new();
         }
         if let Some(p) = events.moved_to {
             let old = self.prefs.screen_pos;
@@ -1126,6 +1245,7 @@ impl Night {
         } else if events.exit_full && self.fullscreen {
             self.set_fullscreen(ctx, false);
         }
+        events.shortcuts
     }
 
     /// The singer screen (for the preview in the main window).
@@ -1224,6 +1344,13 @@ impl Night {
                 self.now_line(ui, index);
                 ui.horizontal(|ui| self.buttons(ui, index));
                 ui.horizontal(|ui| self.music_row(ui));
+                if self.skip_pending() {
+                    ui.colored_label(
+                        Color32::from_rgb(230, 160, 60),
+                        "⏭ Press N again to end this song and go to the next singer.",
+                    );
+                    ui.ctx().request_repaint_after(Duration::from_millis(200));
+                }
                 if let Some((msg, warn)) = &self.message {
                     let mut clear = false;
                     ui.horizontal(|ui| {
@@ -1282,7 +1409,6 @@ impl Night {
     fn key_tempo_ui(&mut self, ui: &mut egui::Ui) {
         use super::keyshift::{MAX_KEY, MAX_TEMPO, MIN_TEMPO, TEMPO_STEP};
         let Some(c) = self.show.current() else { return };
-        let (singer, song) = (c.singer, c.entry.song.id.clone());
         // The singer's note from their phone ("key down 2"), by the
         // controls it's usually about.
         if let Some(note) = c.entry.note.clone() {
@@ -1296,7 +1422,7 @@ impl Night {
         };
         ui.label("Key").on_hover_text(
             "Moves the song up or down in semitones, at the same speed. Remembered for \
-             this singer and song.",
+             this singer and song. (− and + on the keyboard)",
         );
         if small(ui, "−", adj.key > -MAX_KEY) {
             adj.key -= 1;
@@ -1331,9 +1457,90 @@ impl Night {
             );
         }
         if adj != before {
-            self.player.set_adjust(adj);
-            self.show.set_adjust(singer, &song, adj);
+            self.set_adjust(adj);
         }
+    }
+
+    /// Plays the current song in this key and tempo, and remembers it for
+    /// its singer.
+    fn set_adjust(&mut self, adj: super::keyshift::Adjust) {
+        let Some(c) = self.show.current() else { return };
+        let (singer, song) = (c.singer, c.entry.song.id.clone());
+        let adj = adj.clamped();
+        self.player.set_adjust(adj);
+        self.show.set_adjust(singer, &song, adj);
+    }
+
+    /// Keyboard shortcuts on the Host screen: not while a box is being
+    /// typed in, a menu is open or a question is waiting for an answer.
+    pub fn keyboard(&mut self, ctx: &egui::Context, index: &LibraryIndex) {
+        if ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+            || self.rename.is_some()
+            || self.new_singer.is_some()
+            || self.confirm_new_night
+        {
+            self.keys.reset();
+            return;
+        }
+        let now = Instant::now();
+        for key in ctx.input(|i| self.keys.pressed(&i.events, now)) {
+            self.shortcut(key, index);
+        }
+        if self.keys.typing(now) {
+            self.skip_asked = None;
+        }
+    }
+
+    fn shortcut(&mut self, key: Shortcut, index: &LibraryIndex) {
+        // The tap-along test uses Space itself.
+        if self.tap_test_running() {
+            return;
+        }
+        if key == Shortcut::NextSinger {
+            match self.show.current().map(|c| c.entry.id) {
+                // Someone's singing: a stray N mustn't cut them off.
+                Some(entry) if !self.skip_pending() => {
+                    self.skip_asked = Some((entry, Instant::now()));
+                }
+                Some(_) => self.start_next(index),
+                None if self.show.next().is_some() => self.start_next(index),
+                None => {}
+            }
+            return;
+        }
+        if self.show.current().is_none() || self.playing.is_none() {
+            return;
+        }
+        let mut adj = self.player.adjust();
+        match key {
+            Shortcut::KeyDown | Shortcut::KeyUp => {
+                adj.key += if key == Shortcut::KeyUp { 1 } else { -1 };
+                self.set_adjust(adj);
+            }
+            // The rest need the song to have started.
+            _ if self.karaoke_loading() => {}
+            Shortcut::PlayPause if self.player.is_paused() => self.player.resume(),
+            Shortcut::PlayPause => self.player.pause(),
+            Shortcut::Back => self
+                .player
+                .seek(self.player.position() - shortcuts::JUMP_SECS),
+            Shortcut::Ahead => {
+                // Near the end it would end the song: that's what N is for.
+                let to = self.player.position() + shortcuts::JUMP_SECS;
+                if to < self.player.duration() {
+                    self.player.seek(to);
+                }
+            }
+            Shortcut::NextSinger => {}
+        }
+    }
+
+    /// N was pressed once during this song, a moment ago.
+    fn skip_pending(&self) -> bool {
+        let now = self.show.current().map(|c| c.entry.id);
+        self.skip_asked
+            .is_some_and(|(entry, at)| Some(entry) == now && at.elapsed() < SKIP_WAIT)
     }
 
     fn now_line(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
@@ -1405,10 +1612,10 @@ impl Night {
         let singing = self.show.current().is_some() && self.playing.is_some();
         if singing {
             if self.player.is_paused() {
-                if ui.button("▶ Resume").clicked() {
+                if ui.button("▶ Resume").on_hover_text("Space").clicked() {
                     self.player.resume();
                 }
-            } else if ui.button("⏸ Pause").clicked() {
+            } else if ui.button("⏸ Pause").on_hover_text("Space").clicked() {
                 self.player.pause();
             }
             if ui
@@ -1420,7 +1627,7 @@ impl Night {
             }
             if ui
                 .button("⏭ Next singer")
-                .on_hover_text("End this song and start the next singer now.")
+                .on_hover_text("End this song and start the next singer now. (N, twice)")
                 .clicked()
             {
                 self.start_next(index);
@@ -1460,6 +1667,7 @@ impl Night {
                     can,
                     egui::Button::new(RichText::new("▶ Start next singer").strong()),
                 )
+                .on_hover_text("N")
                 .clicked()
             {
                 self.start_next(index);
@@ -1623,6 +1831,147 @@ impl Night {
         }
     }
 
+    /// The tap-along test's clicks are playing.
+    fn tap_test_running(&self) -> bool {
+        matches!(&self.tap_test, Some((t, _)) if t.outcome.is_none())
+    }
+
+    /// Ends the tap-along test when a song starts, its settings tab is
+    /// closed, or its clicks run out.
+    fn tap_test_tick(&mut self) {
+        let Some((test, seen)) = &mut self.tap_test else {
+            return;
+        };
+        if self.playing.is_some() || seen.elapsed() > Duration::from_secs(1) {
+            self.tap_test = None;
+            self.player.clicks_stop();
+        } else if test.outcome.is_none() && self.player.clicks_position().is_none() {
+            test.outcome = Some(Outcome::TooFew);
+        }
+    }
+
+    /// The tap-along test, under the screen delay. Returns true if it
+    /// changed the delay.
+    fn tap_test_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut start = false;
+        let mut stop = false;
+        let mut use_delay = None;
+        let song = self.playing.is_some();
+        let other = self.other_playing();
+        match &mut self.tap_test {
+            None => {
+                let why = if song {
+                    "Not while a song is on: it plays clicks through the speakers."
+                } else {
+                    "Pause your music app first: it plays clicks to tap along to."
+                };
+                start = ui
+                    .add_enabled(!song && !other, egui::Button::new("👆 Tap-along test"))
+                    .on_hover_text(
+                        "Plays a steady click through the speakers. Tap along and it works out \
+                         the delay for you.",
+                    )
+                    .on_disabled_hover_text(why)
+                    .clicked();
+            }
+            Some((test, seen)) if test.outcome.is_none() => {
+                *seen = Instant::now();
+                // Space is a tap here, and mustn't also press a button.
+                let space = ui.input_mut(|i| {
+                    let mut pressed = false;
+                    i.events.retain(|e| match e {
+                        egui::Event::Key {
+                            key: egui::Key::Space,
+                            pressed: down,
+                            repeat,
+                            ..
+                        } => {
+                            pressed |= *down && !*repeat;
+                            false
+                        }
+                        _ => true,
+                    });
+                    pressed
+                });
+                ui.label("Tap exactly when you hear each click: the Space bar, or this button.");
+                let pad = ui.add_sized(
+                    [280.0, 56.0],
+                    egui::Button::new(
+                        RichText::new(format!("👆 Tap  ({} of {TAPS})", test.taps())).size(20.0),
+                    ),
+                );
+                // When the mouse goes down, not when it's let go.
+                let click =
+                    pad.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+                if space || click {
+                    if let Some(pos) = self.player.clicks_position() {
+                        test.tap(pos);
+                    }
+                }
+                stop = ui.button("Cancel").clicked();
+                // Taps are timed by the frame they arrive in.
+                ui.ctx().request_repaint();
+            }
+            Some((test, seen)) => {
+                *seen = Instant::now();
+                ui.ctx().request_repaint_after(Duration::from_millis(300));
+                let text = match test.outcome {
+                    Some(Outcome::Delay(0)) => {
+                        "Your speakers are on time: no delay needed.".to_string()
+                    }
+                    Some(Outcome::Delay(ms)) => {
+                        format!("Your speakers are about {ms} ms late.")
+                    }
+                    Some(Outcome::TooLate) => format!(
+                        "Your taps were more than {} ms late. Try again, right on the clicks.",
+                        super::settings::MAX_SCREEN_DELAY_MS
+                    ),
+                    Some(Outcome::Uneven) => {
+                        "Your taps were too uneven to tell. Try again.".to_string()
+                    }
+                    _ => "The clicks ended before there were enough taps. Try again.".to_string(),
+                };
+                ui.label(RichText::new(text).strong());
+                ui.horizontal(|ui| {
+                    if let Some(Outcome::Delay(ms)) = test.outcome {
+                        if ui.button(format!("Use {ms} ms")).clicked() {
+                            use_delay = Some(ms);
+                        }
+                    }
+                    start = ui
+                        .add_enabled(!other, egui::Button::new("Try again"))
+                        .clicked();
+                    stop = ui.button("Close").clicked();
+                });
+            }
+        }
+        if self
+            .tap_test
+            .as_ref()
+            .is_some_and(|(t, _)| t.outcome.is_some())
+        {
+            self.player.clicks_stop();
+        }
+        if start {
+            match self.player.clicks_start() {
+                Ok(()) => self.tap_test = Some((TapTest::default(), Instant::now())),
+                Err(e) => {
+                    self.tap_test = None;
+                    self.warn(e);
+                }
+            }
+        }
+        if let Some(ms) = use_delay {
+            self.prefs.set_screen_delay(ms);
+            self.player.set_screen_delay(ms);
+        }
+        if stop || use_delay.is_some() {
+            self.tap_test = None;
+            self.player.clicks_stop();
+        }
+        use_delay.is_some()
+    }
+
     /// The Playback tab of the Host settings window. Returns true if a
     /// setting changed (to save).
     pub fn playback_settings(&mut self, ui: &mut egui::Ui) -> bool {
@@ -1654,10 +2003,43 @@ impl Night {
         }
         if device_changed {
             changed = true;
+            self.tap_test = None;
+            // Each output has its own screen delay.
+            self.player.set_screen_delay(self.prefs.screen_delay());
             if let Err(e) = self.player.set_device(self.prefs.device.clone()) {
                 self.warn(e);
             }
         }
+        ui.add_space(8.0);
+        ui.strong("Screen delay");
+        let mut delay = self.prefs.screen_delay();
+        ui.horizontal(|ui| {
+            let slider = egui::Slider::new(&mut delay, 0..=super::settings::MAX_SCREEN_DELAY_MS)
+                .step_by(10.0)
+                .suffix(" ms");
+            let mut moved = ui.add(slider).changed();
+            if ui
+                .add_enabled(delay != 0, egui::Button::new("No delay"))
+                .clicked()
+            {
+                delay = 0;
+                moved = true;
+            }
+            if moved {
+                self.prefs.set_screen_delay(delay);
+                self.player.set_screen_delay(delay);
+                changed = true;
+            }
+        });
+        ui.label(
+            RichText::new(
+                "For Bluetooth speakers, which play a little late (often 150-250 ms): if the \
+                 lyrics run ahead of the music, play a song and raise this until they match. \
+                 If the lyrics are late, lower it. Remembered for the sound output chosen above.",
+            )
+            .weak(),
+        );
+        changed |= self.tap_test_ui(ui);
         ui.add_space(8.0);
         ui.strong("Video quality");
         for (h, label) in [
@@ -2441,6 +2823,41 @@ mod tests {
             MusicPrefs::default(),
         );
         assert_eq!(back.show, n.show);
+    }
+
+    #[test]
+    fn n_starts_the_next_singer_but_asks_during_a_song() {
+        let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let press = |n: &mut Night, k| n.shortcut(k, &idx);
+        let singing = |n: &Night| n.show.current().map(|c| c.singer);
+        press(&mut n, Shortcut::NextSinger);
+        assert!(singing(&n).is_none() && n.message.is_none());
+        let a = n.show.add_singer("Alex").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        for s in [a, b] {
+            n.queue_by_id(s, Path::new("/nope/a.mp4"), &idx);
+        }
+        press(&mut n, Shortcut::NextSinger);
+        assert_eq!(singing(&n), Some(a));
+        press(&mut n, Shortcut::NextSinger);
+        assert_eq!(singing(&n), Some(a), "asks first");
+        // Too long ago: asks again.
+        n.skip_asked = n.skip_asked.map(|(e, at)| (e, at - SKIP_WAIT));
+        press(&mut n, Shortcut::NextSinger);
+        assert_eq!(singing(&n), Some(a));
+        press(&mut n, Shortcut::NextSinger);
+        assert_eq!(singing(&n), Some(b));
+        assert!(!n.skip_pending(), "the new song isn't skipped by one press");
+        // The key, within its limits, remembered for the singer.
+        for _ in 0..9 {
+            press(&mut n, Shortcut::KeyDown);
+        }
+        press(&mut n, Shortcut::KeyUp);
+        let max = crate::host::keyshift::MAX_KEY;
+        assert_eq!(n.player.adjust().key, 1 - max);
+        let kept = n.show.adjust_for(b, Path::new("/nope/a.mp4"));
+        assert_eq!(kept.key, 1 - max);
     }
 
     #[test]

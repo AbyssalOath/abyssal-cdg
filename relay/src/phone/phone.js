@@ -509,6 +509,7 @@ function renderStatus() {
   else if (!state.hostOnline) { text = "KJ offline"; cls = ""; }
   else { text = "Connected"; cls = "ok"; }
   el.className = "status " + cls;
+  renderCheer();
   $("status-text").textContent = text;
   const banner = $("banner");
   let b = "";
@@ -979,6 +980,47 @@ function renderLine() {
   else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
   $("place").textContent = text;
   checkBuzz(place);
+  renderCheer();
+}
+
+// ---- cheers -----------------------------------------------------------------------
+//
+// Taps for whoever is singing, which float up the singer screen. Sent at
+// most once a second, added up, and not kept in the outbox: a cheer that
+// arrives after the song is no use.
+const CHEER_EVERY = 1000;
+let cheers = {};
+let cheerTimer = null;
+let cheerSent = 0;
+function renderCheer() {
+  // (An older app doesn't say `react`.)
+  const who = state.rotation && state.rotation.react;
+  const on = !!who && who !== state.name && canRequest();
+  $("cheer").hidden = !on;
+  if (on) $("cheer-who").textContent = "Cheer for " + who + "!";
+  else cheers = {};
+}
+function sendCheers() {
+  cheerTimer = null;
+  const taps = cheers;
+  cheers = {};
+  if (!Object.keys(taps).length) return;
+  cheerSent = Date.now();
+  send({ t: "react", ...taps });
+}
+for (const b of document.querySelectorAll("[data-cheer]")) {
+  b.addEventListener("click", () => {
+    const kind = b.dataset.cheer;
+    cheers[kind] = Math.min((cheers[kind] || 0) + 1, 9);
+    if (!cheerTimer) cheerTimer = setTimeout(sendCheers, Math.max(0, CHEER_EVERY - (Date.now() - cheerSent)));
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch {} }
+    if (b.querySelectorAll(".cheer-pop").length < 6) {
+      const pop = icon(kind);
+      pop.classList.add("cheer-pop");
+      pop.addEventListener("animationend", () => pop.remove());
+      b.append(pop);
+    }
+  });
 }
 
 // ---- buzz when it's nearly your turn ---------------------------------------------

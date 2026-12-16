@@ -1,0 +1,171 @@
+//! Keyboard shortcuts for running the show. They work on the Host screen
+//! (when nothing is being typed) and on the singer screen's own window;
+//! `night.rs` acts on them.
+
+use egui::{Event, Key};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    PlayPause,
+    NextSinger,
+    Back,
+    Ahead,
+    KeyDown,
+    KeyUp,
+}
+
+/// How far ← and → jump, in seconds.
+pub const JUMP_SECS: f64 = 10.0;
+
+/// The list, for the top bar.
+pub const HELP: &str = "Space: pause or resume\n\
+     N: start the next singer (during a song, press it twice)\n\
+     Left / right arrow: back or ahead 10 seconds\n\
+     − / +: key down or up\n\
+     F11 / Esc on the singer screen: fullscreen on or off\n\n\
+     They wait while you're typing in a box: click outside it first.";
+
+/// Shortcuts stay off this long after a letter that isn't one.
+const TYPING: Duration = Duration::from_secs(1);
+
+/// Reads one window's shortcuts from its key presses.
+#[derive(Default)]
+pub struct Shortcuts {
+    typed: Option<Instant>,
+    plus_down: bool,
+}
+
+impl Shortcuts {
+    /// The shortcuts pressed in these events. Holding a key down counts
+    /// once, and Ctrl, Alt or Cmd with a key is something else (Ctrl and +
+    /// zooms).
+    ///
+    /// Someone typing a name without having clicked in a box (a box lets
+    /// go of the keyboard after Enter) isn't pressing shortcuts: "Jenny"
+    /// mustn't skip the singer, nor "Toto Africa" pause them.
+    pub fn pressed(&mut self, events: &[Event], now: Instant) -> Vec<Shortcut> {
+        let mut out = Vec::new();
+        for e in events {
+            match e {
+                Event::Text(t)
+                    if t.chars()
+                        .any(|c| c.is_alphanumeric() && !c.eq_ignore_ascii_case(&'n')) =>
+                {
+                    self.typed = Some(now);
+                }
+                Event::WindowFocused(false) => self.plus_down = false,
+                Event::Key {
+                    key,
+                    pressed,
+                    repeat,
+                    modifiers: m,
+                    ..
+                } => {
+                    let fresh = if matches!(key, Key::Plus | Key::Equals) {
+                        // One key on many keyboards, + with Shift. Let go
+                        // of Shift first and egui sees = released, not +,
+                        // and calls every + after that a repeat.
+                        let was_down = std::mem::replace(&mut self.plus_down, *pressed);
+                        *pressed && !was_down
+                    } else {
+                        *pressed && !*repeat
+                    };
+                    if fresh && !(m.ctrl || m.alt || m.command || m.mac_cmd) && !self.typing(now) {
+                        out.extend(shortcut(*key));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Something was typed a moment ago.
+    pub fn typing(&self, now: Instant) -> bool {
+        self.typed
+            .is_some_and(|at| now.saturating_duration_since(at) < TYPING)
+    }
+
+    /// The keys went to a text box: start again after it.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+fn shortcut(key: Key) -> Option<Shortcut> {
+    match key {
+        Key::Space => Some(Shortcut::PlayPause),
+        Key::N => Some(Shortcut::NextSinger),
+        Key::ArrowLeft => Some(Shortcut::Back),
+        Key::ArrowRight => Some(Shortcut::Ahead),
+        Key::Minus => Some(Shortcut::KeyDown),
+        Key::Plus | Key::Equals => Some(Shortcut::KeyUp),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Modifiers;
+
+    fn key(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn typing_a_name_isnt_a_shortcut() {
+        let mut g = Shortcuts::default();
+        let start = Instant::now();
+        let mut typed = |word: &str, at: f32| -> Vec<Shortcut> {
+            let mut got = Vec::new();
+            for (i, c) in word.chars().enumerate() {
+                let k = Key::from_name(&c.to_uppercase().to_string()).unwrap_or(Key::Space);
+                let events = [
+                    key(k, true, false, Modifiers::NONE),
+                    Event::Text(c.to_string()),
+                ];
+                let now = start + Duration::from_secs_f32(at + i as f32 * 0.1);
+                got.extend(g.pressed(&events, now));
+            }
+            got
+        };
+        assert_eq!(typed("jenny b", 0.0), []);
+        // Only its first letter can't be told apart.
+        assert_eq!(typed("nina", 10.0), [Shortcut::NextSinger]);
+        // Real presses, once the typing is over.
+        assert_eq!(typed("nn", 20.0), [Shortcut::NextSinger; 2]);
+    }
+
+    #[test]
+    fn only_fresh_plain_presses_count() {
+        let none = Modifiers::NONE;
+        let events = [
+            key(Key::Space, true, false, none),
+            key(Key::Space, true, true, none),
+            key(Key::Space, false, false, none),
+            key(Key::N, true, false, Modifiers::CTRL),
+            key(Key::Plus, true, false, Modifiers::COMMAND),
+            key(Key::Plus, false, false, Modifiers::COMMAND),
+            key(Key::A, true, false, none),
+            key(Key::Plus, true, false, Modifiers::SHIFT),
+            // Shift let go first: egui thinks + is still down.
+            key(Key::Equals, false, false, none),
+            key(Key::Plus, true, true, Modifiers::SHIFT),
+            // Held.
+            key(Key::Plus, true, true, Modifiers::SHIFT),
+            key(Key::Plus, false, false, Modifiers::SHIFT),
+        ];
+        assert_eq!(
+            Shortcuts::default().pressed(&events, Instant::now()),
+            [Shortcut::PlayPause, Shortcut::KeyUp, Shortcut::KeyUp]
+        );
+    }
+}

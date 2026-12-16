@@ -385,25 +385,34 @@ pub struct PictureFeed(Arc<Mutex<FeedState>>);
 struct FeedState {
     visual: Option<LiveVisual>,
     clock: Clock,
+    /// Seconds (as heard) the picture runs behind the audio sent out, for
+    /// speakers that play late (Bluetooth).
+    delay: f64,
 }
 
-/// Where the song is: `pos` seconds at `at`, moving at `rate` song
-/// seconds per second (0 while paused).
+/// Where the song is: `pos` seconds at `at`, moving at `speed` song
+/// seconds per second (or standing still, if not `playing`).
 #[derive(Clone, Copy, Debug, Default)]
 struct Clock {
     at: Option<Instant>,
     pos: f64,
-    rate: f64,
+    speed: f64,
+    playing: bool,
     duration: f64,
 }
 
 impl Clock {
-    fn now(&self) -> f64 {
-        match self.at {
-            Some(at) => (self.pos + at.elapsed().as_secs_f64() * self.rate)
-                .clamp(0.0, self.duration.max(0.0)),
-            None => self.pos,
-        }
+    /// Where the song is in what's heard `delay` seconds after it's sent
+    /// out. Paused, it stays that far behind, so pausing and resuming
+    /// don't make the picture jump.
+    fn heard(&self, delay: f64) -> f64 {
+        let Some(at) = self.at else { return self.pos };
+        let since = if self.playing {
+            at.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
+        (self.pos + (since - delay) * self.speed).clamp(0.0, self.duration.max(0.0))
     }
 }
 
@@ -412,11 +421,11 @@ impl PictureFeed {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The picture at the song's current time, if it changed since anyone
-    /// last asked.
+    /// The picture for what's heard now (the song's current time, less the
+    /// screen delay), if it changed since anyone last asked.
     pub fn frame(&self) -> Option<Frame> {
         let mut s = self.state();
-        let t = s.clock.now();
+        let t = s.clock.heard(s.delay);
         match s.visual.as_mut()? {
             LiveVisual::Cdg { playback, shown } => {
                 let p = playback.seek(t);
@@ -551,6 +560,8 @@ pub struct Player {
     preloaded: Option<(PathBuf, Result<Media, String>)>,
     ended_sent: bool,
     music: Option<MusicTrack>,
+    /// The tap-along test's clicks (`tap_test.rs`).
+    clicks: Option<Sink>,
 }
 
 impl Default for Player {
@@ -574,6 +585,7 @@ impl Default for Player {
             preloaded: None,
             ended_sent: false,
             music: None,
+            clicks: None,
         }
     }
 }
@@ -694,10 +706,17 @@ impl Player {
         let clock = Clock {
             at: Some(Instant::now()),
             pos: self.position(),
-            rate: if playing { self.applied.speed() } else { 0.0 },
+            speed: self.applied.speed(),
+            playing,
             duration: self.duration,
         };
         self.feed.state().clock = clock;
+    }
+
+    /// Runs the picture this far behind the audio, for speakers that play
+    /// late. The audio isn't touched; it applies straight away.
+    pub fn set_screen_delay(&mut self, ms: u32) {
+        self.feed.state().delay = ms as f64 / 1000.0;
     }
 
     pub fn is_paused(&self) -> bool {
@@ -750,6 +769,7 @@ impl Player {
         self.sink = None;
         // Background music moves on to a new track on the new device.
         self.music = None;
+        self.clicks = None;
         self.output = None;
         self.open_output()?;
         if let (Some((_, ch, rate)), Some(audio)) =
@@ -830,6 +850,7 @@ impl Player {
 
     /// Stops and unloads the song.
     pub fn stop(&mut self) {
+        self.clicks = None;
         self.sink = None;
         self.song = None;
         self.media_audio = None;
@@ -871,6 +892,34 @@ impl Player {
         }
         self.ended_sent = false;
         self.sync_clock();
+    }
+
+    // ---- the tap-along test --------------------------------------------
+
+    /// Plays the tap-along test's clicks, from the start.
+    pub fn clicks_start(&mut self) -> Result<(), String> {
+        self.clicks = None;
+        self.open_output()?;
+        let (_, handle) = self.output.as_ref().expect("opened");
+        let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
+        sink.set_volume(self.volume);
+        let pcm = super::tap_test::clicks();
+        sink.append(SamplesBuffer::new(1, super::tap_test::RATE, pcm));
+        self.clicks = Some(sink);
+        Ok(())
+    }
+
+    pub fn clicks_stop(&mut self) {
+        self.clicks = None;
+    }
+
+    /// Seconds into the clicks, while they play. The same clock as a
+    /// song's [`Self::position`], which the screen delay is taken from.
+    pub fn clicks_position(&self) -> Option<f64> {
+        self.clicks
+            .as_ref()
+            .filter(|s| !s.empty())
+            .map(|s| s.get_pos().as_secs_f64())
     }
 
     // ---- background music ----------------------------------------------
@@ -1109,6 +1158,75 @@ mod tests {
         };
         pb.seek(0.5);
         assert_eq!(&pb.rgba()[..4], &[255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn the_screen_delay_holds_the_picture_back() {
+        let paused = Clock {
+            at: Some(Instant::now()),
+            pos: 10.0,
+            speed: 1.0,
+            playing: false,
+            duration: 60.0,
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 0.05, "{a} isn't about {b}");
+        near(paused.heard(0.0), 10.0);
+        // The same distance behind while paused as while playing.
+        near(paused.heard(0.2), 9.8);
+        let playing = Clock {
+            playing: true,
+            ..paused
+        };
+        near(playing.heard(0.2), 9.8);
+        // The speakers are late in real time: at half speed that's half as
+        // much of the song.
+        let slow = Clock {
+            speed: 0.5,
+            ..paused
+        };
+        near(slow.heard(0.2), 9.9);
+        // The first moments of a song: not before its start.
+        let start = Clock { pos: 0.1, ..paused };
+        assert_eq!(start.heard(0.5), 0.0);
+    }
+
+    /// Through the feed the singer screen draws from: a red screen that
+    /// turns up 1 s in isn't shown until the delay has passed too.
+    #[test]
+    fn the_feed_shows_the_delayed_picture() {
+        let mut w = crate::cdg::CdgWriter::new();
+        let mut low = [crate::cdg::CdgColor::new(0, 0, 0); 8];
+        low[1] = crate::cdg::CdgColor::new(15, 0, 0);
+        w.load_color_table(&low, false);
+        w.memory_preset(0);
+        w.pad_until(1.0);
+        w.memory_preset(1);
+        w.pad_until(3.0);
+        let mut p = Player::default();
+        {
+            let mut f = p.feed.state();
+            f.visual = Some(LiveVisual::Cdg {
+                playback: Box::new(CdgPlayback::new(w.into_bytes())),
+                shown: usize::MAX,
+            });
+            f.clock = Clock {
+                at: Some(Instant::now()),
+                pos: 1.2,
+                speed: 1.0,
+                playing: false,
+                duration: 3.0,
+            };
+        }
+        let red = |p: &Player| p.feed().frame().expect("a new picture").rgba[0] == 255;
+        assert!(red(&p), "no delay");
+        p.set_screen_delay(400);
+        assert!(!red(&p), "0.4 s behind: not there yet");
+        p.set_screen_delay(0);
+        assert!(red(&p), "and back");
+        // It's the operator's setting: stopping a song doesn't reset it.
+        p.set_screen_delay(400);
+        p.stop();
+        assert_eq!(p.feed.state().delay, 0.4);
     }
 
     /// A WAV of a 440 Hz tone, `secs` long.

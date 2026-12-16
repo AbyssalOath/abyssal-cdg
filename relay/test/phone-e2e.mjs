@@ -276,6 +276,10 @@ try {
   assert.match(await zoe.text("line"), /Zoë\s*Hey Jude — The Beatles[\s\S]*Next/);
   // 5 minutes left of the walk-up's song, then 4 for Hey Jude.
   assert.match(await zoe.text("line"), /Halo — Beyoncé\s*You\s*~9 min/);
+  // Cheers for the walk-up singer, added up and sent together.
+  assert.ok(await zoe.visible("cheer"));
+  assert.equal(await zoe.text("cheer-who"), "Cheer for Walk Up!");
+  for (const k of ["clap", "clap", "heart", "clap"]) await zoe.click(`[data-cheer=${k}]`);
   await zoe.shot("5-line.png");
   // Scrolled to the bottom, the last singer clears the tab bar (until
   // 0.4.3 a page longer than the screen lost its end under it).
@@ -479,6 +483,7 @@ try {
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
   assert.equal(result.added, 0);
+  assert.deepEqual(result.cheers, [3, 0, 1, 0, 0]);
   console.log("PASS", JSON.stringify(result));
 } finally {
   browser.close();

@@ -16,6 +16,8 @@
 
 use super::display::{self, Screen};
 use super::player::PictureFeed;
+use super::reactions::{Floats, Tally};
+use super::shortcuts::{Shortcut, Shortcuts};
 use egui::{Color32, TextureHandle};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -36,15 +38,19 @@ pub struct ScreenState {
     pub hint_until: Option<Instant>,
     /// From the window, for the night to act on (then cleared).
     pub events: ScreenEvents,
+    keys: Shortcuts,
+    /// Guests' cheers on their way up the sides.
+    pub floats: Floats,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScreenEvents {
     pub toggle_full: bool,
     pub exit_full: bool,
     pub close: bool,
     /// Where the window is now (not while fullscreen).
     pub moved_to: Option<[f32; 2]>,
+    pub shortcuts: Vec<Shortcut>,
 }
 
 /// [`display::Screen`], owning what it shows.
@@ -60,6 +66,12 @@ pub enum ScreenView {
         artist: String,
         /// When the song starts by itself.
         starts_at: Option<Instant>,
+    },
+    Cheers {
+        singer: String,
+        song: String,
+        tally: Tally,
+        phones: usize,
     },
     Idle {
         next: Vec<String>,
@@ -111,6 +123,8 @@ impl ScreenShare {
             fullscreen: false,
             hint_until: None,
             events: ScreenEvents::default(),
+            keys: Shortcuts::default(),
+            floats: Floats::default(),
         })))
     }
 
@@ -171,6 +185,12 @@ impl ScreenShare {
         if ctx.input(|i| i.viewport().close_requested()) {
             st.events.close = true;
         }
+        let keys = ctx.input(|i| st.keys.pressed(&i.events, Instant::now()));
+        if !keys.is_empty() {
+            st.events.shortcuts.extend(keys);
+            // The night acts on them: wake it, if nothing is playing.
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         // Keep drawing while there's something moving: a song's picture,
         // or a countdown. Otherwise the night asks when something changes.
         match &st.view {
@@ -230,6 +250,17 @@ impl ScreenState {
                         .ceil() as u32
                 }),
             },
+            ScreenView::Cheers {
+                singer,
+                song,
+                tally,
+                phones,
+            } => Screen::Cheers {
+                singer,
+                song,
+                tally: *tally,
+                phones: *phones,
+            },
             ScreenView::Idle { next, music } => Screen::Idle {
                 next,
                 music: music.as_deref(),
@@ -250,6 +281,13 @@ impl ScreenState {
             color: c.color,
         };
         display::draw(painter, rect, &screen, &codes);
+        if !matches!(screen, Screen::Picture { .. } | Screen::Cheers { .. }) {
+            self.floats.clear();
+        } else if !self.floats.is_empty() {
+            let cards = display::cards_over(rect, &screen, &codes);
+            self.floats.draw(painter, rect, &cards, Instant::now());
+            ctx.request_repaint();
+        }
     }
 }
 

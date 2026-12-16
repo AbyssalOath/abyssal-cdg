@@ -885,6 +885,29 @@ impl PhonesWindow {
             );
 
         ui.add_space(8.0);
+        ui.strong("Cheers");
+        ui.checkbox(
+            &mut prefs.reactions,
+            "Guests can cheer for the singer from their phones",
+        )
+        .on_hover_text(
+            "Five buttons on the phones' Line-up tab (clap, fire, love, haha, party). Each tap \
+             floats up the edge of the singer screen, beside the lyrics and clear of the QR \
+             codes.",
+        );
+        ui.add_enabled(
+            prefs.reactions,
+            egui::Checkbox::new(
+                &mut prefs.crowd_card,
+                "Show the crowd's cheers on the singer screen after each song",
+            ),
+        )
+        .on_hover_text(
+            "For 8 seconds after a song: who sang, and how many of each cheer they got. Guests \
+             can keep cheering meanwhile. The next singer comes up after it.",
+        );
+
+        ui.add_space(8.0);
         ui.strong("Songs you don't have");
         ui.checkbox(
             &mut prefs.asks,

@@ -10,6 +10,7 @@
 //! its QR code in a corner, so guests can join between songs (never over a
 //! song's picture).
 
+use super::reactions::{self, Tally};
 use egui::{Align2, Color32, FontId, Rect, TextureHandle};
 
 /// What's on the singer screen.
@@ -29,6 +30,14 @@ pub enum Screen<'a> {
         artist: &'a str,
         /// Seconds until it starts by itself.
         countdown: Option<u32>,
+    },
+    /// A song just ended: the crowd's cheers for it.
+    Cheers {
+        singer: &'a str,
+        song: &'a str,
+        tally: Tally,
+        /// Phones in the room.
+        phones: usize,
     },
     /// Nothing playing: the next few singers, and the background music.
     Idle {
@@ -199,6 +208,12 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                 );
             }
         }
+        Screen::Cheers {
+            singer,
+            song,
+            tally,
+            phones,
+        } => reactions::draw_card(painter, rect, singer, song, tally, *phones),
         Screen::Idle { next, music } => {
             painter.text(
                 c - egui::vec2(0.0, h * 0.28),
@@ -260,6 +275,15 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
         };
         draw_cards(painter, rect, codes, clear);
     }
+}
+
+/// Where the QR codes are over a song's picture or its cheers (which keep
+/// clear of them).
+pub fn cards_over(rect: Rect, screen: &Screen, codes: &Codes) -> Vec<Rect> {
+    if matches!(screen, Screen::Picture { .. }) && !codes.during_songs {
+        return Vec::new();
+    }
+    card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, 0.0).0
 }
 
 /// The corners, in the order codes take them: one code per corner,
@@ -471,6 +495,15 @@ mod tests {
             error: Some("No picture"),
         };
         assert_eq!(shapes_for(&pic), 1);
+        // The crowd's card: the five icons and counts once there are any.
+        let cheers = |tally| Screen::Cheers {
+            singer: "Alex",
+            song: "Africa - Toto",
+            tally,
+            phones: 3,
+        };
+        assert_eq!(shapes_for(&cheers(Tally::default())), 4);
+        assert_eq!(shapes_for(&cheers(Tally([3, 0, 1, 0, 0]))), 14);
     }
 
     #[test]

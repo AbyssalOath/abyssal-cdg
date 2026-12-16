@@ -45,14 +45,17 @@ pub mod photos;
 pub mod player;
 pub mod protocol;
 pub mod qr;
+pub mod reactions;
 pub mod relay;
 pub mod rotation;
 pub mod screen_window;
 pub mod search;
 pub mod settings;
+pub mod shortcuts;
 pub mod showfile;
 pub mod songbook;
 pub mod store;
+pub mod tap_test;
 pub mod to_editor;
 pub mod ui;
 pub mod worker;
@@ -360,6 +363,8 @@ impl HostState {
                     self.phones_win.button(ui, n);
                     self.requests_win.button(ui, &n.asks);
                 }
+                ui.label(egui::RichText::new("⌨ Shortcuts").weak())
+                    .on_hover_text(shortcuts::HELP);
             });
             ui.add_space(4.0);
         });
@@ -369,6 +374,7 @@ impl HostState {
         };
         let mut singers = Vec::new();
         if let Some(n) = &mut self.night {
+            n.keyboard(ui.ctx(), &index);
             egui::Panel::top("host_transport").show(ui, |ui| {
                 ui.add_space(4.0);
                 n.transport_ui(ui, &index);

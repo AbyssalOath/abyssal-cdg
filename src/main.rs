@@ -12547,6 +12547,8 @@ mod icon_coverage {
             ("host/ui.rs", include_str!("host/ui.rs")),
             ("host/library.rs", include_str!("host/library.rs")),
             ("host/night.rs", include_str!("host/night.rs")),
+            ("host/reactions.rs", include_str!("host/reactions.rs")),
+            ("host/shortcuts.rs", include_str!("host/shortcuts.rs")),
             ("host/display.rs", include_str!("host/display.rs")),
             ("host/rotation.rs", include_str!("host/rotation.rs")),
             ("host/player.rs", include_str!("host/player.rs")),
