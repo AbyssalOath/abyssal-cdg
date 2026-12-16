@@ -7,6 +7,8 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-16
+
 ### Added
 
 - **The night's recap** in Host mode (**📊 Recap** at the top): songs,
