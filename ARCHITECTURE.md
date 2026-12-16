@@ -234,7 +234,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   ui.rs        The library view and Host settings' folder list.
   to_editor.rs "Open in the editor": a song's project (same name beside it, or
                a recent one with the same artist/title), or its `.cdg` + audio.
-  rotation.rs  The singer rotation (pure): five styles, turns, away, history.
+  rotation.rs  The singer rotation (pure): five styles, turns, away, history,
+               duets (a partner on someone else's entry).
   showfile.rs  Saves tonight's show (`show.json`) after every change.
   player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
                video through the bundled ffmpeg, audio through rodio; key and
@@ -282,7 +283,7 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                per connection, unencrypted); this computer's addresses and
                the Wi-Fi QR code's text.
   phones.rs    `RoomLogic` (pure: guests, approval, rate limits, requests ->
-               rotation changes, the song list for phones) and `Phones`
+               rotation changes, duet invitations and their answers, the song list for phones) and `Phones`
                (the open room over a relay or the local server,
                `host-phones.json`, switching to local mode and back).
   phones_ui.rs The Phones window, its top-bar button and Host settings' Phones

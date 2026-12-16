@@ -244,7 +244,7 @@ function canRequest() {
 const state = {
   ws: null, connected: false, hostOnline: false, joined: false, pending: false,
   name: saved.name || "", rotation: null, you: null, ended: false, backoff: 500,
-  parts: [], everConnected: false, paused: false,
+  parts: [], everConnected: false, paused: false, guests: [],
 };
 
 function connect() {
@@ -362,10 +362,17 @@ async function onApp(m) {
       renderPhoto();
       renderResults();
       break;
+    case "guests":
+      state.guests = m.list || [];
+      renderMine();
+      renderSheetWith();
+      break;
     case "you":
+      duetNews(state.you, m);
       state.you = m;
       undoNow();
       checkAdded();
+      checkInvites();
       $("away").checked = !!m.away;
       renderMine();
       renderLine();
@@ -441,6 +448,11 @@ const WHY_TEXT = {
   "photos-off": "The KJ isn't taking photos right now.",
   "photo-blocked": "The KJ took your photo off.",
   "bad-photo": "That photo didn't work. Try another one.",
+  "duets-off": "The KJ turned off asking people to sing together.",
+  "no-such-guest": "They're not in the room any more.",
+  "said-no": "They already said no to this one.",
+  "too-many-invites": "You've already asked two people. Wait for an answer first.",
+  "invite-gone": "That song isn't waiting for you any more.",
   "too-many-stars": "That's as many favorites as you can have. Take another song off them first.",
 };
 function onAck(m) {
@@ -458,7 +470,8 @@ function onAck(m) {
   if (m.r === undoReq) { if (!m.ok) undoSong = null; undoReq = null; }
   if (req.t === "queue" && doneAck(m)) { /* shown on the sheet */ }
   else if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
-  else if (req.t === "queue") toast("Added to your songs.");
+  else if (req.t === "queue") toast(m.why ? "Added to your songs. " + WHY_TEXT[m.why] : "Added to your songs.");
+  else if (req.t === "duet") toast(req.with ? "We asked " + guestName(req.with) + "." : "OK, it's just you on that one.");
   else if (req.t === "ask") toast("Sent to the KJ. Thanks!");
   else if (req.t === "photo" && !req.quiet) toast(req.jpeg ? "Photo added." : "Photo removed.");
   // A photo the app can't use (or the KJ removed) isn't offered again.
@@ -916,8 +929,22 @@ function renderMine() {
       if (confirm("Take “" + s.title + "” off your list?")) request({ t: "remove", entry: s.entry });
     });
     li.append(up, down, rm);
+    renderWith(li.querySelector(".what"), s);
     list.append(li);
   });
+  // Other people's songs they're singing too.
+  const duets = (state.you && state.you.duets) || [];
+  for (const d of duets) {
+    const li = songRow(d.number, d.title, d.artist);
+    li.querySelector(".what").append(el("div", "duet-state yes", "With " + d.from));
+    const rm = el("button", "mini", "×");
+    rm.setAttribute("aria-label", "Don't sing this one");
+    rm.addEventListener("click", () => {
+      if (confirm("Not singing “" + d.title + "” with " + d.from + "?")) request({ t: "duet-answer", entry: d.entry, yes: false });
+    });
+    li.append(rm);
+    list.append(li);
+  }
   for (const m of saved.outbox) {
     if (m.t !== "queue") continue;
     const s = library.byNum.get(m.song);
@@ -925,7 +952,7 @@ function renderMine() {
     li.append(el("span", "tag wait", "Waiting to send"));
     list.append(li);
   }
-  const count = songs.length + saved.outbox.filter((m) => m.t === "queue").length;
+  const count = songs.length + duets.length + saved.outbox.filter((m) => m.t === "queue").length;
   $("mine-count").textContent = count ? "(" + count + ")" : "";
   $("mine-empty").hidden = count > 0;
   const limit = state.you && state.you.limit;
@@ -936,6 +963,13 @@ $("mine-find").addEventListener("click", () => { showTab("songs"); goHome(); });
 
 $("away").addEventListener("change", (e) => request({ t: "away", on: e.target.checked }));
 
+// On stage now, alone or in a duet (an older app only says the name).
+function amSinging() {
+  const now = state.rotation && state.rotation.now;
+  if (!now) return false;
+  const me = state.you && state.you.singer;
+  return now.ids ? now.ids.includes(me) : now.name === state.name;
+}
 function aboutMins(m) {
   return m == null ? "" : "~" + Math.max(1, m) + " min";
 }
@@ -960,7 +994,7 @@ function renderLine() {
     w.append(el("div", "t", p.name));
     if (p.title) w.append(el("div", "a", p.artist ? p.title + " — " + p.artist : p.title));
     li.append(el("span", "num", String(i + 1)), w);
-    if (p.id === me) {
+    if (me && (p.id === me || p.with === me)) {
       li.classList.add("you");
       li.append(el("span", "tag mine", "You"));
       if (place < 0) place = i;
@@ -972,12 +1006,12 @@ function renderLine() {
   $("line-empty").hidden = up.length > 0;
   let text = "";
   const mins = place > 0 ? up[place].mins : null;
-  if (r && r.now && me && r.now.name === state.name) text = "You're singing now!";
+  if (me && amSinging()) text = "You're singing now!";
   else if (place === 0) text = "You're up next!";
   else if (place > 0 && mins != null) text = "You're up in about " + mins + (mins === 1 ? " minute" : " minutes") + " (number " + (place + 1) + " in line).";
   else if (place > 0) text = "You're number " + (place + 1) + " in line.";
   else if (state.you && state.you.away) text = "You're on a break. Untick it below when you're back.";
-  else if (state.you && !state.you.songs.length) text = "Pick a song to get in line.";
+  else if (state.you && !state.you.songs.length && !(state.you.duets || []).length) text = "Pick a song to get in line.";
   $("place").textContent = text;
   checkBuzz(place);
   renderCheer();
@@ -995,7 +1029,9 @@ let cheerSent = 0;
 function renderCheer() {
   // (An older app doesn't say `react`.)
   const who = state.rotation && state.rotation.react;
-  const on = !!who && who !== state.name && canRequest();
+  const ids = state.rotation && state.rotation.react_ids;
+  const me = ids ? ids.includes(state.you && state.you.singer) : who === state.name;
+  const on = !!who && !me && canRequest();
   $("cheer").hidden = !on;
   if (on) $("cheer-who").textContent = "Cheer for " + who + "!";
   else cheers = {};
@@ -1039,17 +1075,19 @@ $("buzz").addEventListener("change", (e) => {
 });
 function checkBuzz(place) {
   const you = state.you;
-  if (!buzzOn() || !you || you.away || place < 0 || !you.songs.length) return;
+  // (Their next song, or the next one they're singing with someone.)
+  const next = you && (you.songs[0] || (you.duets || [])[0]);
+  if (!buzzOn() || !you || you.away || place < 0 || !next) return;
   // On stage now: no alerts about their next song until they're done.
   const r = state.rotation;
-  if (r && r.now && r.now.name === state.name) return;
+  if (amSinging()) return;
   const stage = place === 0 ? "up" : place <= BUZZ_SOON ? "soon" : "";
   if (!stage) return;
   // Once per song on stage: the line moves on when it ends. (Not the
   // guest's own song, which changes when they reorder their list.)
   // Between songs (nobody on stage), their own next song tells one wait
   // from another.
-  const key = r && r.now ? r.now.name + "|" + r.now.title + "|" + r.now.artist : "-|" + you.songs[0].entry;
+  const key = r && r.now ? r.now.name + "|" + r.now.title + "|" + r.now.artist : "-|" + next.entry;
   const done = (saved.buzzed && saved.buzzed[key]) || "";
   if (done === stage || done === "up") return;
   saved.buzzed = { [key]: stage }; // only the current song matters
@@ -1126,6 +1164,118 @@ $("added-sing").addEventListener("click", () => {
   checkAdded();
 });
 $("added-later").addEventListener("click", () => { seenAdded(); checkAdded(); });
+
+// ---- singing with someone ---------------------------------------------------------
+//
+// A guest asks another to sing one of their songs too. The song is in line
+// as a solo meanwhile, so nobody waits for an answer. The other phone gets
+// a big Yes / No; the app keeps track of who was asked and who said no.
+
+// Who can be asked: the other guests (nobody, with an older app or when the
+// KJ turned it off).
+function otherGuests() {
+  const me = state.you && state.you.guest;
+  return state.joined && !state.pending && me ? state.guests.filter((g) => g.id !== me) : [];
+}
+function guestName(id) {
+  const g = state.guests.find((x) => x.id === id);
+  return g ? g.name : "them";
+}
+// Under one of your songs: who's singing it with you, and the button to
+// ask (someone else).
+function renderWith(box, s) {
+  const taken = s.with || s.asked;
+  if (s.with) box.append(el("div", "duet-state yes", "With " + s.with));
+  else if (s.asked) box.append(el("div", "duet-state", "Asked " + s.asked + ". No answer yet."));
+  else if (s.no) box.append(el("div", "duet-state", s.no + " can't sing this one."));
+  if (!taken && !otherGuests().length) return;
+  const b = el("button", "with-row", taken ? "Change" : s.no ? "Ask someone else" : "Sing with someone");
+  b.type = "button";
+  b.addEventListener("click", () => openWith((id) => request({ t: "duet", entry: s.entry, with: id || undefined }), !!taken));
+  box.append(b);
+}
+function renderSheetWith() {
+  $("sheet-with").hidden = !sheetSong || $("sheet-sing").disabled || !otherGuests().length;
+}
+let withPick = null;
+// The list of guests; `pick` gets the one tapped (null: "Just me").
+function openWith(pick, solo) {
+  withPick = pick;
+  const list = $("with-list");
+  list.replaceChildren();
+  for (const g of otherGuests()) {
+    const b = el("button", "", g.name);
+    b.type = "button";
+    b.addEventListener("click", () => pickWith(g.id));
+    list.append(b);
+  }
+  list.scrollTop = 0;
+  $("with-solo").hidden = !solo;
+  $("with-sheet").hidden = false;
+}
+function closeWith() { $("with-sheet").hidden = true; withPick = null; }
+function pickWith(id) {
+  const pick = withPick;
+  closeWith();
+  if (pick) pick(id);
+}
+$("with-solo").addEventListener("click", () => pickWith(null));
+$("with-cancel").addEventListener("click", closeWith);
+$("with-sheet").addEventListener("click", (e) => { if (e.target === $("with-sheet")) closeWith(); });
+
+// Someone answered: say so.
+function duetNews(before, now) {
+  if (!before) return;
+  for (const s of now.songs || []) {
+    const old = (before.songs || []).find((x) => x.entry === s.entry);
+    if (!old) continue;
+    if (old.asked && s.with === old.asked) {
+      toast(s.with + " said yes! You're singing “" + s.title + "” together.");
+      if (buzzOn() && navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch {} }
+    } else if ((old.asked || old.with) && s.no && s.no === (old.asked || old.with)) {
+      toast(s.no + " can't sing “" + s.title + "”. It's still in line for you.");
+    }
+  }
+}
+
+let invite = null;
+let inviteTimer = null;
+function checkInvites() {
+  const answered = new Set(saved.outbox.filter((m) => m.t === "duet-answer").map((m) => m.entry));
+  const list = ((state.you && state.you.invites) || []).filter((i) => !answered.has(i.entry));
+  if (invite) {
+    if (list.some((i) => i.entry === invite.entry)) return; // still showing
+    closeInvite(); // taken back, or the song has started
+  }
+  if (!list.length) return;
+  invite = list[0];
+  $("invite-who").textContent = invite.from + " wants to sing with you!";
+  $("invite-title").textContent = invite.title;
+  $("invite-artist").textContent = invite.artist;
+  // It can pop up under a finger that was tapping something else: the
+  // buttons wait a moment.
+  for (const id of ["invite-yes", "invite-no"]) $(id).disabled = true;
+  clearTimeout(inviteTimer);
+  inviteTimer = setTimeout(() => {
+    for (const id of ["invite-yes", "invite-no"]) $(id).disabled = false;
+  }, 800);
+  $("invite-alert").hidden = false;
+  if (buzzOn()) {
+    if (navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch {} }
+    beep(false);
+  }
+}
+function closeInvite() { $("invite-alert").hidden = true; invite = null; }
+function answerInvite(yes) {
+  const i = invite;
+  if (!i) return;
+  closeInvite();
+  request({ t: "duet-answer", entry: i.entry, yes });
+  toast(yes ? "You're singing “" + i.title + "” with " + i.from + "!" : "OK, we'll tell " + i.from + ".");
+  checkInvites();
+}
+$("invite-yes").addEventListener("click", () => answerInvite(true));
+$("invite-no").addEventListener("click", () => answerInvite(false));
 
 // Browsers only let a page make sound after a tap, so the sound is set up
 // on the guest's first tap anywhere.
@@ -1376,6 +1526,7 @@ function openSheet(s, surprise) {
   note.textContent = mine ? "It's already in your list." : (!state.joined ? "Join first to request songs." : "");
   note.hidden = !note.textContent;
   $("sheet-sing").disabled = mine;
+  renderSheetWith();
   renderSheetStar();
   $("sheet").hidden = false;
 }
@@ -1417,17 +1568,21 @@ $("surprise").addEventListener("click", () => { if (library.songs.length) openSh
 $("sheet-again").addEventListener("click", () => openSheet(surpriseSong(), true));
 $("sheet-cancel").addEventListener("click", closeSheet);
 $("sheet").addEventListener("click", (e) => { if (e.target === $("sheet")) closeSheet(); });
-$("sheet-sing").addEventListener("click", () => {
+$("sheet-sing").addEventListener("click", () => singSheet(null));
+$("sheet-with").addEventListener("click", () => openWith(singSheet, false));
+// Asks for the song on the sheet, to sing with guest `withId` if given.
+function singSheet(withId) {
   if (!sheetSong) return;
   if (!saved.token && !state.name) { closeSheet(); return showView("join"); }
   const song = sheetSong;
   const msg = { t: "queue", song: song.n };
   const note = $("kj-note").value.trim();
   if (note && !$("kj-note-box").hidden) msg.note = note;
+  if (withId) msg.with = withId;
   const r = request(msg);
   closeSheet();
-  openDone(song, r);
-});
+  openDone(song, r, withId ? guestName(withId) : "");
+}
 $("sheet-show").addEventListener("click", () => {
   if (!sheetSong) return;
   $("card-name").textContent = state.name || "";
@@ -1502,9 +1657,10 @@ window.addEventListener("resize", setHeadHeight);
 // where they were (until 0.4.5 it went back to the top of the list, which
 // lost their place in an artist's songs).
 let doneSeconds = 8;
-const done = { r: null, song: null, timer: null, left: 0 };
-function openDone(song, r) {
+const done = { r: null, song: null, who: "", timer: null, left: 0 };
+function openDone(song, r, who) {
   done.r = r;
+  done.who = who || "";
   done.song = song;
   $("done-title").textContent = song.t;
   $("done-undo").hidden = false;
@@ -1555,7 +1711,9 @@ function closeDone() {
 function doneAck(m) {
   if ($("done-sheet").hidden || m.r !== done.r) return false;
   if (m.ok) {
-    renderDone("It's in your list. Listen for your name!", "ok");
+    renderDone(m.why ? "It's in your list, but just for you. " + WHY_TEXT[m.why]
+      : done.who ? "It's in your list, and we asked " + done.who + "."
+      : "It's in your list. Listen for your name!", "ok");
     startDoneTimer();
   } else {
     renderDone(WHY_TEXT[m.why] || "The KJ's app said no to that.", "bad");

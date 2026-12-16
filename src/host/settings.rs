@@ -84,6 +84,8 @@ pub struct PhonePrefs {
     pub lineup_songs: bool,
     /// Phones show the songs popular tonight. Added in 0.4.4.
     pub popular: bool,
+    /// Guests can ask each other to sing a song together.
+    pub duets: bool,
     /// Guests can cheer from their phones: reactions float up the sides of
     /// the singer screen. Added in 0.4.8.
     pub reactions: bool,
@@ -228,6 +230,7 @@ impl Default for PhonePrefs {
             photos: true,
             lineup_songs: true,
             popular: true,
+            duets: true,
             reactions: true,
             crowd_card: false,
         }

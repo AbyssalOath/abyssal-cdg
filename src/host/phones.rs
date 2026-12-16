@@ -23,12 +23,12 @@ use super::e2e::{self, Codec, Dir, RoomCrypto};
 use super::local::{self, LocalServer};
 use super::photos::{self, Photo, Regulars};
 use super::protocol::{
-    clean_name, to_one, AddedSong, FromPhone, InLine, MySong, NowSinging, PhotoState, ToPhone,
-    ToRelay, Why, VERSION,
+    clean_name, to_one, AddedSong, DuetSong, FromPhone, GuestName, InLine, MySong, NowSinging,
+    PhotoState, ToPhone, ToRelay, Why, VERSION,
 };
 use super::reactions::Reaction;
 use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
-use super::rotation::{EntryId, Show, ShowError, SingerId};
+use super::rotation::{Entry, EntryId, Show, ShowError, SingerId};
 use super::worker::LibraryIndex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -66,6 +66,14 @@ const MAX_IN_LINE: usize = 100;
 const MAX_GUEST_ASKS: usize = 20;
 /// The longest note a guest can put on a song request, in characters.
 pub const MAX_QUEUE_NOTE_CHARS: usize = 80;
+/// Unanswered duet invitations one guest can have out at a time.
+pub const MAX_INVITES: usize = 2;
+/// Duet invitations a guest can send: a few at once (a wrong tap, a change
+/// of mind), then one every half minute, as each pops up on someone's phone.
+const INVITE_BURST: f64 = 4.0;
+const INVITE_EVERY: Duration = Duration::from_secs(30);
+/// "No"s to duets remembered.
+const MAX_TURNED_DOWN: usize = 500;
 /// How many songs the phones' "Popular tonight" lists.
 const MAX_POPULAR: usize = 10;
 
@@ -183,6 +191,23 @@ pub struct Guest {
     pub added: Vec<AddedSong>,
 }
 
+/// A guest asked to sing someone's queued song with them, not answered yet.
+/// The song is in line meanwhile, as a solo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invite {
+    pub entry: EntryId,
+    pub to: GuestId,
+}
+
+/// A "no" to a duet: final for that song, whatever entry it's in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnedDown {
+    /// Who asked.
+    from: GuestId,
+    to: GuestId,
+    song: PathBuf,
+}
+
 /// The rules' saved state: guests and the next guest number.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Guests {
@@ -190,6 +215,10 @@ pub struct Guests {
     pub list: Vec<Guest>,
     #[serde(default)]
     next_id: GuestId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invites: Vec<Invite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    turned_down: Vec<TurnedDown>,
 }
 
 impl Guests {
@@ -224,6 +253,12 @@ impl Guests {
             .find(|g| g.singer == Some(singer) && g.state == GuestState::In)
     }
 
+    /// Who has been asked to sing this queued song too, and hasn't answered.
+    pub fn invited(&self, entry: EntryId) -> Option<&Guest> {
+        let i = self.invites.iter().find(|i| i.entry == entry)?;
+        self.get(i.to)
+    }
+
     pub fn pending(&self) -> impl Iterator<Item = &Guest> {
         self.list
             .iter()
@@ -248,6 +283,8 @@ pub struct Rules {
     pub lineup_songs: bool,
     /// Phones show the songs popular tonight.
     pub popular: bool,
+    /// Guests can ask each other to sing a song together.
+    pub duets: bool,
 }
 
 /// How long songs take, for the waits in the phones' Line-up. The night
@@ -303,6 +340,8 @@ pub enum To {
     All,
 }
 
+// A few at a time, sent at once: not worth a box each.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Out {
     Send(To, ToPhone),
@@ -363,6 +402,7 @@ pub struct RoomLogic {
     seen: HashMap<GuestId, VecDeque<(String, bool, Option<Why>)>>,
     queue_buckets: HashMap<GuestId, Bucket>,
     sent_rotation: Option<ToPhone>,
+    sent_guests: Option<ToPhone>,
     sent_you: HashMap<GuestId, ToPhone>,
     library: Option<PhoneLibrary>,
     /// The room's name, shown on phones.
@@ -379,8 +419,10 @@ pub struct RoomLogic {
     /// Guests' photos (saved by [`Phones`] in `host-photos/`).
     pub photos: HashMap<GuestId, Photo>,
     photo_buckets: HashMap<GuestId, Bucket>,
-    /// Who guests can cheer for now, if anyone (set by the night).
-    pub cheer_for: Option<SingerId>,
+    invite_buckets: HashMap<GuestId, Bucket>,
+    /// Who guests can cheer for now (both, for a duet), if anyone (set by
+    /// the night).
+    pub cheer_for: Vec<SingerId>,
     cheer_buckets: HashMap<GuestId, Bucket>,
     /// Cheers that came in (see [`RoomLogic::take_cheers`]).
     cheers: Vec<Reaction>,
@@ -406,6 +448,7 @@ impl RoomLogic {
             seen: HashMap::new(),
             queue_buckets: HashMap::new(),
             sent_rotation: None,
+            sent_guests: None,
             sent_you: HashMap::new(),
             library: None,
             room_name: room_name.to_string(),
@@ -415,7 +458,8 @@ impl RoomLogic {
             asked: Vec::new(),
             photos: HashMap::new(),
             photo_buckets: HashMap::new(),
-            cheer_for: None,
+            invite_buckets: HashMap::new(),
+            cheer_for: Vec::new(),
             cheer_buckets: HashMap::new(),
             cheers: Vec::new(),
             dirty_photos: BTreeSet::new(),
@@ -462,6 +506,7 @@ impl RoomLogic {
     pub fn reset_connections(&mut self) {
         self.conns.clear();
         self.sent_rotation = None;
+        self.sent_guests = None;
         self.sent_you.clear();
     }
 
@@ -470,6 +515,8 @@ impl RoomLogic {
     /// forgotten, so last week's names don't stay taken. Guests here now
     /// stay, without a singer until they next ask for a song.
     pub fn new_night(&mut self) {
+        self.guests.invites.clear();
+        self.guests.turned_down.clear();
         let here: HashSet<GuestId> = self.conns.values().filter_map(|c| c.guest).collect();
         self.guests.list.retain(|g| {
             here.contains(&g.id) && matches!(g.state, GuestState::In | GuestState::Pending { .. })
@@ -492,6 +539,7 @@ impl RoomLogic {
             }
         }
         self.sent_rotation = None;
+        self.sent_guests = None;
         self.sent_you.clear();
     }
 
@@ -601,6 +649,8 @@ impl RoomLogic {
                 | FromPhone::Ask { r, .. }
                 | FromPhone::Photo { r, .. }
                 | FromPhone::Star { r, .. }
+                | FromPhone::Duet { r, .. }
+                | FromPhone::DuetAnswer { r, .. }
                 | FromPhone::AskSeen { r, .. } => reply(ack(r, Err(Why::Slow))),
                 _ => Vec::new(),
             };
@@ -631,40 +681,73 @@ impl RoomLogic {
                 let m = self.library_message(gzip);
                 reply(m)
             }
-            FromPhone::Queue { r, song, note } => self.request(
+            FromPhone::Queue {
+                r,
+                song,
+                note,
+                with,
+            } => {
+                // The song is in line whether or not the invitation could
+                // be sent: if not, the answer is yes, with the reason why.
+                let mut not_asked = None;
+                let mut out = self.request(
+                    conn,
+                    &r,
+                    now,
+                    |me, gid, sid, show| {
+                        if !rules.accepting {
+                            return Err(Why::Paused);
+                        }
+                        let bucket = me
+                            .queue_buckets
+                            .entry(gid)
+                            .or_insert_with(|| Bucket::full(QUEUE_BURST, now));
+                        if !bucket.take(QUEUE_BURST, 1.0 / QUEUE_EVERY.as_secs_f64(), now) {
+                            return Err(Why::Slow);
+                        }
+                        me.ensure_library(index);
+                        let lib = me.library.as_ref().expect("ensured");
+                        let s = lib
+                            .by_number
+                            .get(&song)
+                            .and_then(|&i| index.songs.get(i))
+                            .ok_or(Why::NoSuchSong)?;
+                        let entry = show
+                            .queue_song(sid, super::night::song_ref(s), None, false)
+                            .map_err(|e| match e {
+                                ShowError::QueueFull(_) => Why::QueueFull,
+                                _ => Why::NotYours,
+                            })?;
+                        let note = super::protocol::clean_text(&note, MAX_QUEUE_NOTE_CHARS);
+                        if !note.is_empty() {
+                            let _ = show.set_note(entry, Some(note));
+                        }
+                        if with.is_some() {
+                            not_asked = me.invite(gid, sid, entry, with, show, rules, now).err();
+                        }
+                        Ok(())
+                    },
+                    show,
+                );
+                for o in &mut out {
+                    if let Out::Send(_, ToPhone::Ack { ok: true, why, .. }) = o {
+                        *why = not_asked;
+                    }
+                }
+                out
+            }
+            FromPhone::Duet { r, entry, with } => self.request(
                 conn,
                 &r,
                 now,
-                |me, gid, sid, show| {
-                    if !rules.accepting {
-                        return Err(Why::Paused);
-                    }
-                    let bucket = me
-                        .queue_buckets
-                        .entry(gid)
-                        .or_insert_with(|| Bucket::full(QUEUE_BURST, now));
-                    if !bucket.take(QUEUE_BURST, 1.0 / QUEUE_EVERY.as_secs_f64(), now) {
-                        return Err(Why::Slow);
-                    }
-                    me.ensure_library(index);
-                    let lib = me.library.as_ref().expect("ensured");
-                    let s = lib
-                        .by_number
-                        .get(&song)
-                        .and_then(|&i| index.songs.get(i))
-                        .ok_or(Why::NoSuchSong)?;
-                    let entry = show
-                        .queue_song(sid, super::night::song_ref(s), None, false)
-                        .map_err(|e| match e {
-                            ShowError::QueueFull(_) => Why::QueueFull,
-                            _ => Why::NotYours,
-                        })?;
-                    let note = super::protocol::clean_text(&note, MAX_QUEUE_NOTE_CHARS);
-                    if !note.is_empty() {
-                        let _ = show.set_note(entry, Some(note));
-                    }
-                    Ok(())
-                },
+                |me, gid, sid, show| me.invite(gid, sid, entry, with, show, rules, now),
+                show,
+            ),
+            FromPhone::DuetAnswer { r, entry, yes } => self.request(
+                conn,
+                &r,
+                now,
+                |me, gid, sid, show| me.answer(gid, sid, entry, yes, show),
                 show,
             ),
             FromPhone::Remove { r, entry } => self.request(
@@ -748,15 +831,15 @@ impl RoomLogic {
         }
     }
 
-    /// Stars a song for a guest, or takes the star off. Like a photo, it
-    /// never puts them in the rotation, and doing it twice is harmless.
     /// Cheers from an admitted guest, for someone else's song.
     fn cheer(&mut self, conn: &str, taps: [u8; 5], now: Instant) {
         let Some(gid) = self.conns.get(conn).and_then(|c| c.guest) else {
             return;
         };
         let may = self.guests.get(gid).is_some_and(|g| {
-            g.state == GuestState::In && self.cheer_for.is_some() && g.singer != self.cheer_for
+            g.state == GuestState::In
+                && !self.cheer_for.is_empty()
+                && g.singer.is_none_or(|s| !self.cheer_for.contains(&s))
         });
         if !may {
             return;
@@ -780,6 +863,8 @@ impl RoomLogic {
         std::mem::take(&mut self.cheers)
     }
 
+    /// Stars a song for a guest, or takes the star off. Like a photo, it
+    /// never puts them in the rotation, and doing it twice is harmless.
     fn star(&mut self, conn: &str, song: u32, on: bool, index: &LibraryIndex) -> Result<(), Why> {
         let gid = self
             .conns
@@ -1013,6 +1098,131 @@ impl RoomLogic {
         vec![Out::Send(to, ack(r, res))]
     }
 
+    /// Asks guest `with` to sing `entry` (one of guest `gid`'s songs) too.
+    /// Whoever was asked or singing it before is off it; `None` asks
+    /// nobody, so it's a solo again.
+    #[allow(clippy::too_many_arguments)]
+    fn invite(
+        &mut self,
+        gid: GuestId,
+        sid: SingerId,
+        entry: EntryId,
+        with: Option<GuestId>,
+        show: &mut Show,
+        rules: Rules,
+        now: Instant,
+    ) -> Result<(), Why> {
+        if show.find_entry(entry).map(|(owner, _)| owner) != Some(sid) {
+            return Err(Why::NotYours);
+        }
+        let e = show.entry(entry).expect("found");
+        let (partner, song) = (e.duet_with, e.song.id.clone());
+        let Some(to) = with else {
+            self.guests.invites.retain(|i| i.entry != entry);
+            return show.set_duet(entry, None).map_err(|_| Why::NotYours);
+        };
+        if !rules.duets {
+            return Err(Why::DuetsOff);
+        }
+        let guest = self
+            .guests
+            .get(to)
+            .filter(|g| g.state == GuestState::In && g.id != gid)
+            .ok_or(Why::NoSuchGuest)?;
+        let invite = Invite { entry, to };
+        if (partner.is_some() && guest.singer == partner) || self.guests.invites.contains(&invite) {
+            return Ok(());
+        }
+        let no = TurnedDown {
+            from: gid,
+            to,
+            song,
+        };
+        if self.guests.turned_down.contains(&no) {
+            return Err(Why::SaidNo);
+        }
+        let waiting = self.guests.invites.iter().filter(|i| {
+            i.entry != entry && show.find_entry(i.entry).is_some_and(|(o, _)| o == sid)
+        });
+        if waiting.count() >= MAX_INVITES {
+            return Err(Why::TooManyInvites);
+        }
+        let bucket = self
+            .invite_buckets
+            .entry(gid)
+            .or_insert_with(|| Bucket::full(INVITE_BURST, now));
+        if !bucket.take(INVITE_BURST, 1.0 / INVITE_EVERY.as_secs_f64(), now) {
+            return Err(Why::Slow);
+        }
+        show.set_duet(entry, None).map_err(|_| Why::NotYours)?;
+        self.guests.invites.retain(|i| i.entry != entry);
+        self.guests.invites.push(invite);
+        Ok(())
+    }
+
+    /// A guest's yes or no to singing someone's song with them, or their
+    /// "not any more" to one they're in.
+    fn answer(
+        &mut self,
+        gid: GuestId,
+        sid: SingerId,
+        entry: EntryId,
+        yes: bool,
+        show: &mut Show,
+    ) -> Result<(), Why> {
+        let (owner, _) = show.find_entry(entry).ok_or(Why::InviteGone)?;
+        let e = show.entry(entry).expect("found");
+        let singing = e.duet_with == Some(sid);
+        let song = e.song.id.clone();
+        let invite = Invite { entry, to: gid };
+        if !singing && !self.guests.invites.contains(&invite) {
+            return Err(Why::InviteGone);
+        }
+        if yes {
+            if !singing {
+                show.set_duet(entry, Some(sid))
+                    .map_err(|_| Why::InviteGone)?;
+            }
+        } else {
+            if singing {
+                show.set_duet(entry, None).map_err(|_| Why::InviteGone)?;
+            }
+            if let Some(from) = self.guests.for_singer(owner).map(|g| g.id) {
+                let down = &mut self.guests.turned_down;
+                down.push(TurnedDown {
+                    from,
+                    to: gid,
+                    song,
+                });
+                if down.len() > MAX_TURNED_DOWN {
+                    down.remove(0);
+                }
+            }
+        }
+        self.guests.invites.retain(|i| *i != invite);
+        Ok(())
+    }
+
+    /// Drops invitations that can't be answered any more: the song was
+    /// sung or taken off, the host set a partner, or either guest is gone.
+    /// (A song on stage keeps its own, in case it's put back.)
+    fn prune_invites(&mut self, show: &Show, rules: Rules) {
+        let mut invites = std::mem::take(&mut self.guests.invites);
+        invites.retain(|i| {
+            let (owner, entry) = match (show.find_entry(i.entry), show.current()) {
+                (Some((owner, _)), _) => (owner, show.entry(i.entry).expect("found")),
+                (None, Some(c)) if c.entry.id == i.entry => (c.singer, &c.entry),
+                _ => return false,
+            };
+            let to = self.guests.get(i.to);
+            rules.duets
+                && entry.duet_with.is_none()
+                && self.guests.for_singer(owner).is_some()
+                && to.is_some_and(|g| g.state == GuestState::In && g.singer != Some(owner))
+        });
+        self.guests.invites = invites;
+    }
+
     /// The admitted guest's singer, added again (under their name) if the
     /// host removed them from the show.
     fn singer_for(&mut self, gid: GuestId, show: &mut Show) -> Result<SingerId, Why> {
@@ -1179,8 +1389,11 @@ impl RoomLogic {
         if force || self.sent_you.get(&gid) != Some(&you) {
             for c in &conns {
                 if force {
-                    if let Some(r) = &self.sent_rotation {
-                        out.push(Out::Send(To::Conn(c.clone()), r.clone()));
+                    for m in [&self.sent_rotation, &self.sent_guests]
+                        .into_iter()
+                        .flatten()
+                    {
+                        out.push(Out::Send(To::Conn(c.clone()), m.clone()));
                     }
                 }
                 out.push(Out::Send(To::Conn(c.clone()), you.clone()));
@@ -1190,24 +1403,71 @@ impl RoomLogic {
         out
     }
 
+    /// A guest's name as everyone sees it: their singer's, if they have one
+    /// (the host may have renamed it).
+    fn shown_name(g: &Guest, show: &Show) -> String {
+        g.singer
+            .and_then(|s| show.singer(s))
+            .map_or(&g.name, |s| &s.name)
+            .clone()
+    }
+
+    /// Where one of a guest's own songs stands as a duet: who's singing it
+    /// with them, else who was asked, else who said no last.
+    fn duet_state(&self, g: &Guest, e: &Entry, show: &Show) -> (String, String, String) {
+        let name = |id: GuestId| self.guests.get(id).map(|g| Self::shown_name(g, show));
+        if let Some(p) = e.duet_with.and_then(|p| show.singer(p)) {
+            return (p.name.clone(), String::new(), String::new());
+        }
+        if let Some(to) = self.guests.invited(e.id) {
+            return (String::new(), Self::shown_name(to, show), String::new());
+        }
+        let no = self
+            .guests
+            .turned_down
+            .iter()
+            .rfind(|t| t.from == g.id && t.song == e.song.id)
+            .and_then(|t| name(t.to));
+        (String::new(), String::new(), no.unwrap_or_default())
+    }
+
     fn you(&self, g: &Guest, show: &Show) -> ToPhone {
         let singer = g.singer.and_then(|s| show.singer(s));
+        // Other people's songs, of those waiting in line.
+        let others = |mine: &dyn Fn(&Entry) -> bool| -> Vec<DuetSong> {
+            show.singers()
+                .iter()
+                .flat_map(|s| s.queue.iter().map(move |e| (s, e)))
+                .filter(|(_, e)| mine(e))
+                .map(|(s, e)| DuetSong {
+                    entry: e.id,
+                    number: e.song.number,
+                    artist: e.song.artist.clone(),
+                    title: e.song.title.clone(),
+                    from: s.name.clone(),
+                })
+                .collect()
+        };
         ToPhone::You {
             singer: singer.map(|s| s.id),
-            name: singer
-                .map(|s| s.name.clone())
-                .unwrap_or_else(|| g.name.clone()),
+            name: Self::shown_name(g, show),
             away: singer.is_some_and(|s| s.away),
             songs: singer
                 .map(|s| {
                     s.queue
                         .iter()
-                        .map(|e| MySong {
-                            entry: e.id,
-                            number: e.song.number,
-                            artist: e.song.artist.clone(),
-                            title: e.song.title.clone(),
-                            note: e.note.clone().unwrap_or_default(),
+                        .map(|e| {
+                            let (with, asked, no) = self.duet_state(g, e, show);
+                            MySong {
+                                entry: e.id,
+                                number: e.song.number,
+                                artist: e.song.artist.clone(),
+                                title: e.song.title.clone(),
+                                note: e.note.clone().unwrap_or_default(),
+                                with,
+                                asked,
+                                no,
+                            }
                         })
                         .collect()
                 })
@@ -1222,15 +1482,38 @@ impl RoomLogic {
             },
             stars: g.stars.clone(),
             added: g.added.clone(),
+            guest: g.id,
+            invites: others(&|e| {
+                let mine = Invite {
+                    entry: e.id,
+                    to: g.id,
+                };
+                self.guests.invites.contains(&mine)
+            }),
+            duets: others(&|e| singer.is_some_and(|s| e.duet_with == Some(s.id))),
         }
+    }
+
+    /// Who can be asked for a duet: everyone in the room, by name.
+    fn guest_names(&self, show: &Show, rules: Rules) -> ToPhone {
+        let mut list: Vec<GuestName> = self
+            .guests
+            .list
+            .iter()
+            .filter(|g| rules.duets && g.state == GuestState::In)
+            .map(|g| GuestName {
+                id: g.id,
+                name: Self::shown_name(g, show),
+            })
+            .collect();
+        list.sort_by_key(|g| g.name.to_lowercase());
+        ToPhone::Guests { list }
     }
 
     fn rotation(&self, show: &Show, rules: Rules) -> ToPhone {
         let now = show.current().map(|c| NowSinging {
-            name: show
-                .singer(c.singer)
-                .map(|s| s.name.clone())
-                .unwrap_or_default(),
+            name: show.current_names(),
+            ids: [Some(c.singer), c.partner].into_iter().flatten().collect(),
             artist: c.entry.song.artist.clone(),
             title: c.entry.song.title.clone(),
         });
@@ -1248,9 +1531,11 @@ impl RoomLogic {
             } else {
                 Default::default()
             };
+            let with = show.partner(e);
             up.push(InLine {
                 id: s.id,
-                name: s.name.clone(),
+                name: show.names(s.id, with),
+                with,
                 artist,
                 title,
                 mins: at.map(|secs| secs.div_ceil(60)),
@@ -1281,8 +1566,10 @@ impl RoomLogic {
             },
             react: self
                 .cheer_for
-                .and_then(|s| show.singer(s))
-                .map(|s| s.name.clone()),
+                .split_first()
+                .map(|(&a, b)| show.names(a, b.first().copied()))
+                .filter(|n| !n.is_empty()),
+            react_ids: self.cheer_for.clone(),
         }
     }
 
@@ -1290,14 +1577,21 @@ impl RoomLogic {
     /// each guest's own songs to them.
     pub fn refresh(&mut self, show: &Show, rules: Rules) -> Vec<Out> {
         let mut out = Vec::new();
+        self.prune_invites(show, rules);
         if self.conns.is_empty() {
             self.sent_rotation = None;
+            self.sent_guests = None;
             return out;
         }
         let rot = self.rotation(show, rules);
         if self.sent_rotation.as_ref() != Some(&rot) {
             out.push(Out::Send(To::All, rot.clone()));
             self.sent_rotation = Some(rot);
+        }
+        let names = self.guest_names(show, rules);
+        if self.sent_guests.as_ref() != Some(&names) {
+            out.push(Out::Send(To::All, names.clone()));
+            self.sent_guests = Some(names);
         }
         let ids: Vec<GuestId> = self
             .conns
@@ -1490,6 +1784,7 @@ impl RoomLogic {
                 for e in entries {
                     let _ = show.reassign_entry(e, to);
                 }
+                show.move_duets(old, to);
                 let singing = show.current().is_some_and(|c| c.singer == old);
                 if !singing && show.singer(old).is_some_and(|s| s.sung == 0) {
                     let _ = show.remove_singer(old);
@@ -2061,6 +2356,7 @@ pub(crate) mod tests {
         photos: true,
         lineup_songs: true,
         popular: true,
+        duets: true,
     };
 
     struct T {
@@ -2182,7 +2478,7 @@ pub(crate) mod tests {
         assert!(t.send("b", claps).is_empty());
         assert!(t.logic.take_cheers().is_empty());
         let ann = t.singer("Ann");
-        t.logic.cheer_for = Some(ann);
+        t.logic.cheer_for = vec![ann];
         assert!(matches!(
             t.logic.rotation(&t.show, t.rules),
             ToPhone::Rotation { react: Some(n), .. } if n == "Ann"
@@ -2205,6 +2501,201 @@ pub(crate) mod tests {
         let n = t.logic.take_cheers().len();
         assert!((8..=20).contains(&n), "{n} counted");
         assert_eq!(t.logic.phones_here(), 2);
+    }
+
+    impl T {
+        /// A request ID of its own.
+        fn new_id(&self) -> String {
+            format!("id-{}", e2e::random_b64(9))
+        }
+
+        fn guest(&self, name: &str) -> GuestId {
+            let mut all = self.logic.guests.list.iter();
+            all.find(|g| g.name == name).expect(name).id
+        }
+
+        fn entry(&self, name: &str, i: usize) -> EntryId {
+            self.show.singer(self.singer(name)).unwrap().queue[i].id
+        }
+
+        /// (own songs, invites, duets) as the guest's phone is told.
+        fn duets(&self, name: &str) -> (Vec<MySong>, Vec<DuetSong>, Vec<DuetSong>) {
+            let g = self.logic.guests.get(self.guest(name)).unwrap();
+            match self.logic.you(g, &self.show) {
+                ToPhone::You {
+                    songs,
+                    invites,
+                    duets,
+                    ..
+                } => (songs, invites, duets),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn queue_with(&mut self, conn: &str, song: u32, with: &str) -> Vec<(bool, Option<Why>)> {
+            let (with, r) = (self.guest(with), self.new_id());
+            let json = format!(r#"{{"t":"queue","r":"{r}","song":{song},"with":{with}}}"#);
+            acks(&self.send(conn, &json))
+        }
+
+        fn ask(&mut self, conn: &str, entry: EntryId, with: &str) -> Vec<(bool, Option<Why>)> {
+            let (with, r) = (self.guest(with), self.new_id());
+            let json = format!(r#"{{"t":"duet","r":"{r}","entry":{entry},"with":{with}}}"#);
+            acks(&self.send(conn, &json))
+        }
+
+        fn reply(&mut self, conn: &str, entry: EntryId, yes: bool) -> Vec<(bool, Option<Why>)> {
+            let r = self.new_id();
+            let json = format!(r#"{{"t":"duet-answer","r":"{r}","entry":{entry},"yes":{yes}}}"#);
+            acks(&self.send(conn, &json))
+        }
+    }
+
+    const OK: (bool, Option<Why>) = (true, None);
+
+    #[test]
+    fn a_guest_asks_another_to_sing_with_them() {
+        let mut t = T::new();
+        for (c, n) in [("a", "Ann"), ("b", "Bo"), ("c", "Cy")] {
+            t.join(c, n);
+        }
+        let out = t.logic.refresh(&t.show, t.rules);
+        let list = out.iter().find_map(|o| match o {
+            Out::Send(To::All, ToPhone::Guests { list }) => Some(list.clone()),
+            _ => None,
+        });
+        let names: Vec<String> = list.unwrap().into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["Ann", "Bo", "Cy"]);
+        // In line at once, as a solo.
+        assert_eq!(t.queue_with("a", 2, "Bo"), [OK]);
+        let e = t.entry("Ann", 0);
+        let line = |t: &T| match t.logic.rotation(&t.show, t.rules) {
+            ToPhone::Rotation { up, .. } => (up[0].name.clone(), up[0].with),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(line(&t), ("Ann".into(), None));
+        assert_eq!(t.duets("Ann").0[0].asked, "Bo");
+        let (_, invites, duets) = t.duets("Bo");
+        assert_eq!((invites[0].entry, invites[0].from.as_str()), (e, "Ann"));
+        assert!(duets.is_empty() && t.duets("Cy").1.is_empty());
+        // Only Bo can answer.
+        assert_eq!(t.reply("c", e, true), [(false, Some(Why::InviteGone))]);
+        assert_eq!(t.reply("b", e, true), [OK]);
+        assert_eq!(line(&t), ("Ann & Bo".into(), Some(t.singer("Bo"))));
+        assert_eq!(t.duets("Ann").0[0].with, "Bo");
+        let (_, invites, duets) = t.duets("Bo");
+        assert!(invites.is_empty());
+        assert_eq!(duets[0].from, "Ann");
+        // It isn't Bo's to take off or reorder.
+        let out = t.send("b", &format!(r#"{{"t":"remove","r":"x","entry":{e}}}"#));
+        assert_eq!(acks(&out), [(false, Some(Why::NotYours))]);
+        // On stage: both, and neither cheers for themselves.
+        t.show.start_next();
+        match t.logic.rotation(&t.show, t.rules) {
+            ToPhone::Rotation { now: Some(n), .. } => {
+                assert_eq!(n.name, "Ann & Bo");
+                assert_eq!(n.ids, [t.singer("Ann"), t.singer("Bo")]);
+            }
+            other => panic!("{other:?}"),
+        }
+        t.logic.cheer_for = vec![t.singer("Ann"), t.singer("Bo")];
+        for c in ["a", "b", "c"] {
+            t.send(c, r#"{"t":"react","clap":1}"#);
+        }
+        assert_eq!(t.logic.take_cheers().len(), 1, "only Cy's");
+    }
+
+    #[test]
+    fn no_to_a_duet_is_final_for_that_song() {
+        let mut t = T::new();
+        for (c, n) in [("a", "Ann"), ("b", "Bo"), ("c", "Cy")] {
+            t.join(c, n);
+        }
+        t.queue_with("a", 2, "Bo");
+        let e = t.entry("Ann", 0);
+        assert_eq!(t.reply("b", e, false), [OK]);
+        assert_eq!(t.duets("Ann").0[0].no, "Bo");
+        assert!(t.duets("Bo").1.is_empty());
+        assert_eq!(t.ask("a", e, "Bo"), [(false, Some(Why::SaidNo))]);
+        // Nor by asking for the song again: it's in line, Bo isn't asked.
+        t.send("a", &format!(r#"{{"t":"remove","r":"r","entry":{e}}}"#));
+        assert_eq!(t.queue_with("a", 2, "Bo"), [(true, Some(Why::SaidNo))]);
+        assert_eq!(t.songs_of("Ann"), [2]);
+        assert!(t.duets("Bo").1.is_empty());
+        // Someone else can be asked, or Bo for another song.
+        let e = t.entry("Ann", 0);
+        assert_eq!(t.ask("a", e, "Cy"), [OK]);
+        assert_eq!(t.duets("Ann").0[0].asked, "Cy");
+        assert_eq!(t.queue_with("a", 3, "Bo"), [OK]);
+        // Yes, then changed their mind: off it, and that's a no too.
+        let e = t.entry("Ann", 1);
+        t.reply("b", e, true);
+        assert_eq!(t.reply("b", e, false), [OK]);
+        assert!(t.duets("Bo").2.is_empty());
+        assert_eq!(t.ask("a", e, "Bo"), [(false, Some(Why::SaidNo))]);
+        // Forgotten with the night.
+        t.logic.new_night();
+        assert!(t.logic.guests.turned_down.is_empty() && t.logic.guests.invites.is_empty());
+    }
+
+    #[test]
+    fn duet_invitations_are_limited_and_tidied() {
+        let mut t = T::new();
+        for (c, n) in [("a", "Ann"), ("b", "Bo"), ("c", "Cy")] {
+            t.join(c, n);
+        }
+        assert_eq!(t.queue_with("a", 1, "Bo"), [OK]);
+        assert_eq!(t.queue_with("a", 2, "Bo"), [OK]);
+        // A third waits for an answer, but the song is in.
+        let third = t.queue_with("a", 3, "Cy");
+        assert_eq!(third, [(true, Some(Why::TooManyInvites))]);
+        assert_eq!(t.songs_of("Ann"), [1, 2, 3]);
+        // Asking Cy instead of Bo takes Bo's question away. Asking the
+        // same person twice isn't a second question.
+        let e = t.entry("Ann", 0);
+        assert_eq!(t.ask("a", e, "Cy"), [OK]);
+        assert_eq!(t.ask("a", e, "Cy"), [OK]);
+        assert_eq!(t.duets("Bo").1.len(), 1);
+        assert_eq!(t.reply("b", e, true), [(false, Some(Why::InviteGone))]);
+        // Back and forth between them: not for long.
+        assert_eq!(t.ask("a", e, "Bo"), [OK]);
+        let last = t.ask("a", e, "Cy");
+        assert_eq!(last, [(false, Some(Why::Slow))]);
+        // Not yourself, not a stranger, not someone else's song.
+        assert_eq!(t.ask("a", e, "Ann"), [(false, Some(Why::NoSuchGuest))]);
+        assert_eq!(t.ask("b", e, "Cy"), [(false, Some(Why::NotYours))]);
+        // A solo after all.
+        let solo = format!(r#"{{"t":"duet","r":"solo","entry":{e}}}"#);
+        assert_eq!(acks(&t.send("a", &solo)), [OK]);
+        t.logic.refresh(&t.show, t.rules);
+        assert_eq!(t.logic.guests.invites.len(), 1);
+        // On stage with no answer: too late, but still asked if it's put
+        // back. Sung: gone.
+        let e = t.entry("Ann", 1);
+        t.show.start_entry(e);
+        t.logic.refresh(&t.show, t.rules);
+        assert!(t.duets("Bo").1.is_empty());
+        assert_eq!(t.reply("b", e, true), [(false, Some(Why::InviteGone))]);
+        t.show.cancel_current();
+        assert_eq!(t.duets("Bo").1.len(), 1);
+        t.show.start_entry(e);
+        t.show.finish_current(true);
+        t.logic.refresh(&t.show, t.rules);
+        assert!(t.logic.guests.invites.is_empty());
+        // The host removes a guest who was asked, or turns duets off.
+        t.now += Duration::from_secs(300);
+        let e = t.entry("Ann", 0);
+        assert_eq!(t.ask("a", e, "Bo"), [OK]);
+        t.logic.kick(t.guest("Bo"));
+        t.logic.refresh(&t.show, t.rules);
+        assert!(t.logic.guests.invites.is_empty());
+        assert_eq!(t.ask("a", e, "Bo"), [(false, Some(Why::NoSuchGuest))]);
+        assert_eq!(t.ask("a", e, "Cy"), [OK]);
+        t.rules.duets = false;
+        let out = t.logic.refresh(&t.show, t.rules);
+        assert!(t.logic.guests.invites.is_empty());
+        assert!(out.contains(&Out::Send(To::All, ToPhone::Guests { list: vec![] })));
+        assert_eq!(t.ask("a", e, "Cy"), [(false, Some(Why::DuetsOff))]);
     }
 
     /// Popular tonight: most often first, then the most recent. Songs
@@ -3323,6 +3814,7 @@ pub(crate) mod tests {
             photos: true,
             lineup_songs: true,
             popular: true,
+            duets: true,
         };
         let t = Instant::now();
         let mut asks = Vec::new();
@@ -3336,7 +3828,7 @@ pub(crate) mod tests {
         while t.elapsed() < Duration::from_secs(secs) {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);
-            p.logic.cheer_for = show.current().map(|c| c.singer);
+            p.logic.cheer_for = show.current().map(|c| c.singer).into_iter().collect();
             for r in p.logic.take_cheers() {
                 cheers.add(r);
             }
@@ -3367,6 +3859,7 @@ pub(crate) mod tests {
                     "name": s.name,
                     "away": s.away,
                     "songs": s.queue.iter().map(|e| e.song.number).collect::<Vec<_>>(),
+                    "with": s.queue.iter().map(|e| e.duet_with.and_then(|d| show.singer(d)).map(|d| &d.name)).collect::<Vec<_>>(),
                 })
             })
             .collect();

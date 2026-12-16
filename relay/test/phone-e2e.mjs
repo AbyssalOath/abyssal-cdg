@@ -2,7 +2,7 @@
 // a relay running locally and a real room hosted by the desktop code.
 //
 //   1. cd relay && npx wrangler dev                       (the relay)
-//   2. ABYSSAL_TEST_RELAY=http://127.0.0.1:8787 ABYSSAL_TEST_SECONDS=90 \
+//   2. ABYSSAL_TEST_RELAY=http://127.0.0.1:8787 ABYSSAL_TEST_SECONDS=120 \
 //      ABYSSAL_TEST_LINK_FILE=/tmp/link ABYSSAL_TEST_RESULT_FILE=/tmp/result \
 //      cargo test host_a_room_for_a_browser_test -- --ignored   (the host)
 //   3. node relay/test/phone-e2e.mjs /tmp/link /tmp/result <screenshot dir>
@@ -447,6 +447,84 @@ try {
   await waitFor(async () => (await zoe.text("mine-count")) === "(3)", "my songs after two days");
   assert.equal(await zoe.visible("view-join"), false);
 
+  // Duets. Nobody else is here yet: no button. Then Bo joins.
+  await zoe.click('#tabs button[data-tab="line"]');
+  assert.equal(await zoe.eval(`document.querySelectorAll('.with-row').length`), 0);
+  const bo = await phone("Bo");
+  current = bo;
+  await bo.go(link);
+  await waitFor(() => bo.visible("view-join"), "Bo's join form");
+  await bo.eval(`document.getElementById('join-name').value = 'Bo'`);
+  await bo.click("#join-form button");
+  await waitFor(async () => (await bo.text("lib-status")).includes("songs"), "Bo's song list");
+  current = zoe;
+  await waitFor(async () => (await zoe.eval(`document.querySelectorAll('.with-row').length`)) === 3, "Sing with someone, on each song");
+  // Zoë asks Bo to sing Hey Jude with her.
+  await zoe.click("#mine li:nth-child(1) .with-row");
+  assert.ok(await zoe.visible("with-sheet"));
+  assert.equal(await zoe.text("with-list"), "Bo");
+  assert.equal(await zoe.visible("with-solo"), false);
+  await zoe.shot("8a-with.png");
+  await zoe.click("#with-list button");
+  await waitFor(async () => (await zoe.text("mine")).includes("Asked Bo. No answer yet."), "Bo being asked");
+  current = bo;
+  await waitFor(() => bo.visible("invite-alert"), "the question on Bo's phone");
+  assert.equal(await bo.text("invite-who"), "Zoë wants to sing with you!");
+  assert.equal(await bo.text("invite-title"), "Hey Jude");
+  // A tap meant for something else doesn't answer.
+  await bo.click("#invite-no");
+  assert.ok(await bo.visible("invite-alert"));
+  await waitFor(() => bo.eval(`!document.getElementById('invite-yes').disabled`), "the buttons");
+  await bo.shot("8b-invite.png");
+  await bo.click("#invite-yes");
+  assert.equal(await bo.visible("invite-alert"), false);
+  // Bo has no song of his own, but Hey Jude is next: buzzed too.
+  await waitFor(() => bo.visible("up-alert"), "Bo's you're-up alert");
+  assert.equal(await bo.text("up-title"), "You're up next!");
+  await bo.click("#up-ok");
+  await bo.click('#tabs button[data-tab="line"]');
+  assert.equal(await bo.text("place"), "You're up next!");
+  assert.match(await bo.text("mine"), /Hey Jude\s*The Beatles\s*With Zoë/);
+  assert.match(await bo.text("line"), /Zoë & Bo/);
+  assert.equal(await bo.eval(`document.querySelectorAll('#line li.you').length`), 1);
+  await bo.shot("8c-duet-line.png");
+  current = zoe;
+  await waitFor(async () => (await zoe.text("mine")).includes("With Bo"), "Bo's yes on Zoë's phone");
+  assert.match(await zoe.text("toast"), /Bo said yes!/);
+  await zoe.shot("8d-duet-yes.png");
+  // Halo too: Bo says no, and can't be asked for it again.
+  await zoe.click("#mine li:nth-child(2) .with-row");
+  await zoe.click("#with-list button");
+  await waitFor(() => bo.visible("invite-alert"), "the second question");
+  await waitFor(() => bo.eval(`!document.getElementById('invite-no').disabled`), "the buttons again");
+  await bo.click("#invite-no");
+  await waitFor(async () => (await zoe.text("mine")).includes("Bo can't sing this one."), "Bo's no on Zoë's phone");
+  await zoe.click("#mine li:nth-child(2) .with-row");
+  await zoe.click("#with-list button");
+  await waitFor(async () => (await zoe.text("toast")).includes("already said no"), "no is final");
+  // From a song's sheet: Bo asks for Africa, with Zoë.
+  current = bo;
+  await bo.click('#tabs button[data-tab="songs"]');
+  await bo.type("search", "africa");
+  await waitFor(async () => (await bo.text("results")).includes("Africa"), "Bo finding Africa");
+  await bo.click("#results li");
+  assert.ok(await bo.visible("sheet-with"));
+  await bo.shot("8e-sheet.png");
+  await bo.click("#sheet-with");
+  await bo.click("#with-list button");
+  await waitFor(async () => (await bo.text("done-status")) === "It's in your list, and we asked Zoë.", "the app's answer to Bo");
+  await bo.shot("8f-done.png");
+  await waitFor(() => zoe.visible("invite-alert"), "the question on Zoë's phone");
+  await waitFor(() => zoe.eval(`!document.getElementById('invite-yes').disabled`), "Zoë's buttons");
+  await zoe.click("#invite-yes");
+  await waitFor(async () => (await bo.text("mine")).includes("With Zoë"), "Zoë's yes");
+  // Back to a solo: Bo's own choice.
+  await bo.click("#done-line");
+  await bo.eval(`[...document.querySelectorAll('#mine .with-row')][0].click()`);
+  await bo.click("#with-solo");
+  await waitFor(async () => (await bo.text("mine")).match(/With Zoë/g)?.length === 1, "a solo again (and still in Hey Jude)");
+  current = zoe;
+
   // Another phone can't take Zoë's name.
   const other = await phone("other");
   await other.go(link);
@@ -471,14 +549,17 @@ try {
     assert.equal(await other.eval(`PLAIN`), true);
   }
 
-  for (const p of [zoe, other]) assert.deepEqual(p.errors, [], p.name + " had page errors");
+  for (const p of [zoe, bo, other]) assert.deepEqual(p.errors, [], p.name + " had page errors");
   console.log("browser steps passed; waiting for the host's result…");
   const result = JSON.parse(await waitFor(() => existsSync(resultFile) && readFileSync(resultFile, "utf8"), "the host's result", 120000));
   const z = result.singers.find((s) => s.name === "Zoë");
   assert.ok(z, JSON.stringify(result));
   // Hey Jude moved up; Halo; then Bohemian Rhapsody (sent from the outbox once).
   assert.deepEqual(z.songs, [5, 4, 1]);
-  assert.deepEqual(result.guests, ["Zoë"]);
+  assert.deepEqual(z.with, ["Bo", null, null]);
+  const b = result.singers.find((s) => s.name === "Bo");
+  assert.deepEqual([b.songs, b.with], [[2], [null]]);
+  assert.deepEqual(result.guests, ["Zoë", "Bo"]);
   assert.deepEqual(result.photos, ["Zoë"]);
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);

@@ -885,6 +885,18 @@ impl PhonesWindow {
             );
 
         ui.add_space(8.0);
+        ui.strong("Duets");
+        ui.checkbox(
+            &mut prefs.duets,
+            "Guests can ask each other to sing a song together",
+        )
+        .on_hover_text(
+            "A \"Sing with someone\" button on each song, with a list of the guests in the room. \
+             The other guest's phone asks them, Yes or No. The song is in line either way. You \
+             can always set a duet yourself: right-click a queued song, Sing with…",
+        );
+
+        ui.add_space(8.0);
         ui.strong("Cheers");
         ui.checkbox(
             &mut prefs.reactions,

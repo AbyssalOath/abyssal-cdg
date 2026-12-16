@@ -199,6 +199,22 @@ waits until you start them), and **⏭ Next singer** (end this song and
 start the next one now). **▶ Play it again** replays a song from the
 "Already sung tonight" list.
 
+### Duets
+
+Right-click a queued song and choose **🎤 Sing with…** to add a second
+singer, pick someone else, or make it a solo again (**✖ Nobody**). Both
+names show on the singer screen (with both photos, if they have them), in
+the phones' line-up and on the crowd's card. It's still the first
+singer's song: it's in their queue, takes their turn and plays in their
+key.
+
+If the partner is away when the song comes up, it goes ahead with just
+the singer whose song it is. With **A duet counts as a song for both
+singers** ticked in ⚙ Rotation, Fair play counts it for the two of them.
+
+Guests can also ask each other from their phones: see
+[Duets from phones](#duets-from-phones).
+
 ### Keyboard shortcuts
 
 | Key | What it does |
@@ -263,7 +279,8 @@ Also in ⚙ Rotation:
   shows their name and song, counting down, then their song starts. 0
   goes straight into the next song with no introduction.
 - **Warn when a song was already sung tonight.**
-- **A duet counts as a song for both singers** (for Fair play).
+- **A duet counts as a song for both singers** (for Fair play; see
+  [Duets](#duets)).
 
 **⏭ Auto**, next to **▶ Start next singer**, turns that on and off
 without opening the settings: off to hold the room for an
@@ -461,6 +478,8 @@ On their phone, a guest:
   how long until it starts, worked out from the songs' lengths (a
   `.cdg`'s from its size; others as they played, or the night's
   average);
+- can ask another guest to sing a song with them (see
+  [Duets from phones](#duets-from-phones));
 - can cheer for whoever is singing (not themselves), with five big
   buttons on the Line-up tab: **Clap**, **Fire**, **Love**, **Haha** and
   **Party** (see [Cheers](#cheers));
@@ -524,6 +543,28 @@ spreadsheet…** to save the list as a `.csv` file. The list is kept
 between nights, up to 1,000 requests (the oldest ticked ones go first
 when it's full). A message on the Host screen says when a new request
 comes in.
+
+### Duets from phones
+
+When a guest picks a song, **Sing with someone** lists the other guests
+in the room. They tap a name, and that phone gets a big "Ann wants to
+sing with you!" with the song, **Yes, let's sing!** and **No thanks**.
+The button is also on each of their songs on the Line-up tab, to ask
+later, ask someone else, or go back to a solo.
+
+- **Nobody waits for an answer.** The song is in line straight away as a
+  solo, and the partner is added when they say yes. Once the song starts,
+  it's too late to join in. Your singer list shows who was asked.
+- Both phones get the "nearly your turn" alerts. The partner sees the
+  song under **Your songs** and can drop out of it there.
+- **No pestering**: a guest can wait for two answers at a time, and a
+  "no" is final for that song that night.
+- Only guests with a phone in the room can be asked. For anyone else, use
+  **🎤 Sing with…** yourself.
+
+**Guests can ask each other to sing a song together**, in **⚙ Host
+settings → 📱 Phones** under **Duets**, turns it off (ticked to begin
+with). Like the cheers below, it needs an updated relay.
 
 ### Cheers
 
@@ -597,7 +638,9 @@ you let them in again.
   them. (Local-only mode is the exception; see above.)
 - Guests see your song list (artist, title, song number, disc ID: never file names
   or folders), the line-up (names and, unless you turn it off, the songs
-  coming up), and their own songs.
+  coming up), and their own songs. With duets from phones on, they also
+  see the names of everyone in the room, and a guest who is asked to
+  sing sees that song.
 - **Anyone with the code can join**, including someone who photographs
   it or gets sent the link. That's what **New guests wait for me to let
   them in**, **Remove from the room** and **Close the room** are for.

@@ -51,7 +51,9 @@ pub struct SongRef {
 pub struct Entry {
     pub id: EntryId,
     pub song: SongRef,
-    /// A second singer for a duet.
+    /// A second singer for a duet ([`Show::set_duet`]). It's still the
+    /// owner's song and turn; a partner on a break is left out
+    /// ([`Show::partner`]).
     #[serde(default)]
     pub duet_with: Option<SingerId>,
     /// When it was queued (show clock).
@@ -237,6 +239,7 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Played {
     pub singer: SingerId,
+    /// As shown: both names for a duet.
     pub singer_name: String,
     pub song: SongRef,
     pub started: u64,
@@ -257,6 +260,10 @@ pub struct Turn {
 pub struct Current {
     pub singer: SingerId,
     pub entry: Entry,
+    /// Who's singing it with them: the entry's partner, unless they were
+    /// on a break when it started.
+    #[serde(default)]
+    pub partner: Option<SingerId>,
     pub started: u64,
     prev_last_turn: Option<u64>,
     prev_after: Option<SingerId>,
@@ -358,6 +365,60 @@ impl Show {
 
     pub fn current(&self) -> Option<&Current> {
         self.current.as_ref()
+    }
+
+    /// Who will sing this queued song with its singer: its duet partner,
+    /// unless they're on a break (the song then goes ahead without them).
+    pub fn partner(&self, e: &Entry) -> Option<SingerId> {
+        let p = self.singer(e.duet_with?)?;
+        (!p.away).then_some(p.id)
+    }
+
+    /// "Ann", or "Ann & Bo" for a duet.
+    pub fn names(&self, singer: SingerId, partner: Option<SingerId>) -> String {
+        [Some(singer), partner]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.singer(id).map(|s| s.name.as_str()))
+            .collect::<Vec<_>>()
+            .join(" & ")
+    }
+
+    /// Who sings an upcoming turn (see [`Self::names`]).
+    pub fn turn_names(&self, t: &Turn) -> String {
+        self.names(t.singer, self.entry(t.entry).and_then(|e| self.partner(e)))
+    }
+
+    /// Who is singing now (see [`Self::names`]); empty if nobody is.
+    pub fn current_names(&self) -> String {
+        self.current
+            .as_ref()
+            .map(|c| self.names(c.singer, c.partner))
+            .unwrap_or_default()
+    }
+
+    /// Sets (or, `None`, clears) who sings a queued song with its singer.
+    pub fn set_duet(&mut self, entry: EntryId, with: Option<SingerId>) -> Result<(), ShowError> {
+        let (owner, i) = self.find_entry(entry).ok_or(ShowError::NoSuchEntry)?;
+        if with.is_some_and(|w| w == owner || self.singer(w).is_none()) {
+            return Err(ShowError::NoSuchSinger);
+        }
+        self.singer_mut(owner).expect("found").queue[i].duet_with = with;
+        self.tick();
+        Ok(())
+    }
+
+    /// Duets with `from` become duets with `to` (the same person, under
+    /// another singer).
+    pub fn move_duets(&mut self, from: SingerId, to: SingerId) {
+        for s in &mut self.singers {
+            let owner = s.id;
+            for e in &mut s.queue {
+                if e.duet_with == Some(from) {
+                    e.duet_with = Some(to).filter(|&t| t != owner);
+                }
+            }
+        }
     }
 
     /// Sets (or, `None`, clears) the note on a queued song.
@@ -911,6 +972,7 @@ impl Show {
 
     fn start(&mut self, turn: Turn) -> Option<&Current> {
         let (sid, i) = self.find_entry(turn.entry)?;
+        let partner = self.entry(turn.entry).and_then(|e| self.partner(e));
         let now = self.tick();
         let prev_after = self.after;
         let prev_turn_left = self.turn_left;
@@ -926,7 +988,7 @@ impl Show {
         s.away = false;
         let mut duet_counted = false;
         if self.options.duet_counts_for_both && !continuing {
-            if let Some(d) = entry.duet_with.and_then(|d| self.singer_mut(d)) {
+            if let Some(d) = partner.and_then(|d| self.singer_mut(d)) {
                 d.sung += 1;
                 duet_counted = true;
             }
@@ -948,6 +1010,7 @@ impl Show {
         self.current = Some(Current {
             singer: sid,
             entry,
+            partner,
             started: now,
             prev_last_turn,
             prev_after,
@@ -963,10 +1026,7 @@ impl Show {
         let c = self.current.take()?;
         let played = Played {
             singer: c.singer,
-            singer_name: self
-                .singer(c.singer)
-                .map(|s| s.name.clone())
-                .unwrap_or_default(),
+            singer_name: self.names(c.singer, c.partner),
             song: c.entry.song,
             started: c.started,
             completed,
@@ -987,8 +1047,7 @@ impl Show {
             .prev_turn_left
             .is_some_and(|(t, left)| t == c.singer && left > 0);
         if let Some(d) = c
-            .entry
-            .duet_with
+            .partner
             .filter(|_| c.duet_counted)
             .and_then(|d| self.singer_mut(d))
         {
@@ -1397,6 +1456,39 @@ mod tests {
         assert_eq!(sing(&mut sh), "A"); // with B
         assert_eq!(sh.singer(ids[1]).unwrap().sung, 1);
         assert_eq!(upcoming(&sh), ["C", "B"]);
+    }
+
+    #[test]
+    fn a_duet_goes_ahead_without_a_partner_on_a_break() {
+        let (mut sh, ids) = show_with(Style::FairPlay, &["Ann", "Bo"], 0);
+        let (ann, bo) = (ids[0], ids[1]);
+        sh.options.duet_counts_for_both = true;
+        let e = sh.queue_song(ann, song(1), None, false).unwrap();
+        assert_eq!(sh.set_duet(e, Some(ann)), Err(ShowError::NoSuchSinger));
+        assert_eq!(sh.set_duet(e, Some(99)), Err(ShowError::NoSuchSinger));
+        sh.set_duet(e, Some(bo)).unwrap();
+        let names = |sh: &Show| sh.turn_names(&sh.next().unwrap());
+        assert_eq!(names(&sh), "Ann & Bo");
+        sh.set_away(bo, true).unwrap();
+        assert_eq!(names(&sh), "Ann");
+        sh.start_next();
+        assert_eq!(sh.current_names(), "Ann");
+        assert_eq!(sh.singer(bo).unwrap().sung, 0, "Bo didn't sing");
+        // Put back: still a duet once Bo's back.
+        sh.cancel_current();
+        sh.set_away(bo, false).unwrap();
+        sh.start_next();
+        assert_eq!(sh.current_names(), "Ann & Bo");
+        assert_eq!(sh.singer(bo).unwrap().sung, 1);
+        sh.cancel_current();
+        assert_eq!(sh.singer(bo).unwrap().sung, 0);
+        sh.start_next();
+        assert_eq!(sh.finish_current(true).unwrap().singer_name, "Ann & Bo");
+        // Gone from the show: the song stays, as a solo.
+        let e = sh.queue_song(ann, song(2), Some(bo), false).unwrap();
+        sh.remove_singer(bo).unwrap();
+        assert_eq!(sh.entry(e).unwrap().duet_with, None);
+        assert_eq!(names(&sh), "Ann");
     }
 
     #[test]

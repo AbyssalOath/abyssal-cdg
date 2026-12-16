@@ -24,8 +24,9 @@ pub enum Screen<'a> {
     /// A song is loading or about to start.
     UpNext {
         singer: &'a str,
-        /// Their photo, if they added one from their phone.
-        photo: Option<&'a TextureHandle>,
+        /// Their photo, if they added one from their phone. Two, side by
+        /// side, for a duet.
+        photos: &'a [TextureHandle],
         title: &'a str,
         artist: &'a str,
         /// Seconds until it starts by itself.
@@ -47,8 +48,36 @@ pub enum Screen<'a> {
 }
 
 const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
-/// A singer's photo on the "Up next" screen, as a share of the height.
+/// A singer's photo on the "Up next" screen, as a share of the height, and
+/// the gap between a duet's two.
 const PHOTO_SIDE: f32 = 0.28;
+const PHOTO_GAP: f32 = 0.04;
+
+/// How wide `n` photos side by side are, as a share of the height.
+fn photos_width(n: usize) -> f32 {
+    n as f32 * PHOTO_SIDE + n.saturating_sub(1) as f32 * PHOTO_GAP
+}
+
+/// Centered text, smaller if it would be wider than 90% of the screen (a
+/// duet's two long names).
+pub fn text_to_fit(
+    painter: &egui::Painter,
+    rect: Rect,
+    at: egui::Pos2,
+    text: &str,
+    mut font: FontId,
+    color: Color32,
+) {
+    let width = painter
+        .layout_no_wrap(text.to_string(), font.clone(), color)
+        .size()
+        .x;
+    let fits = rect.width() * 0.9;
+    if width > fits {
+        font.size *= fits / width;
+    }
+    painter.text(at, Align2::CENTER_CENTER, text, font, color);
+}
 
 /// One QR code guests can scan, with what it's for.
 #[derive(Clone, Copy)]
@@ -140,35 +169,40 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
         }
         Screen::UpNext {
             singer,
-            photo,
+            photos,
             title,
             artist,
             countdown,
         } => {
             // With a photo, it goes on top and the text moves down.
-            let c = match photo {
-                Some(tex) => {
-                    let side = h * PHOTO_SIDE;
-                    let r = Rect::from_center_size(
-                        c - egui::vec2(0.0, h * 0.27),
-                        egui::vec2(side, side),
-                    );
-                    let round = side * 0.12;
-                    painter.add(
-                        egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(
-                            tex.id(),
-                            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        ),
-                    );
-                    painter.rect_stroke(
-                        r,
-                        round,
-                        egui::Stroke::new((h * 0.006).max(1.0), ACCENT),
-                        egui::StrokeKind::Outside,
-                    );
-                    c + egui::vec2(0.0, h * 0.12)
-                }
-                None => c,
+            let left = c.x - h * photos_width(photos.len()) / 2.0;
+            for (i, tex) in photos.iter().enumerate() {
+                let side = h * PHOTO_SIDE;
+                let r = Rect::from_min_size(
+                    egui::pos2(
+                        left + i as f32 * h * (PHOTO_SIDE + PHOTO_GAP),
+                        c.y - h * 0.27 - side / 2.0,
+                    ),
+                    egui::vec2(side, side),
+                );
+                let round = side * 0.12;
+                painter.add(
+                    egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(
+                        tex.id(),
+                        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    ),
+                );
+                painter.rect_stroke(
+                    r,
+                    round,
+                    egui::Stroke::new((h * 0.006).max(1.0), ACCENT),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            let c = if photos.is_empty() {
+                c
+            } else {
+                c + egui::vec2(0.0, h * 0.12)
             };
             painter.text(
                 c - egui::vec2(0.0, h * 0.2),
@@ -177,10 +211,11 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                 mid.clone(),
                 Color32::GRAY,
             );
-            painter.text(
+            text_to_fit(
+                painter,
+                rect,
                 c - egui::vec2(0.0, h * 0.07),
-                Align2::CENTER_CENTER,
-                *singer,
+                singer,
                 big,
                 ACCENT,
             );
@@ -243,10 +278,11 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                     Color32::GRAY,
                 );
                 for (i, name) in next.iter().take(6).enumerate() {
-                    painter.text(
+                    text_to_fit(
+                        painter,
+                        rect,
                         c + egui::vec2(0.0, -h * 0.06 + i as f32 * h * 0.07),
-                        Align2::CENTER_CENTER,
-                        format!("{}. {name}", i + 1),
+                        &format!("{}. {name}", i + 1),
                         mid.clone(),
                         Color32::WHITE,
                     );
@@ -267,11 +303,11 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
     {
         // A photo sits at the top in the middle: codes in a top corner
         // keep clear of it.
-        let photo = matches!(screen, Screen::UpNext { photo: Some(_), .. });
-        let clear = if photo {
-            h * (PHOTO_SIDE / 2.0 + 0.02)
-        } else {
-            0.0
+        let clear = match screen {
+            Screen::UpNext { photos, .. } if !photos.is_empty() => {
+                h * (photos_width(photos.len()) / 2.0 + 0.02)
+            }
+            _ => 0.0,
         };
         draw_cards(painter, rect, codes, clear);
     }
@@ -457,22 +493,25 @@ mod tests {
         );
         let up = Screen::UpNext {
             singer: "Alex",
-            photo: None,
+            photos: &[],
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
         };
         assert_eq!(shapes_for(&up), 5);
-        // With a photo: the same text, all of it still on the screen.
+        // A duet's photos: the same text, all of it still on the screen,
+        // however long the names.
         let ctx = egui::Context::default();
         let tex = ctx.load_texture(
             "t",
             egui::ColorImage::filled([4, 4], Color32::RED),
             Default::default(),
         );
+        let pair = [tex.clone(), tex];
+        let names = format!("{} & {}", "W".repeat(40), "M".repeat(40));
         let up = Screen::UpNext {
-            singer: "Alex",
-            photo: Some(&tex),
+            singer: &names,
+            photos: &pair,
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
@@ -573,7 +612,7 @@ mod tests {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0));
         let up = Screen::UpNext {
             singer: "Bo",
-            photo: Some(&photo),
+            photos: std::slice::from_ref(&photo),
             title: "Africa",
             artist: "Toto",
             countdown: None,

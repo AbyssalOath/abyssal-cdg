@@ -123,10 +123,20 @@
       <input id="kj-note" maxlength="80" placeholder="e.g. key down 2, or it's for Sarah's birthday" autocapitalize="sentences" enterkeyhint="done" hidden>
     </div>
     <button id="sheet-sing" class="primary big">Sing this</button>
+    <button id="sheet-with" class="big with-open" hidden><span class="ic ic-duet" aria-hidden="true"></span>Sing with someone</button>
     <button id="sheet-again" class="big" hidden><span class="ic ic-dice" aria-hidden="true"></span>Another one</button>
     <button id="sheet-star" hidden></button>
     <button id="sheet-show">Show the KJ</button>
     <button id="sheet-cancel" class="plain">Back to the songs</button>
+  </div>
+</div>
+<div id="with-sheet" class="sheet" hidden>
+  <div class="sheet-body">
+    <p class="sheet-title">Who do you want to sing with?</p>
+    <p class="hint">We'll ask them. Your song gets in line either way.</p>
+    <div id="with-list" class="with-list"></div>
+    <button id="with-solo" type="button" class="big" hidden>Just me</button>
+    <button id="with-cancel" type="button" class="plain">Back</button>
   </div>
 </div>
 <div id="done-sheet" class="sheet" hidden>
@@ -182,6 +192,16 @@
   </div>
   <button id="added-sing" class="primary big">Sing it!</button>
   <button id="added-later" class="big">Not now</button>
+</div>
+<div id="invite-alert" class="up-alert invite-alert" role="alertdialog" aria-live="assertive" hidden>
+  <div class="ic ic-duet up-ic" aria-hidden="true"></div>
+  <p id="invite-who" class="up-title invite-who"></p>
+  <div class="added-song">
+    <p id="invite-title" class="added-title"></p>
+    <p id="invite-artist" class="added-artist"></p>
+  </div>
+  <button id="invite-yes" class="primary big">Yes, let's sing!</button>
+  <button id="invite-no" class="big">No thanks</button>
 </div>
 <div id="toast" class="toast" hidden></div>
 </body>

@@ -39,13 +39,30 @@ pub enum FromPhone {
     },
     /// Queue a song (by its song number) for me. `note`: for the KJ
     /// ("key down 2"); added in 0.4.4, sent only when
-    /// [`ToPhone::Rotation`] says `notes`.
+    /// [`ToPhone::Rotation`] says `notes`. `with`: ask this guest (from
+    /// [`ToPhone::Guests`]) to sing it with me; added in 0.4.8.
     Queue {
         r: ReqId,
         song: u32,
         #[serde(default)]
         note: String,
+        #[serde(default)]
+        with: Option<u32>,
     },
+    /// Ask a guest (from [`ToPhone::Guests`]) to sing one of my songs with
+    /// me, in place of anyone asked or singing it with me before. `None`:
+    /// I'll sing it on my own. Added in 0.4.8; the phone only sends it once
+    /// it has had a [`ToPhone::Guests`].
+    Duet {
+        r: ReqId,
+        entry: u64,
+        #[serde(default)]
+        with: Option<u32>,
+    },
+    /// Yes or no to singing someone's song with them ([`ToPhone::You`]'s
+    /// `invites`), or, with `yes` false, no longer singing one I'm in
+    /// (`duets`). Added in 0.4.8.
+    DuetAnswer { r: ReqId, entry: u64, yes: bool },
     /// Take one of my songs off.
     Remove { r: ReqId, entry: u64 },
     /// Move one of my songs earlier or later in my list.
@@ -149,6 +166,16 @@ pub enum Why {
     BadPhoto,
     /// They've starred as many songs as they can.
     TooManyStars,
+    /// The host turned off asking guests for a duet.
+    DuetsOff,
+    /// That guest isn't in the room any more.
+    NoSuchGuest,
+    /// That guest already said no to this song.
+    SaidNo,
+    /// They're waiting for as many answers as they can.
+    TooManyInvites,
+    /// Nobody is asking them to sing that song (any more).
+    InviteGone,
 }
 
 /// A guest's photo, as their phone is told.
@@ -177,6 +204,35 @@ pub struct MySong {
     /// Their note for the KJ. Added in 0.4.4.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
+    /// Who's singing it with them. Added in 0.4.8, like the two below.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub with: String,
+    /// Who they've asked to, with no answer yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub asked: String,
+    /// Who said no, last (and nobody has been asked since).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub no: String,
+}
+
+/// Someone else's song that a guest is asked to sing, or is singing, with
+/// them. Added in 0.4.8.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DuetSong {
+    pub entry: u64,
+    pub number: u32,
+    pub artist: String,
+    pub title: String,
+    /// Whose song it is.
+    pub from: String,
+}
+
+/// A guest another guest can ask for a duet. Added in 0.4.8.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuestName {
+    /// The guest (not their singer).
+    pub id: u32,
+    pub name: String,
 }
 
 /// A song the guest asked for (with [`FromPhone::Ask`]) that's in the
@@ -194,9 +250,13 @@ pub struct AddedSong {
 /// never see other people's songs).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InLine {
-    /// The singer.
+    /// The singer whose turn it is.
     pub id: u32,
+    /// Their name, or both ("Ann & Bo") for a duet.
     pub name: String,
+    /// The second singer, for a duet. Added in 0.4.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with: Option<u32>,
     /// The song they'll sing, unless the host keeps songs private. Added
     /// in 0.3.9.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -211,7 +271,11 @@ pub struct InLine {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NowSinging {
+    /// Both names for a duet.
     pub name: String,
+    /// The singer, or both. Added in 0.4.8.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ids: Vec<u32>,
     pub artist: String,
     pub title: String,
 }
@@ -269,6 +333,16 @@ pub enum ToPhone {
         /// Added in 0.4.8.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         react: Option<String>,
+        /// The singers that is (they can't cheer for themselves). Added
+        /// in 0.4.8.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        react_ids: Vec<u32>,
+    },
+    /// The guests in the room, for asking one to sing a song together
+    /// ([`FromPhone::Duet`]); empty when the host turned that off. Added in
+    /// 0.4.8.
+    Guests {
+        list: Vec<GuestName>,
     },
     /// This guest's own state.
     You {
@@ -289,6 +363,16 @@ pub enum ToPhone {
         /// seen them. Added in 0.4.6.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         added: Vec<AddedSong>,
+        /// Which guest they are in [`ToPhone::Guests`]. Added in 0.4.8, like
+        /// the two below.
+        #[serde(default)]
+        guest: u32,
+        /// Songs others have asked them to sing together, unanswered.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        invites: Vec<DuetSong>,
+        /// Others' songs in line that they're singing too.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        duets: Vec<DuetSong>,
     },
     /// The answer to a request.
     Ack {
@@ -478,6 +562,7 @@ mod tests {
                 r: "a1".into(),
                 song: 42,
                 note: String::new(),
+                with: None,
             }
         );
         // With a note for the KJ (0.4.4).

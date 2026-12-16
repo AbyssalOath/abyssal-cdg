@@ -61,7 +61,8 @@ pub enum ScreenView {
     },
     UpNext {
         singer: String,
-        photo: Option<TextureHandle>,
+        /// Two for a duet, if both have one.
+        photos: Vec<TextureHandle>,
         title: String,
         artist: String,
         /// When the song starts by itself.
@@ -235,13 +236,13 @@ impl ScreenState {
             },
             ScreenView::UpNext {
                 singer,
-                photo,
+                photos,
                 title,
                 artist,
                 starts_at,
             } => Screen::UpNext {
                 singer,
-                photo: photo.as_ref(),
+                photos,
                 title,
                 artist,
                 countdown: starts_at.map(|at| {

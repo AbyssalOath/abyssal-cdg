@@ -223,17 +223,9 @@ pub fn draw_card(
     let c = rect.center();
     let text = |dy: f32, size: f32, what: &str, color: Color32| {
         // Smaller when it's too wide (a long name or title).
-        let mut font = FontId::proportional((h * size).max(5.0));
-        let width = painter
-            .layout_no_wrap(what.to_string(), font.clone(), color)
-            .size()
-            .x;
-        let fits = rect.width() * 0.9;
-        if width > fits {
-            font.size *= fits / width;
-        }
+        let font = FontId::proportional((h * size).max(5.0));
         let at = c + egui::vec2(0.0, h * dy);
-        painter.text(at, Align2::CENTER_CENTER, what, font, color);
+        super::display::text_to_fit(painter, rect, at, what, font, color);
     };
     text(-0.3, 0.055, "Give it up for", Color32::GRAY);
     text(-0.19, 0.11, singer, Color32::from_rgb(120, 200, 255));

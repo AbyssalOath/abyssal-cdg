@@ -9,6 +9,17 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ### Added
 
+- **Duets**: two singers on one song. Right-click a queued song and
+  choose **🎤 Sing with…** to add, change or remove a partner, with or
+  without phones. Both names (and photos) show on the singer screen, the
+  line-up and the crowd's card.
+- **Guests can ask each other to sing together**: **Sing with someone**
+  on a song lists the guests in the room, and the other phone asks Yes or
+  No. The song is in line straight away as a solo, and the partner joins
+  it if they say yes, so nobody waits for an answer. Both phones get the
+  "nearly your turn" alerts. A partner on a break is left out and the
+  song goes ahead. On to begin with; turn it off in ⚙ Host settings →
+  📱 Phones. Relays need updating for phones to get the button.
 - **Cheers from guests' phones**: while someone sings, the phones'
   Line-up tab has five big buttons (Clap, Fire, Love, Haha, Party). Each
   tap floats up the edge of the singer screen, beside the lyrics and

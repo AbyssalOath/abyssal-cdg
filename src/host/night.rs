@@ -173,8 +173,9 @@ pub struct Night {
     phones_repaint_set: bool,
     /// Guests' photos as textures, by photo stamp (made once per photo).
     photo_tex: HashMap<u64, egui::TextureHandle>,
-    /// The photo of whoever is up next, for the singer screen.
-    up_next_photo: Option<egui::TextureHandle>,
+    /// The photos of whoever is up next (two for a duet), for the singer
+    /// screen.
+    up_next_photos: Vec<egui::TextureHandle>,
 }
 
 /// Fade steps never jump more than this per frame (a stalled frame
@@ -183,7 +184,8 @@ const MAX_FADE_STEP: f32 = 0.25;
 
 /// Who the crowd's card is for.
 struct CheerCard {
-    singer: SingerId,
+    /// Both, for a duet.
+    singers: Vec<SingerId>,
     name: String,
     song: String,
     until: Instant,
@@ -274,7 +276,7 @@ impl Night {
             qr: None,
             wifi_qr: None,
             photo_tex: HashMap::new(),
-            up_next_photo: None,
+            up_next_photos: Vec::new(),
             phones_repaint_set: false,
         }
     }
@@ -288,6 +290,7 @@ impl Night {
             photos: self.phone_prefs.photos,
             lineup_songs: self.phone_prefs.lineup_songs,
             popular: self.phone_prefs.popular,
+            duets: self.phone_prefs.duets,
         }
     }
 
@@ -414,9 +417,11 @@ impl Night {
             }
         }
         self.asks.save_if_changed();
-        self.up_next_photo = self
-            .up_next_singer()
-            .and_then(|s| self.singer_photo(ctx, s));
+        self.up_next_photos = self
+            .up_next_singers()
+            .into_iter()
+            .filter_map(|s| self.singer_photo(ctx, s))
+            .collect();
         self.ask_qr_texture(ctx);
         if self.phones.is_open() {
             // Keep answering phones while the window is in the background.
@@ -645,26 +650,41 @@ impl Night {
             return;
         }
         let Some(c) = self.show.current() else { return };
-        let Some(s) = self.show.singer(c.singer) else {
+        let name = self.show.current_names();
+        if name.is_empty() {
             return;
-        };
+        }
         self.card = Some(CheerCard {
-            singer: c.singer,
-            name: s.name.clone(),
+            singers: self.singing_now(),
+            name,
             song: format!("{} - {}", c.entry.song.title, c.entry.song.artist),
             until: Instant::now() + Duration::from_secs(CARD_SECS as u64),
         });
     }
 
+    /// Whose song is on now: both singers, for a duet.
+    fn singing_now(&self) -> Vec<SingerId> {
+        self.show
+            .current()
+            .map(|c| [Some(c.singer), c.partner].into_iter().flatten().collect())
+            .unwrap_or_default()
+    }
+
     /// Who guests can cheer for: whoever is singing, or just has.
-    fn cheer_for(&self) -> Option<SingerId> {
+    fn cheer_for(&self) -> Vec<SingerId> {
         if !self.phone_prefs.reactions {
-            None
+            Vec::new()
         } else if self.playing.is_some() {
-            let c = self.show.current().filter(|_| !self.karaoke_loading())?;
-            Some(c.singer)
+            if self.karaoke_loading() {
+                Vec::new()
+            } else {
+                self.singing_now()
+            }
         } else {
-            self.card.as_ref().map(|c| c.singer)
+            self.card
+                .as_ref()
+                .map(|c| c.singers.clone())
+                .unwrap_or_default()
         }
     }
 
@@ -776,12 +796,7 @@ impl Night {
                 PlayerEvent::Failed(id, e) => {
                     if self.playing.as_ref() == Some(&id) {
                         self.playing = None;
-                        let who = self
-                            .show
-                            .current()
-                            .and_then(|c| self.show.singer(c.singer))
-                            .map(|s| s.name.clone())
-                            .unwrap_or_default();
+                        let who = self.show.current_names();
                         self.show.cancel_current();
                         self.hold_next();
                         self.warn(format!(
@@ -1147,14 +1162,18 @@ impl Night {
     }
 
     /// Who the "Up next" screen is about, if it's showing.
-    fn up_next_singer(&self) -> Option<SingerId> {
+    fn up_next_singers(&self) -> Vec<SingerId> {
         if self.playing.is_some() && !self.karaoke_loading() {
-            return None;
+            return Vec::new();
         }
-        match self.show.current() {
-            Some(c) if self.playing.is_some() => Some(c.singer),
-            _ => self.show.next().map(|t| t.singer),
+        if self.playing.is_some() && self.show.current().is_some() {
+            return self.singing_now();
         }
+        let Some(t) = self.show.next() else {
+            return Vec::new();
+        };
+        let partner = self.show.entry(t.entry).and_then(|e| self.show.partner(e));
+        [Some(t.singer), partner].into_iter().flatten().collect()
     }
 
     /// What the singer screen shows now.
@@ -1174,16 +1193,16 @@ impl Night {
         }
         // Loading the current song, or between songs: who's up.
         let (entry, singer) = match self.show.current() {
-            Some(c) if self.playing.is_some() => (Some(&c.entry), Some(c.singer)),
+            Some(c) if self.playing.is_some() => (Some(&c.entry), self.show.current_names()),
             _ => match self.show.next() {
-                Some(t) => (self.show.entry(t.entry), Some(t.singer)),
-                None => (None, None),
+                Some(t) => (self.show.entry(t.entry), self.show.turn_names(&t)),
+                None => (None, String::new()),
             },
         };
-        match (entry, singer.and_then(|s| self.show.singer(s))) {
-            (Some(e), Some(s)) => ScreenView::UpNext {
-                singer: s.name.clone(),
-                photo: self.up_next_photo.clone(),
+        match entry {
+            Some(e) if !singer.is_empty() => ScreenView::UpNext {
+                singer,
+                photos: self.up_next_photos.clone(),
                 title: e.song.title.clone(),
                 artist: e.song.artist.clone(),
                 starts_at: self.countdown,
@@ -1197,14 +1216,14 @@ impl Night {
 
     fn idle_names(&self) -> Vec<String> {
         let mut seen = Vec::new();
+        let mut names = Vec::new();
         for t in self.show.upcoming() {
             if !seen.contains(&t.singer) {
                 seen.push(t.singer);
+                names.push(self.show.turn_names(&t));
             }
         }
-        seen.iter()
-            .filter_map(|id| self.show.singer(*id).map(|s| s.name.clone()))
-            .collect()
+        names
     }
 
     /// Tells the singer screen what to show, takes the song's newest
@@ -1547,11 +1566,7 @@ impl Night {
         let Some(c) = self.show.current() else {
             match self.show.next() {
                 Some(t) => {
-                    let who = self
-                        .show
-                        .singer(t.singer)
-                        .map(|s| s.name.as_str())
-                        .unwrap_or("");
+                    let who = self.show.turn_names(&t);
                     let e = self.show.entry(t.entry);
                     let mut what = e
                         .map(|e| format!("{} ({})", e.song.title, e.song.artist))
@@ -1579,11 +1594,7 @@ impl Night {
             }
             return;
         };
-        let who = self
-            .show
-            .singer(c.singer)
-            .map(|s| s.name.clone())
-            .unwrap_or_default();
+        let who = self.show.current_names();
         let what = format!("{} ({})", c.entry.song.title, c.entry.song.artist);
         if self.playing.is_none() {
             // The app closed (or crashed) mid-song.
@@ -2365,7 +2376,7 @@ impl Night {
 
     fn singers_list(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
         let upcoming = self.show.upcoming();
-        let current = self.show.current().map(|c| c.singer);
+        let current = self.singing_now();
         let order = self.show.rotation_order();
         if order.is_empty() {
             ui.label(
@@ -2395,12 +2406,17 @@ impl Night {
                 continue;
             };
             let n = s.queue.len();
-            let status = if Some(id) == current && self.playing.is_some() {
+            let in_duet = self
+                .show
+                .singers()
+                .iter()
+                .any(|o| o.queue.iter().any(|e| e.duet_with == Some(id)));
+            let status = if current.contains(&id) && self.playing.is_some() {
                 "🎤 singing".to_string()
             } else if s.away {
                 "away".to_string()
             } else if n == 0 {
-                "no songs".to_string()
+                if in_duet { "in a duet" } else { "no songs" }.to_string()
             } else {
                 match place(id) {
                     Some(1) => "next".into(),
@@ -2519,7 +2535,10 @@ impl Night {
                         ui.horizontal(|ui| {
                             let mut t = format!("{}. {} - {}", qi + 1, e.song.title, e.song.artist);
                             if let Some(d) = e.duet_with.and_then(|d| self.show.singer(d)) {
-                                t.push_str(&format!(" (with {})", d.name));
+                                let away = if d.away { ", away" } else { "" };
+                                t.push_str(&format!(" (with {}{away})", d.name));
+                            } else if let Some(g) = self.phones.logic.guests.invited(eid) {
+                                t.push_str(&format!(" (asked {})", g.name));
                             }
                             if let Some(n) = &e.note {
                                 t.push_str(&format!("  📝 {n}"));
@@ -2575,6 +2594,33 @@ impl Night {
                                     .map(|o| (o.id, o.name.clone()))
                                     .collect();
                                 if !others.is_empty() {
+                                    ui.menu_button("🎤 Sing with…", |ui| {
+                                        let with = e.duet_with;
+                                        if with.is_some() && ui.button("✖ Nobody (solo)").clicked()
+                                        {
+                                            action = Some(Box::new(move |n: &mut Night| {
+                                                let _ = n.show.set_duet(eid, None);
+                                            }));
+                                            ui.close();
+                                        }
+                                        for (oid, oname) in &others {
+                                            let oid = *oid;
+                                            if ui
+                                                .selectable_label(with == Some(oid), oname)
+                                                .clicked()
+                                            {
+                                                action = Some(Box::new(move |n: &mut Night| {
+                                                    let _ = n.show.set_duet(eid, Some(oid));
+                                                }));
+                                                ui.close();
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(
+                                        "A duet: both names (and photos) show on the singer \
+                                         screen and the line-up.",
+                                    );
                                     ui.menu_button("👥 Give to…", |ui| {
                                         for (oid, oname) in &others {
                                             let oid = *oid;
@@ -3038,6 +3084,28 @@ mod tests {
         n.logic(&ctx, &idx, true);
         let now = n.show.current().map(|c| c.singer);
         assert_eq!(now, n.show.singer_named("Bo"), "Bo's song after the intro");
+    }
+
+    #[test]
+    fn a_duet_shows_both_names_on_the_singer_screen() {
+        let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let a = n.show.add_singer("Ann").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        for s in [a, b] {
+            n.queue_by_id(s, Path::new("/nope/a.mp4"), &idx);
+        }
+        let e = n.show.singer(a).unwrap().queue[0].id;
+        n.show.set_duet(e, Some(b)).unwrap();
+        assert_eq!(n.up_next_singers(), [a, b]);
+        assert_eq!(n.idle_names(), ["Ann & Bo", "Bo"]);
+        assert!(matches!(
+            n.screen_view(),
+            ScreenView::UpNext { singer, .. } if singer == "Ann & Bo"
+        ));
+        n.show.set_away(b, true).unwrap();
+        assert_eq!(n.up_next_singers(), [a]);
+        assert_eq!(n.idle_names(), ["Ann"]);
     }
 
     #[test]
