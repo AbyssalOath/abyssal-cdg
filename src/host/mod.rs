@@ -33,6 +33,8 @@ pub mod e2e;
 pub mod keyshift;
 pub mod library;
 pub mod local;
+pub mod look;
+pub mod loudness;
 pub mod mediactl;
 pub mod music;
 pub mod naming;
@@ -74,6 +76,7 @@ use worker::{Cmd, Library, RootConfig};
 enum SettingsTab {
     Library,
     Playback,
+    Screen,
     Music,
     Phones,
     HostMode,
@@ -191,6 +194,7 @@ impl HostState {
                 self.settings.music.clone(),
             );
             night.phone_prefs = self.settings.phones.clone();
+            night.look = self.settings.screen.clone();
             self.night = Some(night);
         }
         if let Some(n) = &mut self.night {
@@ -444,10 +448,13 @@ impl HostState {
     /// slider is let go, not on every step of a drag).
     fn sync_prefs(&mut self, ctx: &egui::Context) {
         let Some(n) = &self.night else { return };
-        let changed = n.prefs() != &self.settings.player || n.music_prefs != self.settings.music;
+        let changed = n.prefs() != &self.settings.player
+            || n.music_prefs != self.settings.music
+            || n.look != self.settings.screen;
         if changed && !ctx.input(|i| i.pointer.any_down()) {
             self.settings.player = n.prefs().clone();
             self.settings.music = n.music_prefs.clone();
+            self.settings.screen = n.look.clone();
             self.save();
         }
     }
@@ -473,6 +480,7 @@ impl HostState {
                     for (tab, label) in [
                         (SettingsTab::Library, "📁 Library"),
                         (SettingsTab::Playback, "🔈 Playback"),
+                        (SettingsTab::Screen, "📺 Singer screen"),
                         (SettingsTab::Music, "🎵 Background music"),
                         (SettingsTab::Phones, "📱 Phones"),
                         (SettingsTab::HostMode, "🎤 Host mode"),
@@ -492,6 +500,11 @@ impl HostState {
                         SettingsTab::Playback => {
                             if let Some(n) = &mut self.night {
                                 n.playback_settings(ui);
+                            }
+                        }
+                        SettingsTab::Screen => {
+                            if let Some(n) = &mut self.night {
+                                n.look_settings(ui);
                             }
                         }
                         SettingsTab::Music => {

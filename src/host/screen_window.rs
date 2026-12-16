@@ -15,6 +15,7 @@
 //! for the night's logic to act on.
 
 use super::display::{self, Screen};
+use super::look::Scroller;
 use super::player::PictureFeed;
 use super::reactions::{Floats, Tally};
 use super::shortcuts::{Shortcut, Shortcuts};
@@ -33,6 +34,10 @@ pub struct ScreenState {
     pub tex: Option<TextureHandle>,
     pub view: ScreenView,
     pub codes: OwnedCodes,
+    pub look: OwnedLook,
+    /// The scrolling line's text, if there's one between songs.
+    pub line: Option<String>,
+    scroller: Scroller,
     pub fullscreen: bool,
     /// Show "double-click for fullscreen" until then.
     pub hint_until: Option<Instant>,
@@ -58,6 +63,10 @@ pub struct ScreenEvents {
 pub enum ScreenView {
     Picture {
         error: Option<String>,
+        /// The labels during a song (see [`display::Labels`]).
+        singing: Option<String>,
+        next: Option<String>,
+        intro: bool,
     },
     UpNext {
         singer: String,
@@ -92,6 +101,52 @@ pub struct OwnedCodes {
     pub color: [u8; 3],
 }
 
+impl OwnedCodes {
+    pub fn borrowed(&self) -> display::Codes<'_> {
+        display::Codes {
+            cards: self
+                .cards
+                .iter()
+                .map(|(qr, caption)| display::Card { qr, caption })
+                .collect(),
+            room_open: self.room_open,
+            size_pct: self.size_pct,
+            brightness_pct: self.brightness_pct,
+            corner: self.corner,
+            during_songs: self.during_songs,
+            color: self.color,
+        }
+    }
+}
+
+/// [`display::Look`], owning what it shows.
+#[derive(Clone, Default, PartialEq)]
+pub struct OwnedLook {
+    pub backdrop: Option<TextureHandle>,
+    pub fill: bool,
+    pub brightness_pct: u8,
+    pub title: String,
+    pub invite: bool,
+    pub between_singers: bool,
+    pub margin_pct: u8,
+}
+
+impl OwnedLook {
+    /// `line`: there's a scrolling line.
+    pub fn borrowed(&self, line: bool) -> display::Look<'_> {
+        display::Look {
+            backdrop: self.backdrop.as_ref(),
+            fill: self.fill,
+            brightness_pct: self.brightness_pct,
+            title: &self.title,
+            invite: self.invite,
+            line,
+            between_singers: self.between_singers,
+            margin_pct: self.margin_pct,
+        }
+    }
+}
+
 impl Default for OwnedCodes {
     fn default() -> Self {
         OwnedCodes {
@@ -121,6 +176,9 @@ impl ScreenShare {
                 music: None,
             },
             codes: OwnedCodes::default(),
+            look: OwnedLook::default(),
+            line: None,
+            scroller: Scroller::default(),
             fullscreen: false,
             hint_until: None,
             events: ScreenEvents::default(),
@@ -196,6 +254,7 @@ impl ScreenShare {
         // or a countdown. Otherwise the night asks when something changes.
         match &st.view {
             ScreenView::Picture { .. } => ctx.request_repaint(),
+            _ if st.scroller.is_on() => ctx.request_repaint(),
             ScreenView::UpNext {
                 starts_at: Some(_), ..
             } => ctx.request_repaint_after(Duration::from_millis(250)),
@@ -230,9 +289,19 @@ impl ScreenState {
     pub fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) {
         self.pump(ctx);
         let screen = match &self.view {
-            ScreenView::Picture { error } => Screen::Picture {
+            ScreenView::Picture {
+                error,
+                singing,
+                next,
+                intro,
+            } => Screen::Picture {
                 tex: self.tex.as_ref(),
                 error: error.as_deref(),
+                labels: display::Labels {
+                    singing: singing.as_deref(),
+                    next: next.as_deref(),
+                    intro: *intro,
+                },
             },
             ScreenView::UpNext {
                 singer,
@@ -267,26 +336,23 @@ impl ScreenState {
                 music: music.as_deref(),
             },
         };
-        let c = &self.codes;
-        let codes = display::Codes {
-            cards: c
-                .cards
-                .iter()
-                .map(|(qr, caption)| display::Card { qr, caption })
-                .collect(),
-            room_open: c.room_open,
-            size_pct: c.size_pct,
-            brightness_pct: c.brightness_pct,
-            corner: c.corner,
-            during_songs: c.during_songs,
-            color: c.color,
-        };
-        display::draw(painter, rect, &screen, &codes);
+        let codes = self.codes.borrowed();
+        let look = self.look.borrowed(self.line.is_some());
+        let line = self.line.as_deref().filter(|_| look.shows_on(&screen));
+        let drawn = display::draw(painter, rect, &screen, &codes, &look);
+        self.scroller.set(line);
+        if self.scroller.is_on() {
+            let band = display::line_band(rect, &look);
+            let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
+            self.scroller.draw(&painter, band, rect, Instant::now());
+            // Enough for the little preview; the TV's window asks for more.
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if !matches!(screen, Screen::Picture { .. } | Screen::Cheers { .. }) {
             self.floats.clear();
         } else if !self.floats.is_empty() {
-            let cards = display::cards_over(rect, &screen, &codes);
-            self.floats.draw(painter, rect, &cards, Instant::now());
+            self.floats
+                .draw(painter, drawn.inside, &drawn.taken, Instant::now());
             ctx.request_repaint();
         }
     }

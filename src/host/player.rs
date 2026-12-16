@@ -15,6 +15,7 @@
 
 use super::keyshift::{self, Adjust};
 use super::library::SongFiles;
+use super::loudness;
 use super::zipread;
 use crate::cdg_decode::{self, CdgPlayback};
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
@@ -42,6 +43,8 @@ pub struct Media {
     pub channels: u16,
     pub rate: u32,
     pub visual: MediaVisual,
+    /// How much to turn it up (or down) to match other songs, in dB.
+    pub leveling: f32,
 }
 
 pub enum MediaVisual {
@@ -52,6 +55,16 @@ pub enum MediaVisual {
 }
 
 impl Media {
+    fn new(audio: Vec<i16>, channels: u16, rate: u32, visual: MediaVisual) -> Media {
+        Media {
+            leveling: loudness::leveling(&audio, channels, rate),
+            audio: Arc::new(audio),
+            channels,
+            rate,
+            visual,
+        }
+    }
+
     pub fn duration(&self) -> f64 {
         self.audio.len() as f64 / self.channels.max(1) as f64 / self.rate.max(1) as f64
     }
@@ -87,23 +100,23 @@ pub fn load_media(files: &SongFiles, video_height: usize) -> Result<Media, Strin
     if let Some(video) = &files.video {
         let (audio, channels, rate) = decode_file_audio(video)?;
         let stream = VideoStream::spawn(video, 0.0, video_height);
-        return Ok(Media {
-            audio: Arc::new(audio),
+        return Ok(Media::new(
+            audio,
             channels,
             rate,
-            visual: MediaVisual::Video(video.clone(), stream),
-        });
+            MediaVisual::Video(video.clone(), stream),
+        ));
     }
     if let (Some(cdg), Some(audio_path)) = (&files.cdg, &files.audio) {
         let bytes =
             std::fs::read(cdg).map_err(|e| format!("Couldn't read {}: {e}", cdg.display()))?;
         let (audio, channels, rate) = decode_file_audio(audio_path)?;
-        return Ok(Media {
-            audio: Arc::new(audio),
+        return Ok(Media::new(
+            audio,
             channels,
             rate,
-            visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(bytes))),
-        });
+            MediaVisual::Cdg(Box::new(CdgPlayback::new(bytes))),
+        ));
     }
     if let Some(zip) = &files.zip {
         return load_zip(zip);
@@ -120,12 +133,12 @@ pub fn load_media(files: &SongFiles, video_height: usize) -> Result<Media, Strin
         let r = crate::render_for_host(&source)?;
         let (mut audio, channels, rate) = decode_file_audio(&r.audio)?;
         pad_start(&mut audio, channels, rate, r.lead_in);
-        return Ok(Media {
-            audio: Arc::new(audio),
+        return Ok(Media::new(
+            audio,
             channels,
             rate,
-            visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(r.cdg))),
-        });
+            MediaVisual::Cdg(Box::new(CdgPlayback::new(r.cdg))),
+        ));
     }
     if files.cdg.is_some() {
         return Err("This song's .cdg has no audio file next to it (same name, .mp3).".into());
@@ -156,12 +169,12 @@ fn load_zip(zip: &Path) -> Result<Media, String> {
     let src =
         crate::audio::open_decoder_bytes(audio_bytes, ext, &label).map_err(|e| e.to_string())?;
     let (audio, channels, rate) = collect(src);
-    Ok(Media {
-        audio: Arc::new(audio),
+    Ok(Media::new(
+        audio,
         channels,
         rate,
-        visual: MediaVisual::Cdg(Box::new(CdgPlayback::new(cdg_bytes))),
-    })
+        MediaVisual::Cdg(Box::new(CdgPlayback::new(cdg_bytes))),
+    ))
 }
 
 fn collect(src: crate::audio::FileDecoder) -> (Vec<i16>, u16, u32) {
@@ -534,6 +547,24 @@ impl Drop for Shifting {
     }
 }
 
+/// A stopped song's sound, fading out. The player has let go of the song
+/// itself: the buttons and the singer screen move on at once, and only the
+/// next song's start waits for this.
+struct Fading {
+    sink: Sink,
+    started: Instant,
+    secs: f32,
+    /// The song's own part of its volume ([`Player::song_gain`]).
+    gain: f32,
+}
+
+/// How loud a fade is (0..=1) `t` seconds into its `secs`. Squared, as a
+/// steady ramp sounds like it drops off a cliff at the end.
+fn fade_level(t: f32, secs: f32) -> f32 {
+    let left = 1.0 - (t / secs.max(0.01)).clamp(0.0, 1.0);
+    left * left
+}
+
 pub struct Player {
     output: Option<(OutputStream, OutputStreamHandle)>,
     /// The output device by name (`None` = the system default).
@@ -554,12 +585,20 @@ pub struct Player {
     duration: f64,
     feed: PictureFeed,
     volume: f32,
+    /// Even out songs' volumes, and what that takes for the song playing
+    /// ([`Media::leveling`]).
+    level: bool,
+    leveling: f32,
+    /// What the host turned this song up or down, in dB (like `adjust`:
+    /// for the song playing or about to).
+    song_db: i8,
     video_height: usize,
     loading: Option<Loading>,
     preloading: Option<Loading>,
     preloaded: Option<(PathBuf, Result<Media, String>)>,
     ended_sent: bool,
     music: Option<MusicTrack>,
+    fading: Option<Fading>,
     /// The tap-along test's clicks (`tap_test.rs`).
     clicks: Option<Sink>,
 }
@@ -579,12 +618,16 @@ impl Default for Player {
             duration: 0.0,
             feed: PictureFeed::default(),
             volume: 1.0,
+            level: true,
+            leveling: 0.0,
+            song_db: 0,
             video_height: 720,
             loading: None,
             preloading: None,
             preloaded: None,
             ended_sent: false,
             music: None,
+            fading: None,
             clicks: None,
         }
     }
@@ -742,9 +785,40 @@ impl Player {
 
     pub fn set_volume(&mut self, v: f32) {
         self.volume = v.clamp(0.0, 1.5);
+        self.apply_volume();
+    }
+
+    fn apply_volume(&self) {
         if let Some(s) = &self.sink {
-            s.set_volume(self.volume);
+            s.set_volume(self.volume * self.song_gain());
         }
+    }
+
+    /// The song's own part of its volume: leveling, and what the host set.
+    fn song_gain(&self) -> f32 {
+        loudness::factor(self.leveling().unwrap_or(0.0) + self.song_db as f32)
+    }
+
+    /// How much leveling turns the song up or down, in dB (`None`: it's
+    /// off).
+    pub fn leveling(&self) -> Option<f32> {
+        self.level.then_some(self.leveling)
+    }
+
+    /// Evens out songs' volumes, or not. Applies straight away.
+    pub fn set_leveling(&mut self, on: bool) {
+        self.level = on;
+        self.apply_volume();
+    }
+
+    pub fn song_db(&self) -> i8 {
+        self.song_db
+    }
+
+    /// Turns the song playing, or the next one to start, up or down.
+    pub fn set_song_db(&mut self, db: i8) {
+        self.song_db = db;
+        self.apply_volume();
     }
 
     /// Video frames are made this tall (pick to match the singer screen).
@@ -767,6 +841,7 @@ impl Player {
         let pos = self.position();
         let paused = self.is_paused();
         self.sink = None;
+        self.fading = None;
         // Background music moves on to a new track on the new device.
         self.music = None;
         self.clicks = None;
@@ -812,7 +887,7 @@ impl Player {
         self.open_output()?;
         let (_, handle) = self.output.as_ref().expect("opened");
         let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
-        sink.set_volume(self.volume);
+        sink.set_volume(self.volume * self.song_gain());
         sink.append(SamplesBuffer::new(ch, rate, (*audio).clone()));
         self.sink = Some(sink);
         Ok(())
@@ -848,14 +923,49 @@ impl Player {
         }
     }
 
-    /// Stops and unloads the song.
+    /// Stops and unloads the song, its sound fading out over `secs` (0, or
+    /// a paused song: at once). A fade already going carries on.
+    pub fn fade_out(&mut self, secs: f32) {
+        let gain = self.song_gain();
+        let fading = match self.sink.take() {
+            Some(sink) if secs > 0.0 && !sink.is_paused() && !sink.empty() => Some(Fading {
+                sink,
+                started: Instant::now(),
+                secs,
+                gain,
+            }),
+            _ => self.fading.take(),
+        };
+        self.stop();
+        self.fading = fading;
+    }
+
+    /// A stopped song can still be heard, fading out.
+    pub fn is_fading(&self) -> bool {
+        self.fading.is_some()
+    }
+
+    fn fade_tick(&mut self) {
+        let Some(f) = &self.fading else { return };
+        let t = f.started.elapsed().as_secs_f32();
+        if t >= f.secs || f.sink.empty() {
+            self.fading = None;
+        } else {
+            f.sink
+                .set_volume(self.volume * f.gain * fade_level(t, f.secs));
+        }
+    }
+
+    /// Stops and unloads the song at once.
     pub fn stop(&mut self) {
+        self.fading = None;
         self.clicks = None;
         self.sink = None;
         self.song = None;
         self.media_audio = None;
         self.playing_audio = None;
         self.applied = Adjust::default();
+        self.leveling = 0.0;
         self.shifting = None;
         {
             let mut f = self.feed.state();
@@ -898,6 +1008,7 @@ impl Player {
 
     /// Plays the tap-along test's clicks, from the start.
     pub fn clicks_start(&mut self) -> Result<(), String> {
+        self.fading = None;
         self.clicks = None;
         self.open_output()?;
         let (_, handle) = self.output.as_ref().expect("opened");
@@ -1018,6 +1129,7 @@ impl Player {
     /// Checks on loading and playback. Call every frame.
     pub fn poll(&mut self) -> Vec<PlayerEvent> {
         let mut events = Vec::new();
+        self.fade_tick();
         if let Some((id, rx)) = &self.preloading {
             match rx.try_recv() {
                 Ok(m) => {
@@ -1028,7 +1140,8 @@ impl Player {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        if let Some((id, rx)) = &self.loading {
+        // (The next song waits for the last one to fade out.)
+        if let Some((id, rx)) = self.loading.as_ref().filter(|_| self.fading.is_none()) {
             match rx.try_recv() {
                 Ok(Ok(media)) => {
                     let id = id.clone();
@@ -1090,6 +1203,7 @@ impl Player {
     fn begin(&mut self, id: PathBuf, media: Media) -> Result<(), String> {
         self.stop();
         self.duration = media.duration();
+        self.leveling = media.leveling;
         self.media_audio = Some((media.audio.clone(), media.channels, media.rate));
         if self.adjust.is_none() {
             self.start_sink(media.audio.clone(), media.channels, media.rate)?;
@@ -1135,6 +1249,72 @@ mod tests {
         w.load_color_table(&low, false);
         w.memory_preset(1);
         w.into_bytes()
+    }
+
+    #[test]
+    fn leveling_and_the_songs_volume_go_on_top_of_the_main_one() {
+        let (s, _out) = Sink::new_idle();
+        let mut p = Player {
+            sink: Some(s),
+            leveling: -6.0,
+            ..Default::default()
+        };
+        let vol = |p: &Player| p.sink.as_ref().unwrap().volume();
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+        p.set_volume(0.5);
+        near(vol(&p), 0.25);
+        p.set_song_db(6);
+        near(vol(&p), 0.5);
+        p.set_leveling(false);
+        near(vol(&p), 1.0);
+        assert_eq!(p.leveling(), None);
+        // It fades from where it was, whatever the next song is set to.
+        p.sink
+            .as_ref()
+            .unwrap()
+            .append(SamplesBuffer::new(1, 44_100, vec![0i16; 44_100]));
+        p.fade_out(60.0);
+        p.set_song_db(-12);
+        p.poll();
+        near(p.fading.as_ref().unwrap().sink.volume(), 1.0);
+    }
+
+    #[test]
+    fn a_stopped_song_fades_and_the_next_waits_for_it() {
+        // (A sink with no sound output: it never runs dry.)
+        let sink = || {
+            let (s, out) = Sink::new_idle();
+            s.append(SamplesBuffer::new(1, 44_100, vec![0i16; 44_100]));
+            (s, out)
+        };
+        let mut p = Player::default();
+        let (s, _out) = sink();
+        p.sink = Some(s);
+        p.song = Some("a".into());
+        p.fade_out(0.2);
+        assert!(p.is_fading() && p.song.is_none() && p.sink.is_none());
+        // Stopping again doesn't cut it, and the next song holds on.
+        p.fade_out(0.2);
+        assert!(p.is_fading());
+        let (tx, rx) = sync_channel(1);
+        tx.send(Err("broken".into())).unwrap();
+        p.loading = Some(("b".into(), rx));
+        assert!(p.poll().is_empty() && p.is_loading());
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(p.poll().len(), 1, "loads once it's quiet");
+        assert!(!p.is_fading());
+
+        // Set to 0, or paused: nothing to fade.
+        for (secs, paused) in [(0.0, false), (3.0, true)] {
+            let (s, _out) = sink();
+            if paused {
+                s.pause();
+            }
+            p.sink = Some(s);
+            p.fade_out(secs);
+            assert!(!p.is_fading());
+        }
+        assert_eq!((fade_level(0.0, 3.0), fade_level(3.0, 3.0)), (1.0, 0.0));
     }
 
     #[test]

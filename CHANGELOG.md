@@ -7,6 +7,45 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.4.9] - 2026-12-16
+
+### Added
+
+- **Make the singer screen your own** while nobody's up (⚙ Host settings
+  → 📺 Singer screen): your venue's picture or logo behind it, your own
+  title in place of "Karaoke", and a line of your text scrolling along the
+  bottom ("Happy hour till 9!"). The tab shows how it looks as you change
+  it. Tick a box to have the picture and the line between singers too,
+  with who's coming up. Until you set any of it, the screen looks as
+  before.
+- **Who's singing and who's next, during songs** (same tab, off to begin
+  with): small labels in the black bars beside the words, never over
+  them. On a video that fills the screen they show for the first 8
+  seconds only.
+- **How long each singer waits**, next to their name in your singer list,
+  so you can tell someone who asks. The same times as on the phones, and
+  it works with no phone room open. Turn it off in ⚙ Rotation.
+- **A margin for TVs that cut off the edges** (same tab): moves songs,
+  words, QR codes and cheers in from the edges, up to 10%.
+- **Every song about equally loud**: loud songs are turned down and quiet
+  ones up, as far as they go without distorting, so you aren't reaching
+  for the volume between an old CD+G and a new video. Your files aren't
+  changed. On to begin with. **Most songs play quieter than before, so
+  you may need to turn your speakers up once.** Turn it off in ⚙ Host
+  settings → 🔈 Playback.
+- **A volume for each song**: **This song** − / +, next to the main volume
+  while it plays, turns that one song up or down. It's remembered for the
+  song, whoever sings it, on later nights too.
+
+### Changed
+
+- **Stopping a song fades it out** instead of cutting it off: **⏹ Stop**,
+  **⏭ Next singer** and **↩ Put back**, over 3 seconds. The next song, or
+  the background music, starts after the fade. Change the length in
+  ⚙ Host settings → 🔈 Playback; 0 cuts off at once, as before.
+- The player's controls go onto a second line in a narrow window, instead
+  of running off its edge.
+
 ## [0.4.8] - 2026-12-16
 
 ### Added

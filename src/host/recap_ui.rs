@@ -223,7 +223,7 @@ impl RecapWindow {
 }
 
 /// "45 min", "1 h 5 min".
-fn minutes(secs: u32) -> String {
+pub fn minutes(secs: u32) -> String {
     match (secs / 3600, secs % 3600 / 60) {
         (0, 0) => "under a minute".into(),
         (0, m) => format!("{m} min"),

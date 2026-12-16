@@ -99,6 +99,12 @@ pub struct Night {
     /// Songs' lengths as they played (seconds), and `.cdg` songs' from
     /// their size, for the phones' Line-up.
     played_secs: HashMap<PathBuf, u32>,
+    /// What the host turned songs up or down, and the number of the song
+    /// playing, to keep it under.
+    volumes: super::loudness::SongVolumes,
+    song_number: Option<u32>,
+    /// How wide the player's controls are in one row (see `controls`).
+    controls_width: f32,
     cdg_secs: HashMap<PathBuf, Option<u32>>,
     /// The operator is holding whoever is up next (`Some(entry)`, or
     /// `Some(None)` when nobody is): they pressed Wait, stopped a song, a
@@ -167,6 +173,10 @@ pub struct Night {
     /// Song requests from phones (the room, its guests, the relay link).
     pub phones: Phones,
     pub phone_prefs: PhonePrefs,
+    /// The singer screen's own look while nobody's up.
+    pub look: super::look::ScreenPrefs,
+    pub(super) backdrop: super::look::Backdrop,
+    pub(super) look_tab: super::look::LookTab,
     /// Songs guests asked for that aren't in the library (📝 Requests).
     pub asks: super::asks::AskBook,
     /// The request page's QR code (its link, and the texture).
@@ -200,6 +210,10 @@ struct CheerCard {
 /// that's when people clap.
 const CARD_SECS: u32 = 8;
 
+/// How long the "Singing now" and "Up next" labels stay on a song whose
+/// picture fills the screen: gone before most songs' first words.
+const LABELS_SECS: f64 = 8.0;
+
 /// How long N waits to be pressed again before it skips someone's song.
 const SKIP_WAIT: Duration = Duration::from_secs(3);
 
@@ -226,6 +240,7 @@ impl Night {
         let mut player = Player::default();
         let screen = ScreenShare::new(player.feed());
         player.set_volume(prefs.volume);
+        player.set_leveling(prefs.level_songs);
         player.set_video_height(prefs.video_height as usize);
         player.prefer_device(prefs.device.clone());
         player.set_screen_delay(prefs.screen_delay());
@@ -240,6 +255,9 @@ impl Night {
             asks_matched: None,
             countdown: None,
             played_secs: HashMap::new(),
+            volumes: super::loudness::SongVolumes::load(data_dir_for_asks.as_deref()),
+            song_number: None,
+            controls_width: 0.0,
             cdg_secs: HashMap::new(),
             // Opening the app with people queued doesn't start a song by
             // itself: the operator starts the night.
@@ -278,6 +296,9 @@ impl Night {
             other_to_resume: false,
             phones,
             phone_prefs: PhonePrefs::default(),
+            look: Default::default(),
+            backdrop: Default::default(),
+            look_tab: Default::default(),
             asks: super::asks::AskBook::load(data_dir_for_asks.as_deref()),
             ask_qr: None,
             qr: None,
@@ -440,7 +461,28 @@ impl Night {
         }
     }
 
-    /// How long the songs in line take, for the phones' Line-up: each
+    /// About how long until each singer is up, in minutes: until their own
+    /// first song, or for someone with none, the duet they're in. Empty
+    /// when it's up to the host when the next song starts.
+    fn waits(&mut self, index: &LibraryIndex) -> HashMap<SingerId, u32> {
+        let timing = self.line_timing(index);
+        let (mut own, mut duets) = (HashMap::new(), HashMap::new());
+        for (t, at) in timing.starts(&self.show) {
+            let Some(at) = at else { break };
+            let mins = at.div_ceil(60).max(1);
+            own.entry(t.singer).or_insert(mins);
+            let partner = self.show.entry(t.entry).and_then(|e| self.show.partner(e));
+            if let Some(p) = partner {
+                duets.entry(p).or_insert(mins);
+            }
+        }
+        for (p, mins) in duets {
+            own.entry(p).or_insert(mins);
+        }
+        own
+    }
+
+    /// How long the songs in line take, for everyone's waits: each
     /// song's length as it played before, else a `.cdg`'s (from its size:
     /// CD+G plays 7,200 bytes a second), else the night's average.
     fn line_timing(&mut self, index: &LibraryIndex) -> super::phones::Timing {
@@ -557,9 +599,12 @@ impl Night {
             Some(song) if song.files.playable() => {
                 // The last song stops now (not when this one has loaded):
                 // the screen shows who's up meanwhile.
-                self.player.stop();
+                self.player.fade_out(self.prefs.stop_fade());
                 // In the key and tempo this singer had it in last time.
                 self.player.set_adjust(self.show.adjust_for(c.singer, &id));
+                // As loud as the host set this song, whoever sings it.
+                self.song_number = Some(song.number);
+                self.player.set_song_db(self.volumes.get(song.number));
                 if self.music_audible() {
                     // Background music fades out first; the song loads
                     // meanwhile and starts once it's quiet.
@@ -604,7 +649,7 @@ impl Night {
         if self.show.start_next().is_some() {
             self.play_current(index);
         } else {
-            self.player.stop();
+            self.player.fade_out(self.prefs.stop_fade());
             self.playing = None;
             self.tell("Nobody's up: add a song for someone.");
         }
@@ -669,7 +714,7 @@ impl Night {
 
     /// Clears the night, keeping its recap.
     fn new_night(&mut self) {
-        self.player.stop();
+        self.player.fade_out(self.prefs.stop_fade());
         self.playing = None;
         self.countdown = None;
         // Stopped by this: part of the night all the same.
@@ -746,7 +791,7 @@ impl Night {
             self.show_card();
         }
         self.deferred = None;
-        self.player.stop();
+        self.player.fade_out(self.prefs.stop_fade());
         self.playing = None;
         self.countdown = None;
         self.show.finish_current(false);
@@ -756,7 +801,7 @@ impl Night {
     /// Undoes starting the song: back to the front of the singer's queue.
     fn put_back(&mut self) {
         self.deferred = None;
-        self.player.stop();
+        self.player.fade_out(self.prefs.stop_fade());
         self.playing = None;
         self.countdown = None;
         self.show.cancel_current();
@@ -856,6 +901,9 @@ impl Night {
                     }
                 }
             }
+        }
+        if self.player.is_fading() {
+            ctx.request_repaint_after(Duration::from_millis(15));
         }
         if let Some(c) = &self.card {
             let left = c.until.saturating_duration_since(Instant::now());
@@ -971,7 +1019,8 @@ impl Night {
             (Some(_), false) => self.music_lib = None,
             _ => {}
         }
-        let busy = self.playing.is_some();
+        // (Background music waits for a stopped song to fade out.)
+        let busy = self.playing.is_some() || self.player.is_fading();
         if busy {
             self.idle_since = now;
         }
@@ -1078,11 +1127,12 @@ impl Night {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        if self.playing.is_some() {
+        let busy = self.playing.is_some() || self.player.is_fading();
+        if busy {
             self.idle_since = now;
         }
         let allowed = host_visible || self.screen_open;
-        if self.other_to_resume && allowed && self.playing.is_none() {
+        if self.other_to_resume && allowed && !busy {
             if now.duration_since(self.idle_since).as_secs() >= p.wait_secs as u64 {
                 self.other_to_resume = false;
                 other.resume(p.fade_in_secs);
@@ -1230,8 +1280,16 @@ impl Night {
     /// What the singer screen shows now.
     fn screen_view(&self) -> ScreenView {
         if self.playing.is_some() && !self.karaoke_loading() {
+            let names = |on: bool, name: String| (on && !name.is_empty()).then_some(name);
+            let next = self.show.next();
             return ScreenView::Picture {
                 error: self.player.picture_error(),
+                singing: names(self.look.song_singer, self.show.current_names()),
+                next: names(
+                    self.look.song_next,
+                    next.map(|t| self.show.turn_names(&t)).unwrap_or_default(),
+                ),
+                intro: self.player.position() < LABELS_SECS,
             };
         }
         if let Some(c) = self.card.as_ref().filter(|_| self.playing.is_none()) {
@@ -1265,7 +1323,7 @@ impl Night {
         }
     }
 
-    fn idle_names(&self) -> Vec<String> {
+    pub(super) fn idle_names(&self) -> Vec<String> {
         let mut seen = Vec::new();
         let mut names = Vec::new();
         for t in self.show.upcoming() {
@@ -1284,12 +1342,19 @@ impl Night {
     fn update_screen(&mut self, ctx: &egui::Context) -> Vec<Shortcut> {
         let view = self.screen_view();
         let codes = self.owned_codes();
+        self.backdrop
+            .update(ctx, self.data_dir.as_deref(), self.look.picture);
+        let look = self.owned_look();
+        let line = self.look.line(&self.idle_names());
         let events = {
             let mut st = self.screen.state();
             st.pump(ctx);
-            let changed = st.view != view || st.codes != codes;
+            let changed =
+                st.view != view || st.codes != codes || st.look != look || st.line != line;
             st.view = view;
             st.codes = codes;
+            st.look = look;
+            st.line = line;
             st.fullscreen = self.fullscreen;
             if changed && self.screen_open {
                 ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
@@ -1326,7 +1391,7 @@ impl Night {
     /// The QR codes for the singer screen: the Wi-Fi and the phone room
     /// (if a room is open and they're meant to show), then the host's own
     /// request page.
-    fn owned_codes(&self) -> OwnedCodes {
+    pub(super) fn owned_codes(&self) -> OwnedCodes {
         let look = self.phone_prefs.qr.clamped();
         let room = self
             .qr
@@ -1412,7 +1477,7 @@ impl Night {
             }
             ui.vertical(|ui| {
                 self.now_line(ui, index);
-                ui.horizontal(|ui| self.buttons(ui, index));
+                self.controls(ui, index);
                 ui.horizontal(|ui| self.music_row(ui));
                 if self.skip_pending() {
                     ui.colored_label(
@@ -1539,6 +1604,65 @@ impl Night {
         let adj = adj.clamped();
         self.player.set_adjust(adj);
         self.show.set_adjust(singer, &song, adj);
+    }
+
+    /// Turns the song playing up or down, next to the main volume.
+    fn song_volume_ui(&mut self, ui: &mut egui::Ui) {
+        use super::loudness::MAX_SONG_DB;
+        let before = self.player.song_db();
+        let mut db = before;
+        let mut tip = "Turns this song alone up or down. Remembered for this song, whoever sings \
+                       it, tonight and after."
+            .to_string();
+        if let Some(l) = self.player.leveling().filter(|_| !self.karaoke_loading()) {
+            tip.push_str(&format!(
+                "\n\nVolume leveling is on: {}",
+                match l.round() as i32 {
+                    0 => "this song needed no change.".to_string(),
+                    l if l < 0 => format!("it turned this song down {} dB.", -l),
+                    l => format!("it turned this song up {l} dB."),
+                }
+            ));
+        }
+        ui.label("This song").on_hover_text(tip);
+        let small = |ui: &mut egui::Ui, text: &str, enabled: bool| {
+            ui.add_enabled(enabled, egui::Button::new(text).small())
+                .clicked()
+        };
+        if small(ui, "−", db > -MAX_SONG_DB) {
+            db -= 1;
+        }
+        let sign = match db {
+            0 => "",
+            1.. => "+",
+            _ => "−",
+        };
+        ui.label(RichText::new(format!("{sign}{} dB", db.abs())).monospace());
+        if small(ui, "+", db < MAX_SONG_DB) {
+            db += 1;
+        }
+        if db != 0
+            && ui
+                .small_button("↺")
+                .on_hover_text("Back to this song's normal volume.")
+                .clicked()
+        {
+            db = 0;
+        }
+        if db != before {
+            self.set_song_db(db);
+        }
+    }
+
+    /// Plays the current song this much louder or quieter, and remembers
+    /// it for the song.
+    fn set_song_db(&mut self, db: i8) {
+        self.player.set_song_db(db);
+        if let Some(n) = self.song_number {
+            if let Err(e) = self.volumes.set(n, db) {
+                self.warn(format!("Couldn't save this song's volume: {e}"));
+            }
+        }
     }
 
     /// Keyboard shortcuts on the Host screen: not while a box is being
@@ -1670,6 +1794,26 @@ impl Night {
         ui.label(RichText::new(format!("🎤 {who}: {what}")).strong());
     }
 
+    /// The player's controls, in one row, or two in a window too narrow for
+    /// that (going by their width last time they were drawn).
+    fn controls(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
+        // A separator and the space around it, rounded up so that a width
+        // in between doesn't flip back and forth.
+        const BETWEEN: f32 = 26.0;
+        if self.controls_width <= ui.available_width() {
+            let row = ui.horizontal(|ui| {
+                self.buttons(ui, index);
+                ui.separator();
+                self.sound_and_screen(ui);
+            });
+            self.controls_width = row.response.rect.width();
+        } else {
+            let a = ui.horizontal(|ui| self.buttons(ui, index));
+            let b = ui.horizontal(|ui| self.sound_and_screen(ui));
+            self.controls_width = a.response.rect.width() + b.response.rect.width() + BETWEEN;
+        }
+    }
+
     fn buttons(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
         let singing = self.show.current().is_some() && self.playing.is_some();
         if singing {
@@ -1745,7 +1889,11 @@ impl Night {
             }
         }
         self.auto_advance_switch(ui);
-        ui.separator();
+    }
+
+    /// The volumes, and the singer screen's buttons.
+    fn sound_and_screen(&mut self, ui: &mut egui::Ui) {
+        let singing = self.show.current().is_some() && self.playing.is_some();
         let mut vol = self.player.volume();
         ui.label("🔊");
         if ui
@@ -1755,6 +1903,9 @@ impl Night {
         {
             self.player.set_volume(vol);
             self.prefs.volume = vol;
+        }
+        if singing {
+            self.song_volume_ui(ui);
         }
         ui.separator();
         let label = if self.screen_open {
@@ -2103,6 +2254,49 @@ impl Night {
         );
         changed |= self.tap_test_ui(ui);
         ui.add_space(8.0);
+        ui.strong("Volume leveling");
+        if ui
+            .checkbox(
+                &mut self.prefs.level_songs,
+                "Play every song about equally loud",
+            )
+            .changed()
+        {
+            self.player.set_leveling(self.prefs.level_songs);
+            changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "Turns loud songs down, and quiet ones up as far as they go without distorting. \
+                 Most songs get quieter, so you may need to turn your speakers up once. Not for \
+                 background music. To change one song by ear, use \"This song\" next to the \
+                 volume while it plays.",
+            )
+            .weak(),
+        );
+        ui.add_space(8.0);
+        ui.strong("When you stop a song");
+        ui.horizontal(|ui| {
+            ui.label("Fade out over");
+            changed |= ui
+                .add(
+                    egui::Slider::new(
+                        &mut self.prefs.stop_fade_secs,
+                        0.0..=super::settings::MAX_STOP_FADE_SECS,
+                    )
+                    .step_by(0.5)
+                    .suffix(" s"),
+                )
+                .changed();
+        });
+        ui.label(
+            RichText::new(
+                "For Stop, Next singer and Put back. The next song starts when the last one has \
+                 faded. 0: it cuts off at once.",
+            )
+            .weak(),
+        );
+        ui.add_space(8.0);
         ui.strong("Video quality");
         for (h, label) in [
             (720u32, "720p (lighter on older computers)"),
@@ -2341,6 +2535,8 @@ impl Night {
             &mut o.warn_repeats,
             "Warn when a song was already sung tonight",
         );
+        ui.checkbox(&mut o.show_waits, "Show about how long each singer waits")
+            .on_hover_text("Next to their name in the singer list, only on your own screen.");
         ui.checkbox(
             &mut o.duet_counts_for_both,
             "A duet counts as a song for both singers",
@@ -2438,6 +2634,11 @@ impl Night {
                 .weak(),
             );
         }
+        let waits = if self.show.options.show_waits {
+            self.waits(index)
+        } else {
+            HashMap::new()
+        };
         // Where each singer is up next (1 = next).
         let place = |id: SingerId| upcoming.iter().position(|t| t.singer == id).map(|p| p + 1);
         let mut sorted: Vec<SingerId> = order.clone();
@@ -2500,14 +2701,24 @@ impl Night {
                             .selectable(false)
                             .sense(egui::Sense::click()),
                     );
-                    ui.label(
+                    let wait = waits
+                        .get(&id)
+                        .map(|m| format!(" · ~{}", super::recap_ui::minutes(m * 60)))
+                        .unwrap_or_default();
+                    let info = ui.label(
                         RichText::new(format!(
-                            "{status} · {n} song{}",
+                            "{status}{wait} · {n} song{}",
                             if n == 1 { "" } else { "s" }
                         ))
                         .small()
                         .weak(),
                     );
+                    if !wait.is_empty() {
+                        info.on_hover_text(
+                            "About how long until they're up, as the phones say too. Turn it off \
+                             in ⚙ Rotation.",
+                        );
+                    }
                     r
                 });
                 let r = head.inner;
@@ -3174,6 +3385,53 @@ mod tests {
         // Nothing sung: nothing to keep.
         n.new_night();
         assert_eq!(recap::kept(&d.0).len(), 1);
+    }
+
+    #[test]
+    fn a_songs_volume_is_for_everyone_who_sings_it() {
+        let d = TempDir::new("night-volumes");
+        let id = d.file("a.mp4", b"not a real video");
+        let idx = index_with(&[("A", "B", &id)]);
+        let dir = Some(d.0.clone());
+        let mut n = Night::new(dir.clone(), PlayerPrefs::default(), MusicPrefs::default());
+        for s in ["Ann", "Bo"] {
+            let s = n.show.add_singer(s).unwrap();
+            n.queue_by_id(s, &id, &idx);
+        }
+        n.start_next(&idx);
+        n.set_song_db(-4);
+        n.start_next(&idx);
+        assert_eq!(n.player.song_db(), -4, "Bo's turn with it");
+        let back = Night::new(dir, PlayerPrefs::default(), MusicPrefs::default());
+        assert_eq!(back.volumes.get(idx.songs[0].number), -4, "and after");
+    }
+
+    #[test]
+    fn waits_add_up_the_songs_before() {
+        let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let id = Path::new("/nope/a.mp4");
+        let [a, b, c] = ["Ann", "Bo", "Cy"].map(|s| n.show.add_singer(s).unwrap());
+        for s in [a, b, a] {
+            n.queue_by_id(s, id, &idx);
+        }
+        n.show.options.intro_secs = 10;
+        // Nothing playing and no countdown: it's up to the host.
+        n.countdown = None;
+        assert!(n.waits(&idx).is_empty());
+        n.countdown = Some(Instant::now() + Duration::from_secs(30));
+        n.played_secs.insert(id.to_path_buf(), 200);
+        let w = n.waits(&idx);
+        // Ann in 30 s; Bo after her song and the pause, 240 s.
+        assert_eq!((w[&a], w[&b]), (1, 4));
+        assert!(!w.contains_key(&c), "Cy has nothing queued");
+        // In Bo's duet, Cy waits as long as Bo.
+        let song = n.show.singer(b).unwrap().queue[0].id;
+        n.show.set_duet(song, Some(c)).unwrap();
+        assert_eq!(n.waits(&idx)[&c], 4);
+        // On a break: not in line.
+        n.show.set_away(b, true).unwrap();
+        assert!(!n.waits(&idx).contains_key(&b));
     }
 
     #[test]

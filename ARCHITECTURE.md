@@ -237,9 +237,13 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   rotation.rs  The singer rotation (pure): five styles, turns, away, history,
                duets (a partner on someone else's entry).
   showfile.rs  Saves tonight's show (`show.json`) after every change.
+  loudness.rs  Even volumes: measures each song as it loads (BS.1770), and
+               keeps what the host set for single songs, by song number.
   player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
                video through the bundled ffmpeg, audio through rodio; key and
-               tempo changes swapped in mid-song. Projects and lyrics files
+               tempo changes swapped in mid-song. A stopped song's sound
+               fades on its own (`Fading`), and the next one waits for it.
+               Projects and lyrics files
                are rendered to CD+G by `render_for_host` in main.rs (the same
                steps as an export's CD+G, lead-in included).
   reactions.rs Cheers from phones: floating up the sides of the singer screen
@@ -256,6 +260,9 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                together: auto-advance and the hold, the singer screen's
                settings (fullscreen, remembered position); background-music
                fades; matching song requests to new songs.
+  look.rs      The host's own singer screen: picture, title and scrolling line
+               while nobody's up, labels during songs, the margin, and their
+               settings tab.
   screen_window.rs The singer screen as a window of its own (an egui deferred
                viewport that draws itself, so it keeps playing when the main
                window is covered), sharing its state with night.rs; CD+G

@@ -301,6 +301,24 @@ pub struct Timing {
     pub gap: u32,
 }
 
+impl Timing {
+    /// Every turn coming up and when it should start, in seconds from now
+    /// (the songs before it, one after another), if that can be told. The
+    /// phones and the host's singer list both use this, so they agree.
+    pub fn starts<'a>(
+        &'a self,
+        show: &Show,
+    ) -> impl Iterator<Item = (super::rotation::Turn, Option<u32>)> + 'a {
+        let mut at = self.first_in;
+        show.line_up().into_iter().map(move |t| {
+            let len = self.secs.get(&t.entry).copied();
+            let starts = at;
+            at = at.map(|a| a + len.unwrap_or(DEFAULT_SONG_SECS) + self.gap);
+            (t, starts)
+        })
+    }
+}
+
 /// A song's length when nothing better is known.
 pub const DEFAULT_SONG_SECS: u32 = 4 * 60;
 
@@ -1519,10 +1537,8 @@ impl RoomLogic {
         });
         // Every turn coming up, each with its song and when it should
         // start: the songs before it, one after another.
-        let timing = &self.timing;
-        let mut at = timing.first_in;
         let mut up: Vec<InLine> = Vec::new();
-        for t in show.line_up() {
+        for (t, at) in self.timing.starts(show) {
             let (Some(s), Some(e)) = (show.singer(t.singer), show.entry(t.entry)) else {
                 continue;
             };
@@ -1540,12 +1556,6 @@ impl RoomLogic {
                 title,
                 mins: at.map(|secs| secs.div_ceil(60)),
             });
-            let len = timing
-                .secs
-                .get(&t.entry)
-                .copied()
-                .unwrap_or(DEFAULT_SONG_SECS);
-            at = at.map(|a| a + len + timing.gap);
             if up.len() >= MAX_IN_LINE {
                 break;
             }

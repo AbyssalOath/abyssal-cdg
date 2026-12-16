@@ -196,7 +196,8 @@ song that was started to its singer's queue.
 
 While a song plays: **⏸ Pause / ▶ Resume**, **⏹ Stop** (the next singer
 waits until you start them), and **⏭ Next singer** (end this song and
-start the next one now). **▶ Play it again** replays a song from the
+start the next one now). A song stopped or skipped fades out over a few
+seconds ([Sound and video](#sound-and-video) sets how many). **▶ Play it again** replays a song from the
 "Already sung tonight" list.
 
 ### Duets
@@ -252,6 +253,19 @@ starts in their key.
 Big changes sound less natural, as with any key changer: a couple of
 semitones is usually fine, six is a stretch.
 
+### Volume
+
+**🔊** is the volume for all karaoke songs. While a song plays, **This
+song** − / + next to it turns only that song up or down, 1 dB at a time
+(3 dB is easy to hear, 10 dB sounds about twice as loud; up to 12). It's
+remembered for the song, whoever sings it, tonight and on later nights,
+even if you rename or move the file. **↺** goes back to normal.
+
+Songs are already evened out for you ([volume
+leveling](#sound-and-video)); this is for the odd one that still isn't
+right. Hover over **This song** to see how much leveling changed it.
+Turning a song far up can make it distort.
+
 ### Rotation styles
 
 Choose one in **⚙ Rotation**. The default is the first.
@@ -279,6 +293,11 @@ Also in ⚙ Rotation:
   shows their name and song, counting down, then their song starts. 0
   goes straight into the next song with no introduction.
 - **Warn when a song was already sung tonight.**
+- **Show about how long each singer waits** (ticked to begin with): next
+  to each name in your singer list, such as "#3 · ~12 min", for when
+  someone asks. Phones show guests the same times. It's worked out from
+  the songs before theirs, so it's a guess, and there's none while
+  nothing is playing or counting down (the next song is up to you then).
 - **A duet counts as a song for both singers** (for Fair play; see
   [Duets](#duets)).
 
@@ -369,6 +388,53 @@ the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
   bars beside the lyrics on a widescreen TV. Unticked, codes show only
   between songs.
 
+### Your own picture, title and text
+
+**⚙ Host settings → 📺 Singer screen** sets what the room sees while
+nobody's up, with a preview at the top (press **During a song** there to
+see that instead):
+
+- **🖼 Choose a picture…**: your venue, your logo, a poster for the night.
+  1920 x 1080 fits a TV exactly. Abyssal keeps its own copy, so you can
+  move or delete the original. **Fill the screen** cuts off the edges of a
+  picture with another shape; unticked, all of it shows, with black bars.
+  **Brightness** dims it for a dark room. Words over a picture get a dark
+  panel behind them, so they always read.
+- **Title**: shown big, "Karaoke" to begin with. Leave it empty if your
+  picture says it already.
+- **Say how to sign up**: "Scan the code to pick a song!" (or to ask you,
+  with no phone room open).
+- **Show a scrolling line along the bottom**: your own text, such as
+  drink offers or next week's date. QR codes move up to make room for it.
+- **Also show the picture and the scrolling line between singers**: behind
+  "Up next" and the crowd's cheers too (not ticked to begin with). The
+  line can then also say **Who's coming up**.
+
+Your picture and the scrolling line never show during songs.
+
+### Labels during songs
+
+In the same tab, **Say who's singing** and **Say who's up next** (neither
+ticked to begin with) put a small name in the top corners during songs.
+They go in the black bars beside the words, so they never cover them, and
+move below a QR code in the same corner. If big codes leave no room, the
+label is left out.
+
+A video that fills the screen has no black bars: there the labels show
+for the first 8 seconds only, before most songs' words begin. The same
+goes for `.cdg` songs on an old square-ish (4:3) TV.
+
+### If your TV cuts off the edges
+
+Some TVs enlarge the picture a little, and its edges are lost. First look
+in the TV's picture settings for **Just scan**, **Screen fit** or
+**Overscan**: turning that off is the best fix. If there's nothing like
+that, raise **Margin** (up to 10%) in the 📺 Singer screen tab until you
+can see everything. It moves songs, words, QR codes and cheers in from
+the edges; your own picture still goes all the way out.
+
+### Sound and video
+
 **🔈 Playback** settings (in ⚙ Host settings):
 
 - **Sound output**: the system default, or a specific device (for example
@@ -387,7 +453,18 @@ the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
   the button) exactly when you hear each one, 12 times. **Use** sets what
   it found; fine-tune it by ear with a song if needed. Background music
   from your folders is silent meanwhile; pause your own music app first.
-- **Volume** for karaoke songs.
+- **Volume leveling** (on to begin with): plays every song about equally
+  loud. The app measures how loud a song sounds as it loads it, then turns
+  loud ones down and quiet ones up. A quiet song only goes up as far as
+  its loudest moments allow, so a few old recordings may still be a bit
+  quieter than the rest. Most songs end up quieter than without it: set
+  your speakers or mixer once with a song playing. Song files are never
+  changed, and background music isn't leveled (it has its own volume).
+- **When you stop a song** (3 seconds to begin with, up to 10): how long
+  it takes to fade out after **⏹ Stop**, **⏭ Next singer** or **↩ Put
+  back**. The singer screen moves on straight away; the next song, or the
+  background music, waits until the last one has faded. 0 cuts it off at
+  once. A paused song is already quiet, so it just stops.
 - **Video quality**: 1080p, or **720p (lighter on older computers)** if
   videos stutter.
 
@@ -754,6 +831,8 @@ editor's preferences:
 | `host-library.json` | Song numbers and the names you fixed by hand. |
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
+| `host-song-volumes.json` | The volumes you set for single songs. |
+| `host-screen-picture.jpg` | The picture you chose for the singer screen. |
 | `host-nights/` | The recaps of past nights (one small file each): the songs, who sang them and the cheers. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |

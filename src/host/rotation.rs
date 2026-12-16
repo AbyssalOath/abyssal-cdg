@@ -210,6 +210,10 @@ pub struct Options {
     /// A duet counts as a song for both singers (fair play).
     #[serde(default)]
     pub duet_counts_for_both: bool,
+    /// About how long until each singer is up, in the host's singer list.
+    /// Added in 0.4.9.
+    #[serde(default = "yes")]
+    pub show_waits: bool,
 }
 
 fn one() -> u8 {
@@ -240,6 +244,7 @@ impl Default for Options {
             auto_advance_delay: DEFAULT_AUTO_ADVANCE_SECS,
             intro_secs: DEFAULT_INTRO_SECS,
             warn_repeats: true,
+            show_waits: true,
             duet_counts_for_both: false,
         }
     }

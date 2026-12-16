@@ -39,6 +39,9 @@ pub struct HostSettings {
     pub songbook: super::songbook::SongbookPrefs,
     #[serde(default)]
     pub phones: PhonePrefs,
+    /// The singer screen while nobody's up. Added in 0.4.9.
+    #[serde(default)]
+    pub screen: super::look::ScreenPrefs,
 }
 
 /// Song requests from guests' phones.
@@ -369,7 +372,17 @@ pub struct PlayerPrefs {
     /// or "" for the system default. None for an output: no delay.
     #[serde(default)]
     pub screen_delay_ms: BTreeMap<String, u32>,
+    /// Seconds a song takes to fade out when it's stopped or skipped
+    /// (0 = cut at once). Added in 0.4.9.
+    #[serde(default = "stop_fade")]
+    pub stop_fade_secs: f32,
+    /// Play every song about equally loud (`loudness.rs`). Added in 0.4.9.
+    #[serde(default = "on")]
+    pub level_songs: bool,
 }
+
+/// The longest fade offered, in seconds.
+pub const MAX_STOP_FADE_SECS: f32 = 10.0;
 
 /// The longest screen delay offered, in milliseconds.
 pub const MAX_SCREEN_DELAY_MS: u32 = 500;
@@ -381,6 +394,11 @@ impl PlayerPrefs {
         self.screen_delay_ms
             .get(device)
             .map_or(0, |ms| (*ms).min(MAX_SCREEN_DELAY_MS))
+    }
+
+    /// The fade when a song is stopped, in range.
+    pub fn stop_fade(&self) -> f32 {
+        self.stop_fade_secs.clamp(0.0, MAX_STOP_FADE_SECS)
     }
 
     /// Sets the screen delay for the sound output chosen now.
@@ -399,6 +417,14 @@ fn full_volume() -> f32 {
     1.0
 }
 
+fn on() -> bool {
+    true
+}
+
+fn stop_fade() -> f32 {
+    3.0
+}
+
 fn hd() -> u32 {
     720
 }
@@ -410,6 +436,8 @@ impl Default for PlayerPrefs {
             device: None,
             video_height: 720,
             screen_pos: None,
+            stop_fade_secs: stop_fade(),
+            level_songs: true,
             screen_delay_ms: BTreeMap::new(),
         }
     }
@@ -464,6 +492,8 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::asks::ASKS_FILENAME)));
         super::photos::remove_all(dir);
         super::recap::remove_all(dir);
+        super::look::remove(dir);
+        super::loudness::remove(dir);
     }
     let kept = HostSettings {
         enabled: false,
@@ -548,6 +578,10 @@ mod tests {
         std::fs::write(&cache, "{}").unwrap();
         let asks = d.0.join(crate::host::asks::ASKS_FILENAME);
         std::fs::write(&asks, "{}").unwrap();
+        let picture = d.0.join("host-screen-picture.jpg");
+        std::fs::write(&picture, "x").unwrap();
+        let volumes = d.0.join(crate::host::loudness::VOLUMES_FILENAME);
+        std::fs::write(&volumes, "{}").unwrap();
         let night = crate::host::recap::Recap::default();
         crate::host::recap::keep(&d.0, &night, 1).unwrap();
         HostSettings {
@@ -567,6 +601,8 @@ mod tests {
         assert!(!d.0.join(STORE_FILENAME).exists());
         assert!(!cache.exists(), "the library cache goes too");
         assert!(!asks.exists(), "and the song requests");
+        assert!(!picture.exists(), "and the singer screen's picture");
+        assert!(!volumes.exists(), "and songs' volumes");
         assert!(crate::host::recap::kept(&d.0).is_empty(), "and past nights");
         assert!(song.exists(), "song files are never touched");
         assert!(other.exists(), "editor files are never touched");

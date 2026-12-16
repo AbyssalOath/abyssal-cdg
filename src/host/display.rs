@@ -20,6 +20,7 @@ pub enum Screen<'a> {
         tex: Option<&'a TextureHandle>,
         /// Why there's no picture, if there isn't one.
         error: Option<&'a str>,
+        labels: Labels<'a>,
     },
     /// A song is loading or about to start.
     UpNext {
@@ -47,6 +48,17 @@ pub enum Screen<'a> {
     },
 }
 
+/// The small labels during a song, if the host wants them.
+#[derive(Clone, Copy, Default)]
+pub struct Labels<'a> {
+    pub singing: Option<&'a str>,
+    pub next: Option<&'a str>,
+    /// The song has only just started. A picture that fills the screen (a
+    /// video) has no room beside it, so there the labels show only now,
+    /// before the words begin.
+    pub intro: bool,
+}
+
 const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
 /// A singer's photo on the "Up next" screen, as a share of the height, and
 /// the gap between a duet's two.
@@ -67,7 +79,7 @@ pub fn text_to_fit(
     text: &str,
     mut font: FontId,
     color: Color32,
-) {
+) -> Rect {
     let width = painter
         .layout_no_wrap(text.to_string(), font.clone(), color)
         .size()
@@ -76,7 +88,86 @@ pub fn text_to_fit(
     if width > fits {
         font.size *= fits / width;
     }
-    painter.text(at, Align2::CENTER_CENTER, text, font, color);
+    painter.text(at, Align2::CENTER_CENTER, text, font, color)
+}
+
+/// The host's own look between songs (see `look.rs`).
+pub struct Look<'a> {
+    pub backdrop: Option<&'a TextureHandle>,
+    /// The picture covers the screen (or all of it shows, with bars).
+    pub fill: bool,
+    pub brightness_pct: u8,
+    /// Empty: none.
+    pub title: &'a str,
+    /// Say how to sign up.
+    pub invite: bool,
+    /// There's a scrolling line: the bottom is kept free for it.
+    pub line: bool,
+    /// The picture and the line also show between two singers ("Up next"
+    /// and the crowd's card), not only while nobody's up.
+    pub between_singers: bool,
+    /// How far everything stays from the edges, in percent of the screen,
+    /// for a TV that cuts them off.
+    pub margin_pct: u8,
+}
+
+impl Look<'_> {
+    /// Whether the picture and the line show on this screen (never over a
+    /// song).
+    pub fn shows_on(&self, screen: &Screen) -> bool {
+        match screen {
+            Screen::Idle { .. } => true,
+            Screen::UpNext { .. } | Screen::Cheers { .. } => self.between_singers,
+            Screen::Picture { .. } => false,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn plain() -> Look<'static> {
+        Look {
+            backdrop: None,
+            fill: true,
+            brightness_pct: 100,
+            title: "Karaoke",
+            invite: true,
+            line: false,
+            between_singers: false,
+            margin_pct: 0,
+        }
+    }
+}
+
+/// The part of the screen the TV really shows.
+fn visible(rect: Rect, look: &Look) -> Rect {
+    rect.shrink2(rect.size() * look.margin_pct.min(MAX_MARGIN_PCT) as f32 / 100.0)
+}
+
+/// The widest margin offered.
+pub const MAX_MARGIN_PCT: u8 = 10;
+
+/// Where the scrolling line goes.
+pub fn line_band(rect: Rect, look: &Look) -> Rect {
+    let rect = visible(rect, look);
+    let top = rect.bottom() - rect.height() * super::look::LINE_HEIGHT;
+    Rect::from_min_max(egui::pos2(rect.left(), top), rect.max)
+}
+
+/// The part of the screen everything but the host's picture and the
+/// scrolling line goes in.
+fn inside(rect: Rect, screen: &Screen, look: &Look) -> Rect {
+    let mut r = visible(rect, look);
+    if look.line && look.shows_on(screen) {
+        r.max.y = line_band(rect, look).top();
+    }
+    r
+}
+
+/// Where things ended up, for the cheers to keep clear of.
+pub struct Drawn {
+    /// The part of the screen in use.
+    pub inside: Rect,
+    /// The QR codes and the labels.
+    pub taken: Vec<Rect>,
 }
 
 /// One QR code guests can scan, with what it's for.
@@ -130,17 +221,42 @@ impl Codes<'_> {
 
 /// Draws the screen into `rect`. Text sizes follow the rect's height, so it
 /// reads the same on the TV and in the little preview.
-pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes) {
+pub fn draw(
+    painter: &egui::Painter,
+    rect: Rect,
+    screen: &Screen,
+    codes: &Codes,
+    look: &Look,
+) -> Drawn {
     // Nothing spills outside the screen (the operator's preview is small).
     let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     painter.rect_filled(rect, 0.0, Color32::BLACK);
+    let backdrop = look.backdrop.filter(|_| look.shows_on(screen));
+    if let Some(tex) = backdrop {
+        draw_backdrop(painter, rect, tex, look);
+    }
+    let rect = inside(rect, screen, look);
+    // Over a picture, the text gets a dark panel behind it, as big as it
+    // turns out to be, so it reads on any picture.
+    let panel = backdrop.map(|_| painter.add(egui::Shape::Noop));
+    let mut text = Rect::NOTHING;
+    let dim = if backdrop.is_some() {
+        Color32::LIGHT_GRAY
+    } else {
+        Color32::GRAY
+    };
+    let cards_show = codes.during_songs || !matches!(screen, Screen::Picture { .. });
+    let mut taken = Vec::new();
+    if cards_show {
+        taken = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, 0.0).0;
+    }
     let h = rect.height().max(1.0);
     let big = FontId::proportional((h * 0.09).max(8.0));
     let mid = FontId::proportional((h * 0.055).max(6.0));
     let small = FontId::proportional((h * 0.04).max(5.0));
     let c = rect.center();
     match screen {
-        Screen::Picture { tex, error } => {
+        Screen::Picture { tex, error, labels } => {
             if let Some(tex) = tex {
                 let [w, th] = tex.size();
                 let aspect = w as f32 / th.max(1) as f32;
@@ -156,6 +272,8 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                     Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                let labels = draw_labels(painter, rect, r, labels, &taken);
+                taken.extend(labels);
             }
             if let Some(e) = error {
                 painter.text(
@@ -192,6 +310,7 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     ),
                 );
+                text |= r;
                 painter.rect_stroke(
                     r,
                     round,
@@ -204,14 +323,14 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
             } else {
                 c + egui::vec2(0.0, h * 0.12)
             };
-            painter.text(
+            text |= painter.text(
                 c - egui::vec2(0.0, h * 0.2),
                 Align2::CENTER_CENTER,
                 "Up next",
                 mid.clone(),
-                Color32::GRAY,
+                dim,
             );
-            text_to_fit(
+            text |= text_to_fit(
                 painter,
                 rect,
                 c - egui::vec2(0.0, h * 0.07),
@@ -219,14 +338,14 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                 big,
                 ACCENT,
             );
-            painter.text(
+            text |= painter.text(
                 c + egui::vec2(0.0, h * 0.07),
                 Align2::CENTER_CENTER,
                 *title,
                 mid.clone(),
                 Color32::WHITE,
             );
-            painter.text(
+            text |= painter.text(
                 c + egui::vec2(0.0, h * 0.15),
                 Align2::CENTER_CENTER,
                 *artist,
@@ -234,12 +353,12 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                 Color32::LIGHT_GRAY,
             );
             if let Some(n) = countdown {
-                painter.text(
+                text |= painter.text(
                     c + egui::vec2(0.0, h * 0.3),
                     Align2::CENTER_CENTER,
                     format!("Starting in {n}"),
                     small,
-                    Color32::GRAY,
+                    dim,
                 );
             }
         }
@@ -248,17 +367,16 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
             song,
             tally,
             phones,
-        } => reactions::draw_card(painter, rect, singer, song, tally, *phones),
+        } => text |= reactions::draw_card(painter, rect, singer, song, tally, *phones),
         Screen::Idle { next, music } => {
-            painter.text(
-                c - egui::vec2(0.0, h * 0.28),
-                Align2::CENTER_CENTER,
-                "Karaoke",
-                big,
-                ACCENT,
-            );
-            if next.is_empty() {
-                painter.text(
+            if !look.title.is_empty() {
+                let at = c - egui::vec2(0.0, h * 0.28);
+                text |= text_to_fit(painter, rect, at, look.title, big, ACCENT);
+            }
+            if next.is_empty() && !look.invite {
+                // Nothing to say: just the picture.
+            } else if next.is_empty() {
+                text |= painter.text(
                     c,
                     Align2::CENTER_CENTER,
                     if codes.room_open {
@@ -270,15 +388,15 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                     Color32::WHITE,
                 );
             } else {
-                painter.text(
+                text |= painter.text(
                     c - egui::vec2(0.0, h * 0.14),
                     Align2::CENTER_CENTER,
                     "Coming up",
                     small.clone(),
-                    Color32::GRAY,
+                    dim,
                 );
                 for (i, name) in next.iter().take(6).enumerate() {
-                    text_to_fit(
+                    text |= text_to_fit(
                         painter,
                         rect,
                         c + egui::vec2(0.0, -h * 0.06 + i as f32 * h * 0.07),
@@ -289,18 +407,24 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
                 }
             }
             if let Some(m) = music {
-                painter.text(
+                let own = backdrop.map(|_| painter.add(egui::Shape::Noop));
+                let r = painter.text(
                     rect.center_bottom() - egui::vec2(0.0, h * 0.06),
                     Align2::CENTER_BOTTOM,
                     format!("🎵 {m}"),
                     small,
-                    Color32::GRAY,
+                    dim,
                 );
+                if let Some(own) = own {
+                    painter.set(own, panel_behind(r, h * 0.015));
+                }
             }
         }
     }
-    if !codes.cards.is_empty() && (codes.during_songs || !matches!(screen, Screen::Picture { .. }))
-    {
+    if let Some(panel) = panel.filter(|_| text.is_positive()) {
+        painter.set(panel, panel_behind(text, h * 0.04));
+    }
+    if !codes.cards.is_empty() && cards_show {
         // A photo sits at the top in the middle: codes in a top corner
         // keep clear of it.
         let clear = match screen {
@@ -311,15 +435,107 @@ pub fn draw(painter: &egui::Painter, rect: Rect, screen: &Screen, codes: &Codes)
         };
         draw_cards(painter, rect, codes, clear);
     }
+    Drawn {
+        inside: rect,
+        taken,
+    }
 }
 
-/// Where the QR codes are over a song's picture or its cheers (which keep
-/// clear of them).
-pub fn cards_over(rect: Rect, screen: &Screen, codes: &Codes) -> Vec<Rect> {
-    if matches!(screen, Screen::Picture { .. }) && !codes.during_songs {
-        return Vec::new();
+/// The narrowest black bar a label goes in, as a share of the height. (A
+/// CD+G on a widescreen TV leaves 0.19 each side.)
+const MIN_BAR: f32 = 0.13;
+
+/// Who's singing (top left) and who's next (top right), in the black bars
+/// beside the song's picture `pic`, so never over the words. With no bars,
+/// over the picture's corners while the song starts. Below a QR code in
+/// the same corner; left out if there's no room. Returns where they are.
+fn draw_labels(
+    painter: &egui::Painter,
+    rect: Rect,
+    pic: Rect,
+    labels: &Labels,
+    cards: &[Rect],
+) -> Vec<Rect> {
+    let h = rect.height();
+    let mid = rect.center();
+    let mut out = Vec::new();
+    for (left, caption, name) in [
+        (true, "Singing now", labels.singing),
+        (false, "Up next", labels.next),
+    ] {
+        let Some(name) = name else { continue };
+        let bar = if left {
+            pic.left() - rect.left()
+        } else {
+            rect.right() - pic.right()
+        };
+        let in_bar = bar >= h * MIN_BAR;
+        if !in_bar && !labels.intro {
+            continue;
+        }
+        let pad = h * 0.012;
+        let edge = if in_bar { h * 0.004 } else { h * 0.03 };
+        let most = if in_bar { bar - edge * 2.0 } else { h * 0.45 };
+        // A long name goes on to more lines, then ends in "…".
+        let lay = |text: &str, size: f32, rows: usize, color: Color32| {
+            let font = FontId::proportional((h * size).max(3.0));
+            let mut job =
+                egui::text::LayoutJob::simple(text.to_string(), font, color, most - pad * 2.0);
+            job.wrap.max_rows = rows;
+            painter.layout_job(job)
+        };
+        let caption = lay(caption, 0.026, 1, Color32::LIGHT_GRAY);
+        let name = lay(name, 0.038, 3, ACCENT);
+        let size = egui::vec2(
+            caption.size().x.max(name.size().x),
+            caption.size().y + name.size().y,
+        ) + egui::vec2(pad, pad) * 2.0;
+        let x = if left {
+            rect.left() + edge
+        } else {
+            rect.right() - edge - size.x
+        };
+        let mut y = rect.top() + h * 0.03;
+        for c in cards {
+            if c.center().y < mid.y && c.left() < x + size.x && c.right() > x {
+                y = y.max(c.bottom() + h * 0.015);
+            }
+        }
+        let r = Rect::from_min_size(egui::pos2(x, y), size);
+        // (The lower half is the cheers'.)
+        if r.bottom() > mid.y || cards.iter().any(|c| c.intersects(r)) {
+            continue;
+        }
+        if !in_bar {
+            painter.add(panel_behind(r, 0.0));
+        }
+        let at = r.min + egui::vec2(pad, pad);
+        let below = at + egui::vec2(0.0, caption.size().y);
+        painter.galley(at, caption, Color32::WHITE);
+        painter.galley(below, name, Color32::WHITE);
+        out.push(r);
     }
-    card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, 0.0).0
+    out
+}
+
+fn panel_behind(text: Rect, pad: f32) -> egui::Shape {
+    let round = (text.height() * 0.1).min(pad.max(6.0));
+    egui::epaint::RectShape::filled(text.expand(pad), round, Color32::from_black_alpha(185)).into()
+}
+
+/// The host's picture, covering the screen or all of it inside.
+fn draw_backdrop(painter: &egui::Painter, rect: Rect, tex: &TextureHandle, look: &Look) {
+    let size = tex.size_vec2();
+    let (x, y) = (rect.width() / size.x, rect.height() / size.y);
+    let k = if look.fill { x.max(y) } else { x.min(y) };
+    let light = (look.brightness_pct.min(100) as f32 * 2.55).round() as u8;
+    // (What's over the edges is clipped off.)
+    painter.image(
+        tex.id(),
+        Rect::from_center_size(rect.center(), size * k),
+        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::from_gray(light),
+    );
 }
 
 /// The corners, in the order codes take them: one code per corner,
@@ -463,6 +679,7 @@ mod tests {
                 Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0)),
                 screen,
                 &Codes::none(),
+                &Look::plain(),
             );
         });
         out.textures_delta.clear();
@@ -519,7 +736,7 @@ mod tests {
         assert_eq!(shapes_for(&up), 5);
         let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0));
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            draw(ui.painter(), screen, &up, &Codes::none());
+            draw(ui.painter(), screen, &up, &Codes::none(), &Look::plain());
         });
         out.textures_delta.clear();
         for s in &out.shapes {
@@ -532,6 +749,7 @@ mod tests {
         let pic = Screen::Picture {
             tex: None,
             error: Some("No picture"),
+            labels: Labels::default(),
         };
         assert_eq!(shapes_for(&pic), 1);
         // The crowd's card: the five icons and counts once there are any.
@@ -634,7 +852,7 @@ mod tests {
                 color: [255, 255, 255],
             };
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                draw(ui.painter(), screen, &up, &codes);
+                draw(ui.painter(), screen, &up, &codes, &Look::plain());
             });
             out.textures_delta.clear();
             let rect_of = |id: egui::TextureId| {
@@ -688,6 +906,7 @@ mod tests {
         let playing = Screen::Picture {
             tex: Some(&song),
             error: None,
+            labels: Labels::default(),
         };
         for during in [true, false] {
             let codes = Codes {
@@ -702,7 +921,7 @@ mod tests {
                 ..Codes::none()
             };
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                draw(ui.painter(), screen, &playing, &codes);
+                draw(ui.painter(), screen, &playing, &codes, &Look::plain());
             });
             out.textures_delta.clear();
             let drawn = out
@@ -715,6 +934,226 @@ mod tests {
                 })
                 .count();
             assert_eq!(drawn, if during { 2 } else { 0 }, "during songs: {during}");
+        }
+    }
+
+    /// The host's picture and line: only while nobody's up unless they're
+    /// wanted between singers, and never over a song.
+    #[test]
+    fn the_hosts_look_stays_off_songs_and_clear_of_the_text() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "t",
+            egui::ColorImage::filled([8, 8], Color32::WHITE),
+            Default::default(),
+        );
+        let song = Screen::Picture {
+            tex: None,
+            error: None,
+            labels: Labels::default(),
+        };
+        let idle = Screen::Idle {
+            next: &[],
+            music: Some("Band - Song"),
+        };
+        let up = Screen::UpNext {
+            singer: "Alex",
+            photos: &[],
+            title: "Africa",
+            artist: "Toto",
+            countdown: Some(5),
+        };
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let band = line_band(rect, &Look::plain());
+        for (screen, between, shows) in [
+            (&idle, false, true),
+            (&up, false, false),
+            (&up, true, true),
+            (&song, true, false),
+        ] {
+            let look = Look {
+                backdrop: Some(&tex),
+                line: true,
+                between_singers: between,
+                ..Look::plain()
+            };
+            assert_eq!(look.shows_on(screen), shows);
+            let codes = Codes {
+                cards: vec![Card {
+                    qr: &tex,
+                    caption: "Scan",
+                }],
+                ..Codes::none()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let p = ui.painter().with_clip_rect(rect);
+                draw(&p, rect, screen, &codes, &look);
+            });
+            out.textures_delta.clear();
+            let mut picture = false;
+            for s in &out.shapes {
+                let r = s.shape.visual_bounding_rect();
+                match &s.shape {
+                    egui::Shape::Text(_) if shows => {
+                        assert!(r.bottom() <= band.top(), "{r:?} is on the line");
+                    }
+                    // It covers the screen: square, so taller than it.
+                    _ => picture |= r.width() >= 1900.0 && r.height() >= 1900.0,
+                }
+            }
+            assert_eq!(picture, shows);
+        }
+        // No title, no invitation: nothing over the picture.
+        let look = Look {
+            backdrop: Some(&tex),
+            title: "",
+            invite: false,
+            ..Look::plain()
+        };
+        let quiet = Screen::Idle {
+            next: &[],
+            music: None,
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw(ui.painter(), rect, &quiet, &Codes::none(), &look);
+        });
+        out.textures_delta.clear();
+        let text = |s: &egui::epaint::ClippedShape| matches!(s.shape, egui::Shape::Text(_));
+        assert!(!out.shapes.iter().any(text));
+    }
+
+    #[test]
+    fn labels_stay_off_the_words_and_the_codes() {
+        let ctx = egui::Context::default();
+        let picture = |size| {
+            let img = egui::ColorImage::filled(size, Color32::BLUE);
+            ctx.load_texture("p", img, Default::default())
+        };
+        let (cdg, video) = (picture([300, 216]), picture([320, 180]));
+        let long = "Bartholomew Featherstonehaugh & Wilhelmina Vanderbilt-Montgomery the Third";
+        let tv = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let old_tv = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
+        let mut seen = 0;
+        for (rect, tex, bars) in [(tv, &cdg, true), (tv, &video, false), (old_tv, &cdg, false)] {
+            for (name, intro, margin_pct, codes, size_pct, first) in
+                ["Ann", long].into_iter().flat_map(|name| {
+                    [true, false].into_iter().flat_map(move |intro| {
+                        [0, 5, 10].into_iter().flat_map(move |m| {
+                            (0..=4).flat_map(move |n| {
+                                [10, 22, 35]
+                                    .into_iter()
+                                    .flat_map(move |s| CORNERS.map(|c| (name, intro, m, n, s, c)))
+                            })
+                        })
+                    })
+                })
+            {
+                let screen = Screen::Picture {
+                    tex: Some(tex),
+                    error: None,
+                    labels: Labels {
+                        singing: Some(name),
+                        next: Some(name),
+                        intro,
+                    },
+                };
+                let codes = Codes {
+                    cards: vec![
+                        Card {
+                            qr: tex,
+                            caption: "Scan",
+                        };
+                        codes
+                    ],
+                    size_pct,
+                    corner: first,
+                    ..Codes::none()
+                };
+                let look = Look {
+                    margin_pct,
+                    ..Look::plain()
+                };
+                let mut drawn = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let p = ui.painter().with_clip_rect(rect);
+                    drawn = Some(draw(&p, rect, &screen, &codes, &look));
+                });
+                out.textures_delta.clear();
+                let drawn = drawn.unwrap();
+                let (cards, labels) = drawn.taken.split_at(codes.cards.len());
+                if !bars && !intro {
+                    assert!(labels.is_empty(), "over the words");
+                }
+                if codes.cards.is_empty() && (bars || intro) {
+                    assert_eq!(labels.len(), 2);
+                }
+                let safe = visible(rect, &look);
+                let aspect = 300.0 / 216.0;
+                let words = Rect::from_center_size(
+                    safe.center(),
+                    egui::vec2(safe.height() * aspect, safe.height()),
+                );
+                for l in labels {
+                    seen += 1;
+                    assert!(safe.contains_rect(*l), "{l:?} is cut off");
+                    assert!(!cards.iter().any(|c| c.intersects(*l)), "{l:?} on a code");
+                    if bars {
+                        assert!(!l.intersects(words), "{l:?} is over the words");
+                    }
+                }
+            }
+        }
+        assert!(seen > 500);
+    }
+
+    #[test]
+    fn the_margin_keeps_everything_in_view() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "t",
+            egui::ColorImage::filled([300, 216], Color32::WHITE),
+            Default::default(),
+        );
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let look = Look {
+            margin_pct: 8,
+            line: true,
+            ..Look::plain()
+        };
+        let safe = visible(rect, &look);
+        assert!((safe.left() - 153.6).abs() < 0.1 && (safe.top() - 86.4).abs() < 0.1);
+        assert!(safe.contains_rect(line_band(rect, &look)));
+        let codes = Codes {
+            cards: vec![
+                Card {
+                    qr: &tex,
+                    caption: "Scan",
+                };
+                4
+            ],
+            ..Codes::none()
+        };
+        for screen in [
+            Screen::Idle {
+                next: &[],
+                music: Some("Band - Song"),
+            },
+            Screen::Picture {
+                tex: Some(&tex),
+                error: None,
+                labels: Labels::default(),
+            },
+        ] {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let p = ui.painter().with_clip_rect(rect);
+                draw(&p, rect, &screen, &codes, &look);
+            });
+            out.textures_delta.clear();
+            // (All but the black behind everything.)
+            for s in out.shapes.iter().skip(1) {
+                let r = s.shape.visual_bounding_rect();
+                assert!(safe.expand(1.0).contains_rect(r), "{r:?} is cut off");
+            }
         }
     }
 }

@@ -210,7 +210,7 @@ fn verdict(total: u32, phones: usize) -> &'static str {
 }
 
 /// The crowd's card, shown for a few seconds after a song: who sang what,
-/// and the cheers, which can still come in.
+/// and the cheers, which can still come in. Returns where it all is.
 pub fn draw_card(
     painter: &Painter,
     rect: Rect,
@@ -218,21 +218,20 @@ pub fn draw_card(
     song: &str,
     tally: &Tally,
     phones: usize,
-) {
+) -> Rect {
     let h = rect.height();
     let c = rect.center();
     let text = |dy: f32, size: f32, what: &str, color: Color32| {
         // Smaller when it's too wide (a long name or title).
         let font = FontId::proportional((h * size).max(5.0));
         let at = c + egui::vec2(0.0, h * dy);
-        super::display::text_to_fit(painter, rect, at, what, font, color);
+        super::display::text_to_fit(painter, rect, at, what, font, color)
     };
-    text(-0.3, 0.055, "Give it up for", Color32::GRAY);
-    text(-0.19, 0.11, singer, Color32::from_rgb(120, 200, 255));
-    text(-0.09, 0.04, song, Color32::LIGHT_GRAY);
+    let mut all = text(-0.3, 0.055, "Give it up for", Color32::GRAY);
+    all |= text(-0.19, 0.11, singer, Color32::from_rgb(120, 200, 255));
+    all |= text(-0.09, 0.04, song, Color32::LIGHT_GRAY);
     if tally.total() == 0 {
-        text(0.1, 0.06, "Cheer on your phone!", Color32::WHITE);
-        return;
+        return all | text(0.1, 0.06, "Cheer on your phone!", Color32::WHITE);
     }
     for (i, r) in Reaction::ALL.into_iter().enumerate() {
         let n = tally.0[i];
@@ -242,14 +241,14 @@ pub fn draw_card(
         } else {
             (Color32::from_gray(60), Color32::from_gray(80))
         };
-        painter.text(
+        all |= painter.text(
             egui::pos2(x, c.y + h * 0.06),
             Align2::CENTER_CENTER,
             r.icon(),
             FontId::proportional((h * 0.1).max(5.0)),
             icon,
         );
-        painter.text(
+        all |= painter.text(
             egui::pos2(x, c.y + h * 0.16),
             Align2::CENTER_CENTER,
             n.to_string(),
@@ -257,12 +256,12 @@ pub fn draw_card(
             number,
         );
     }
-    text(
+    all | text(
         0.29,
         0.06,
         verdict(tally.total(), phones),
         Color32::from_rgb(255, 214, 102),
-    );
+    )
 }
 
 #[cfg(test)]
