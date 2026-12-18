@@ -175,7 +175,8 @@ pub enum Background {
     /// whole song.
     Image(std::path::PathBuf),
     /// A video, scaled/cropped to fill the frame and decoded frame-by-frame
-    /// in step with the export; looped if it's shorter than the song.
+    /// in step with the export; repeated if it's shorter than the song
+    /// (each repeat skips the clip's fade-in, see [`fade_in_end`]).
     Video(std::path::PathBuf),
 }
 
@@ -1332,18 +1333,32 @@ pub(crate) fn load_image_background(
 /// (see [`BackgroundFit`]) and resampled to `fps` - so the main export loop
 /// can just read `w * h * 3`-byte frames from its stdout in lockstep with
 /// its own rendering, exactly like it already reads nothing at all for a
-/// plain solid-color background. `-stream_loop -1` loops the source
-/// indefinitely, so a background video shorter than the song just repeats
-/// rather than running out partway through.
+/// plain solid-color background.
+///
+/// It plays the clip once, from `start` seconds in, then exits. A video
+/// shorter than the song is repeated by the export loop starting a new
+/// decoder, rather than by `-stream_loop`, so that each repeat can start
+/// after the clip's fade-in (see [`fade_in_end`]): looped from the very
+/// start, a clip that fades in from black flashed black for a second or so
+/// every time it came round again.
+///
+/// Its stderr is discarded: nothing reads it, and a full pipe would stall
+/// the decoder (and the export) once a chatty file filled it.
 fn spawn_background_video_decoder(
     path: &Path,
+    start: f64,
     w: u32,
     h: u32,
     fps: u32,
     fit: BackgroundFit,
     pad_color: Rgb8,
 ) -> Result<std::process::Child> {
-    crate::ffmpeg_path::command()?
+    let mut cmd = crate::ffmpeg_path::command()?;
+    cmd.args(["-hwaccel", "none"]);
+    if start > 0.0 {
+        cmd.args(["-ss", &format!("{start:.3}")]);
+    }
+    cmd
         // `-hwaccel none`: a one-shot background-video decode piped into
         // another process never benefits from hardware acceleration in the
         // first place, so this is disabled outright rather than only for
@@ -1358,7 +1373,7 @@ fn spawn_background_video_decoder(
         // --enable-libdav1d), so no `-hwaccel` CLI flag could ever have
         // fixed it - the real fix was giving ffmpeg an actual software AV1
         // decoder (dav1d) to fall back to.
-        .args(["-hwaccel", "none", "-stream_loop", "-1", "-i"])
+        .arg("-i")
         .arg(path)
         .args([
             "-vf",
@@ -1372,9 +1387,139 @@ fn spawn_background_video_decoder(
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("failed to launch ffmpeg to decode {}", path.display()))
+}
+
+/// Low-resolution frames of a background video, `w`x`h` RGB24 each, one
+/// for each `step` seconds from its start (taken from about the middle of
+/// that stretch), fit the way the export fits it -
+/// for [`crate::readability`] to check the lyric colors against. Also where
+/// the export's repeats of it start ([`measure_fade_in`]). Decodes at most
+/// the first `max_secs`.
+pub struct BackgroundSamples {
+    pub w: usize,
+    pub h: usize,
+    pub step: f64,
+    pub frames: Vec<Vec<u8>>,
+    pub repeat_from: f64,
+}
+
+/// Samples `path` for [`BackgroundSamples`]. Slow for a long video (it
+/// decodes all of it), so call it off the UI thread.
+pub fn sample_background_video(
+    path: &Path,
+    w: u32,
+    h: u32,
+    step: f64,
+    max_secs: f64,
+    fit: BackgroundFit,
+    pad_color: Rgb8,
+) -> Result<BackgroundSamples> {
+    let output = crate::ffmpeg_path::command()?
+        .args(["-hwaccel", "none", "-t", &max_secs.to_string(), "-i"])
+        .arg(path)
+        .args([
+            "-vf",
+            &format!("{},fps=1/{step}", fit_filter(fit, w, h, pad_color)),
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-an",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .with_context(|| format!("failed to launch ffmpeg to read {}", path.display()))?;
+    let frame_len = w as usize * h as usize * 3;
+    let frames: Vec<Vec<u8>> = output
+        .stdout
+        .chunks_exact(frame_len)
+        .map(<[u8]>::to_vec)
+        .collect();
+    if frames.is_empty() {
+        bail!("couldn't read any frames from {}", path.display());
+    }
+    let played = frames.len() as f64 * step;
+    Ok(BackgroundSamples {
+        w: w as usize,
+        h: h as usize,
+        step,
+        repeat_from: measure_fade_in(path, played),
+        frames,
+    })
+}
+
+/// How much of a clip's start [`fade_in_end`] looks at, in seconds. Also
+/// the most a repeat can skip.
+const FADE_IN_WINDOW_SECS: f64 = 4.0;
+/// Samples per second [`measure_fade_in`] takes.
+const FADE_IN_SAMPLE_FPS: u32 = 10;
+
+/// Where a clip's fade-in ends, in seconds, from the average brightness
+/// (0-255) of its first frames, `fps` of them a second: 0.0 if it doesn't
+/// start dark. A start counts as dark when it's under a third as bright as
+/// the brightest moment in the window; the fade-in then ends at the first
+/// frame that's at least 85% as bright as that. A clip that is dark all the
+/// way through has nothing to skip.
+fn fade_in_end(lumas: &[f32], fps: u32) -> f64 {
+    let Some(&first) = lumas.first() else {
+        return 0.0;
+    };
+    let peak = lumas.iter().copied().fold(0.0f32, f32::max);
+    if peak < 24.0 || first >= peak / 3.0 {
+        return 0.0;
+    }
+    let end = lumas.iter().position(|&l| l >= peak * 0.85).unwrap_or(0);
+    end as f64 / fps.max(1) as f64
+}
+
+/// Measures where `path`'s fade-in ends (see [`fade_in_end`]), never past
+/// half its length (`played`, in seconds, as the export saw it). Any
+/// failure means no skip: the repeat then starts from the very beginning,
+/// as it always used to.
+fn measure_fade_in(path: &Path, played: f64) -> f64 {
+    const W: usize = 32;
+    const H: usize = 18;
+    let Ok(mut cmd) = crate::ffmpeg_path::command() else {
+        return 0.0;
+    };
+    let output = cmd
+        .args([
+            "-hwaccel",
+            "none",
+            "-t",
+            &FADE_IN_WINDOW_SECS.to_string(),
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-vf",
+            &format!("scale={W}:{H},fps={FADE_IN_SAMPLE_FPS}"),
+            "-pix_fmt",
+            "gray",
+            "-f",
+            "rawvideo",
+            "-an",
+            "-",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    let Ok(output) = output else {
+        return 0.0;
+    };
+    let lumas: Vec<f32> = output
+        .stdout
+        .as_chunks::<{ W * H }>()
+        .0
+        .iter()
+        .map(|f| f.iter().map(|&b| b as f32).sum::<f32>() / f.len() as f32)
+        .collect();
+    fade_in_end(&lumas, FADE_IN_SAMPLE_FPS).min(played / 2.0)
 }
 
 /// Grabs a single early frame from a background video, fit to `w`x`h` (see
@@ -1535,6 +1680,7 @@ pub fn render_video(
     style: &VideoStyle,
     outro: Option<&crate::export::Outro>,
     mut on_progress: impl FnMut(f32),
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
     check_ffmpeg_available()?;
 
@@ -1562,19 +1708,27 @@ pub fn render_video(
         None,
         Image(Vec<u8>),
         Video {
+            path: std::path::PathBuf,
             child: std::process::Child,
             stdout: std::process::ChildStdout,
             frame: Vec<u8>,
             scratch: Vec<u8>,
             got_first_frame: bool,
+            /// Frames the current decoder has given (it plays the clip
+            /// once; the next one repeats it).
+            frames_this_pass: u64,
+            /// Where repeats start, once the first pass has ended.
+            repeat_from: Option<f64>,
+            /// A repeat gave no frames at all: stop starting new ones and
+            /// hold the last frame.
+            gave_up: bool,
         },
     }
     impl BackgroundSource {
-        /// Kills the background decoder's `ffmpeg` process (spawned with
-        /// `-stream_loop -1`, so it never exits on its own) and reaps it -
-        /// otherwise it'd sit there decoding forever once the main export
-        /// loop stops reading its stdout, whether that's because the
-        /// export finished or because it was aborted early.
+        /// Kills the background decoder's `ffmpeg` process and reaps it -
+        /// otherwise it'd go on decoding once the main export loop stops
+        /// reading its stdout, whether that's because the export finished
+        /// or because it was aborted early.
         fn cleanup(&mut self) {
             if let Self::Video { child, .. } = self {
                 let _ = child.kill();
@@ -1594,6 +1748,7 @@ pub fn render_video(
         Some(Background::Video(path)) => {
             let mut child = spawn_background_video_decoder(
                 path,
+                0.0,
                 w,
                 h,
                 fps,
@@ -1606,11 +1761,15 @@ pub fn render_video(
                 .ok_or_else(|| anyhow!("failed to open background decoder's stdout"))?;
             let frame_len = w as usize * h as usize * 3;
             BackgroundSource::Video {
+                path: path.clone(),
                 child,
                 stdout,
                 frame: vec![0u8; frame_len],
                 scratch: vec![0u8; frame_len],
                 got_first_frame: false,
+                frames_this_pass: 0,
+                repeat_from: None,
+                gave_up: false,
             }
         }
     };
@@ -1707,12 +1866,36 @@ pub fn render_video(
             "192k",
             "-shortest",
         ])
+        // No progress line: it'd only fill the pipe (the app shows its
+        // own progress).
+        .arg("-nostats")
         .arg(output_path)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .context("failed to launch ffmpeg")?;
+    // Read ffmpeg's messages as they come, keeping the last few for an
+    // error, so a chatty ffmpeg can never fill the pipe and stall the
+    // export (an older, single-threaded ffmpeg would stop encoding until
+    // someone read it).
+    let stderr_tail = child.stderr.take().map(|mut err| {
+        std::thread::spawn(move || {
+            const KEEP: usize = 16 * 1024;
+            let mut tail: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = err.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                tail.extend_from_slice(&buf[..n]);
+                if tail.len() > 2 * KEEP {
+                    tail.drain(..tail.len() - KEEP);
+                }
+            }
+            tail
+        })
+    });
 
     let mut stdin = child
         .stdin
@@ -1721,7 +1904,12 @@ pub fn render_video(
     let mut canvas = Canvas::new(w as usize, h as usize);
     canvas.style = *style;
 
+    let mut cancelled = false;
     for frame_idx in 0..total_frames {
+        if crate::cancel::requested(cancel) {
+            cancelled = true;
+            break;
+        }
         let t = frame_idx as f64 / fps as f64;
 
         let mut fatal_bg_error: Option<std::io::Error> = None;
@@ -1729,22 +1917,71 @@ pub fn render_video(
             BackgroundSource::None => canvas.fill(palette.background),
             BackgroundSource::Image(buf) => canvas.set_from_rgb24(buf),
             BackgroundSource::Video {
+                path,
+                child: decoder,
                 stdout,
                 frame: bg_frame,
                 scratch,
                 got_first_frame,
-                ..
+                frames_this_pass,
+                repeat_from,
+                gave_up,
             } => {
-                match stdout.read_exact(scratch) {
-                    Ok(()) => {
-                        std::mem::swap(bg_frame, scratch);
-                        *got_first_frame = true;
+                // At most two tries: this pass's decoder, then (when it
+                // has played the clip to the end) a new one repeating it.
+                for _ in 0..2 {
+                    if *gave_up {
+                        break;
                     }
-                    // A later hiccup/EOF just freezes on the last good
-                    // frame instead of failing the whole export - only a
-                    // failure to decode even the first frame is fatal.
-                    Err(e) if !*got_first_frame => fatal_bg_error = Some(e),
-                    Err(_) => {}
+                    match stdout.read_exact(scratch) {
+                        Ok(()) => {
+                            std::mem::swap(bg_frame, scratch);
+                            *got_first_frame = true;
+                            *frames_this_pass += 1;
+                            break;
+                        }
+                        // Only a failure to decode even the first frame
+                        // is fatal.
+                        Err(e) if !*got_first_frame => {
+                            fatal_bg_error = Some(e);
+                            break;
+                        }
+                        // A repeat that gave nothing would give nothing
+                        // again: hold the last good frame from here on.
+                        Err(_) if *frames_this_pass == 0 => {
+                            *gave_up = true;
+                            break;
+                        }
+                        // The clip ended: start it again, after its
+                        // fade-in.
+                        Err(_) => {
+                            let _ = decoder.kill();
+                            let _ = decoder.wait();
+                            let played = *frames_this_pass as f64 / fps as f64;
+                            let start =
+                                *repeat_from.get_or_insert_with(|| measure_fade_in(path, played));
+                            let next = spawn_background_video_decoder(
+                                path,
+                                start,
+                                w,
+                                h,
+                                fps,
+                                background_fit,
+                                palette.background,
+                            )
+                            .ok()
+                            .and_then(|mut c| c.stdout.take().map(|out| (c, out)));
+                            match next {
+                                Some((c, out)) => {
+                                    *decoder = c;
+                                    *stdout = out;
+                                    *frames_this_pass = 0;
+                                }
+                                // Couldn't start it: hold the last frame.
+                                None => *gave_up = true,
+                            }
+                        }
+                    }
                 }
                 canvas.set_from_rgb24(bg_frame);
             }
@@ -1753,6 +1990,7 @@ pub fn render_video(
             bg_source.cleanup();
             let _ = child.kill();
             let _ = child.wait();
+            let _ = std::fs::remove_file(output_path);
             return Err(anyhow!("couldn't decode the background video: {e}"));
         }
         if background.is_some() {
@@ -1783,14 +2021,27 @@ pub fn render_video(
         }
     }
     bg_source.cleanup();
+    if cancelled {
+        // Stop the encoder outright (closing its input would make it
+        // finish the file), then remove the half-written video.
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(stdin);
+        if let Some(t) = stderr_tail {
+            let _ = t.join();
+        }
+        let _ = std::fs::remove_file(output_path);
+        return Err(crate::cancel::Cancelled.into());
+    }
     drop(stdin);
     on_progress(1.0);
 
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .context("failed waiting for ffmpeg to finish")?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr_bytes = stderr_tail.and_then(|t| t.join().ok()).unwrap_or_default();
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
         let tail: String = stderr
             .lines()
             .rev()
@@ -2361,6 +2612,268 @@ mod tests {
             );
             t += 0.37;
         }
+    }
+
+    /// A clip that fades in from black: the fade-in ends where it's
+    /// nearly as bright as it gets.
+    #[test]
+    fn fade_in_end_finds_where_a_fade_from_black_ends() {
+        let mut lumas: Vec<f32> = (0..10).map(|i| i as f32 * 20.0).collect();
+        lumas.extend([200.0; 30]);
+        assert_eq!(fade_in_end(&lumas, 10), 0.9);
+    }
+
+    /// A clip that starts bright, or is dark all the way, skips nothing.
+    #[test]
+    fn fade_in_end_skips_nothing_without_a_dark_start() {
+        assert_eq!(fade_in_end(&[180.0, 120.0, 200.0, 190.0], 10), 0.0);
+        assert_eq!(fade_in_end(&[2.0, 5.0, 10.0, 12.0], 10), 0.0);
+        assert_eq!(fade_in_end(&[], 10), 0.0);
+    }
+
+    /// End to end with real ffmpeg: a 2-second clip that fades in from
+    /// black, behind a 7-second song. The song starts with the fade-in,
+    /// then every repeat starts after it, so the picture never goes dark
+    /// again. Run with `cargo test -- --ignored repeats_skip`.
+    #[test]
+    #[ignore]
+    fn background_video_repeats_skip_its_fade_in() {
+        let dir = std::env::temp_dir().join(format!("abyssal-bg-loop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let status = crate::ffmpeg_path::command()
+            .unwrap()
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=white:s=320x180:r=30:d=2,fade=t=in:st=0:d=1")
+            .args(["-c:v", "mpeg4", "-q:v", "2"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let audio = dir.join("song.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 22_050,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&audio, spec).unwrap();
+        for _ in 0..22_050 * 7 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+
+        let out = dir.join("out.mp4");
+        render_video(
+            &[],
+            &[],
+            7.0,
+            &test_palette(),
+            None,
+            None,
+            Resolution::Hd720,
+            VideoCodec::H264,
+            30,
+            &audio,
+            Some(&Background::Video(clip.clone())),
+            BackgroundFit::Cover,
+            0.0,
+            None,
+            &out,
+            &TimingSettings::default(),
+            false,
+            &VideoStyle::default(),
+            None,
+            |_| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let frames = crate::ffmpeg_path::command()
+            .unwrap()
+            .args(["-loglevel", "error", "-i"])
+            .arg(&out)
+            .args([
+                "-vf",
+                "scale=32:18",
+                "-pix_fmt",
+                "gray",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()
+            .unwrap()
+            .stdout;
+        let lumas: Vec<f32> = frames
+            .as_chunks::<{ 32 * 18 }>()
+            .0
+            .iter()
+            .map(|f| f.iter().map(|&b| b as f32).sum::<f32>() / f.len() as f32)
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(lumas.len() >= 200, "only {} frames", lumas.len());
+        assert!(lumas[0] < 60.0, "the song should start with the fade-in");
+        let darkest_after = lumas[36..].iter().copied().fold(255.0f32, f32::min);
+        assert!(
+            darkest_after > 200.0,
+            "went dark on a repeat: {darkest_after}"
+        );
+    }
+
+    /// Real ffmpeg: a 5-second clip that fades in over its first second,
+    /// sampled once a second for the hard-to-read check.
+    #[test]
+    #[ignore]
+    fn sample_background_video_takes_one_frame_a_second() {
+        let dir = std::env::temp_dir().join(format!("abyssal-bg-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = dir.join("clip.mp4");
+        let status = crate::ffmpeg_path::command()
+            .unwrap()
+            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=white:s=320x180:r=30:d=5,fade=t=in:st=0:d=1")
+            .args(["-c:v", "mpeg4", "-q:v", "2"])
+            .arg(&clip)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let samples = sample_background_video(
+            &clip,
+            64,
+            36,
+            1.0,
+            1200.0,
+            BackgroundFit::Cover,
+            Rgb8::new(0, 0, 0),
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!((samples.w, samples.h), (64, 36));
+        assert!(
+            (5..=6).contains(&samples.frames.len()),
+            "{}",
+            samples.frames.len()
+        );
+        assert!(samples.frames.iter().all(|f| f.len() == 64 * 36 * 3));
+        // Taken from about the middle of the first second: mid-fade.
+        assert!(samples.frames[0][0] < 200, "{}", samples.frames[0][0]);
+        assert!(samples.frames[2][0] > 240);
+        assert!(
+            (0.5..=1.2).contains(&samples.repeat_from),
+            "{}",
+            samples.repeat_from
+        );
+    }
+
+    /// Real ffmpeg: cancelling part-way stops the export with
+    /// [`crate::cancel::Cancelled`] and leaves no half-written video.
+    #[test]
+    #[ignore]
+    fn a_cancelled_video_export_stops_and_leaves_no_file() {
+        let dir = std::env::temp_dir().join(format!("abyssal-cancel-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 22_050,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&audio, spec).unwrap();
+        for _ in 0..22_050 * 60 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let out = dir.join("out.mp4");
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let mut calls = 0;
+        let started = std::time::Instant::now();
+        let r = render_video(
+            &[],
+            &[],
+            60.0,
+            &test_palette(),
+            None,
+            None,
+            Resolution::Hd720,
+            VideoCodec::H264,
+            30,
+            &audio,
+            None,
+            BackgroundFit::Cover,
+            0.0,
+            None,
+            &out,
+            &TimingSettings::default(),
+            false,
+            &VideoStyle::default(),
+            None,
+            |_| {
+                // Progress comes once a second of video: cancel after 3.
+                calls += 1;
+                if calls == 3 {
+                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            },
+            &cancel,
+        );
+        let elapsed = started.elapsed();
+        let e = r.expect_err("should stop");
+        assert!(crate::cancel::is_cancelled(&e), "{e:#}");
+        assert!(!out.exists(), "the half-written video should be gone");
+        assert!(elapsed.as_secs() < 30, "took {elapsed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Real ffmpeg: when ffmpeg fails, its own message still reaches the
+    /// error (its output is read as it comes, see `render_video`).
+    #[test]
+    #[ignore]
+    fn a_failed_video_export_reports_what_ffmpeg_said() {
+        let dir = std::env::temp_dir().join(format!("abyssal-fail-video-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 22_050,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = hound::WavWriter::create(&audio, spec).unwrap();
+        for _ in 0..22_050 {
+            wav.write_sample(0i16).unwrap();
+        }
+        wav.finalize().unwrap();
+        let out = dir.join("no-such-folder").join("out.mp4");
+        let e = render_video(
+            &[],
+            &[],
+            1.0,
+            &test_palette(),
+            None,
+            None,
+            Resolution::Hd720,
+            VideoCodec::H264,
+            30,
+            &audio,
+            None,
+            BackgroundFit::Cover,
+            0.0,
+            None,
+            &out,
+            &TimingSettings::default(),
+            false,
+            &VideoStyle::default(),
+            None,
+            |_| {},
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .expect_err("can't write there");
+        let text = format!("{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(text.contains("ffmpeg failed"), "{text}");
+        assert!(text.contains("No such file or directory"), "{text}");
     }
 
     fn test_palette() -> VideoPalette {

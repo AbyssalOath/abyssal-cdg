@@ -7,6 +7,7 @@
 
 mod align;
 mod audio;
+mod cancel;
 mod cdg;
 mod cdg_decode;
 mod cdg_import;
@@ -28,6 +29,7 @@ mod onboarding;
 mod onnxrt;
 mod prefs;
 mod project;
+mod readability;
 mod recent;
 mod stft;
 #[cfg(test)]
@@ -47,7 +49,7 @@ use lyrics::{
 };
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use video::{Resolution, VideoCodec, VideoPalette};
 
@@ -267,11 +269,15 @@ fn run_batch_export(
     opts: &ExportOptions,
     folder: &Path,
     progress: &dyn Fn(f32),
+    cancel: &AtomicBool,
 ) -> Vec<ExportOutcome> {
     let mut outcomes = Vec::new();
     let mut used_names = std::collections::HashSet::new();
     let n = projects.len().max(1) as f32;
     for (i, path) in projects.iter().enumerate() {
+        if cancel::requested(cancel) {
+            break;
+        }
         progress(i as f32 / n);
         let file_name = path
             .file_stem()
@@ -309,9 +315,14 @@ fn run_batch_export(
             &default_export_base_name(inputs.audio_path.as_deref(), &inputs.title),
             &mut used_names,
         );
-        let song = run_export(&inputs, opts, folder, &base, &|p| {
-            progress((i as f32 + p.clamp(0.0, 1.0)) / n)
-        });
+        let song = run_export(
+            &inputs,
+            opts,
+            folder,
+            &base,
+            &|p| progress((i as f32 + p.clamp(0.0, 1.0)) / n),
+            cancel,
+        );
         for o in song {
             outcomes.push(ExportOutcome {
                 label: format!("{file_name} - {}", o.label).into(),
@@ -1420,6 +1431,13 @@ struct KaraokeApp {
     /// Set while `waveform::build_waveform` is running in the background
     /// for the most recently loaded audio file.
     waveform_job: Option<WaveformJob>,
+    /// Samples of the background video, for the hard-to-read check (see
+    /// [`readability`]): what they were taken for, and the result once the
+    /// background thread is done.
+    video_scan: Option<VideoScan>,
+    /// The hard-to-read warnings for the background video, and a hash of
+    /// what they were worked out from, so they're redone only on a change.
+    video_readability: (u64, Vec<String>),
 
     /// Language model used for auto-align (see `align.rs`) - defaults to
     /// English since the app has no other language-awareness.
@@ -2038,7 +2056,11 @@ fn run_export(
     folder: &Path,
     base: &str,
     progress: &dyn Fn(f32),
+    cancel: &AtomicBool,
 ) -> Vec<ExportOutcome> {
+    // Checked before each output: once the user cancels, the rest are
+    // skipped (the slow ones also stop part-way, see `cancel.rs`).
+    let stop = || cancel::requested(cancel);
     let do_cdg = opts.cdg;
     let do_lrc = opts.lrc;
     let do_ultrastar = opts.ultrastar;
@@ -2178,7 +2200,7 @@ fn run_export(
     // Kept for the MP3+G zip, which packages the exact same bytes.
     let mut cdg_bytes: Option<Vec<u8>> = None;
 
-    if do_cdg {
+    if do_cdg && !stop() {
         let bytes = export::render_cdg_with_settings(
             &timed,
             &backing,
@@ -2209,7 +2231,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_lrc {
+    if do_lrc && !stop() {
         let text = formats::export_lrc(
             &lrc_lines,
             lrc_enhanced,
@@ -2231,7 +2253,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_ultrastar {
+    if do_ultrastar && !stop() {
         // UltraStar's `#MP3:` header is a bare filename relative to
         // the note file's own folder, not a path - it needs to
         // match whatever the paired-audio copy below actually ends
@@ -2262,7 +2284,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_ass || do_srt {
+    if do_ass || do_srt && !stop() {
         let card_end = export::title_card_end(&timed);
         if do_ass {
             let text = formats::export_ass(
@@ -2305,7 +2327,7 @@ fn run_export(
         }
     }
 
-    if let Some(sibling) = &paired_audio_sibling {
+    if let Some(sibling) = paired_audio_sibling.as_ref().filter(|_| !stop()) {
         if let Some(original) = &original_audio {
             let (label, paired) = match &lead_in_audio {
                 Some(padded) => (
@@ -2332,15 +2354,16 @@ fn run_export(
     // song twice, no matter how many of these are picked.
     let need_separation =
         do_instrumental || do_vocals || remove_vocals_for_video || (do_zip && zip_instrumental);
-    let shared_separation: Option<Result<vocals::Separation, String>> = if need_separation {
-        audio_path.as_ref().map(|audio_path| {
-            vocals::load_separator()
-                .and_then(|mut sep| vocals::separate(&mut sep, audio_path, |_| {}))
-                .map_err(|e| e.to_string())
-        })
-    } else {
-        None
-    };
+    let shared_separation: Option<Result<vocals::Separation, String>> =
+        if need_separation && !stop() {
+            audio_path.as_ref().map(|audio_path| {
+                vocals::load_separator()
+                    .and_then(|mut sep| vocals::separate(&mut sep, audio_path, |_| {}, cancel))
+                    .map_err(|e| export_error_text(&e))
+            })
+        } else {
+            None
+        };
     // Lines marked "Keep original vocals" get their voice faded back into
     // every vocals-removed output (instrumental, zip, video) - mixed once
     // here and shared, like the separation itself. The "Vocals audio"
@@ -2362,7 +2385,7 @@ fn run_export(
         n => format!("Instrumental audio (original vocals kept in {n} sections)").into(),
     };
 
-    if do_instrumental {
+    if do_instrumental && !stop() {
         let r = match &shared_separation {
             Some(Ok(sep)) => vocals::write_stem_to_file(
                 kept_instrumental.as_ref().unwrap_or(&sep.instrumental),
@@ -2382,7 +2405,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_vocals {
+    if do_vocals && !stop() {
         let r = match &shared_separation {
             Some(Ok(sep)) => vocals::write_stem_to_file(&sep.vocals, sep.sample_rate, &vocals_path)
                 .map(|()| vocals_path.clone())
@@ -2398,7 +2421,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_zip {
+    if do_zip && !stop() {
         let zip_result: Result<PathBuf, String> = (|| {
             let cdg = cdg_bytes
                 .as_ref()
@@ -2450,7 +2473,7 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
-    if do_video {
+    if do_video && !stop() {
         let video_result: Result<PathBuf, String> = (|| {
             let audio_path = audio_path
                 .as_ref()
@@ -2502,13 +2525,15 @@ fn run_export(
                 &video_style,
                 outro.as_ref(),
                 |p| set_progress(video_phase, p),
+                cancel,
             );
 
             if let Some(tmp) = &own_temp {
                 let _ = std::fs::remove_file(tmp);
             }
 
-            r.map(|()| video_path.clone()).map_err(|e| e.to_string())
+            r.map(|()| video_path.clone())
+                .map_err(|e| export_error_text(&e))
         })();
 
         outcomes.push(ExportOutcome {
@@ -2525,6 +2550,19 @@ fn run_export(
 
     outcomes
 }
+
+/// What an export step's error says in the results: [`CANCELLED`] for a
+/// step the user cancelled, so the results can leave it out.
+fn export_error_text(e: &anyhow::Error) -> String {
+    if cancel::is_cancelled(e) {
+        CANCELLED.to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+/// The error text of an output the user cancelled part-way.
+const CANCELLED: &str = "cancelled";
 
 /// How many of the 4 countdown dots are lit at `t` in a countdown from
 /// `cd_start` to `cd_end` - one per quarter, matching the video's.
@@ -2648,6 +2686,8 @@ struct CombinedExportHandle {
     result: Arc<Mutex<Option<Vec<ExportOutcome>>>>,
     /// Where the outputs are being written - offered as "Open folder" once done.
     folder: PathBuf,
+    /// Set by the Cancel button (see `cancel.rs`).
+    cancel: Arc<AtomicBool>,
 }
 
 /// A point-in-time copy of everything Ctrl+Z/Ctrl+Shift+Z can undo/redo -
@@ -2697,6 +2737,33 @@ const LYRIC_FONT_KEY: &str = "lyric_custom_font";
 /// same way exports do.
 struct WaveformJob {
     result: Arc<Mutex<Option<Result<waveform::Waveform, String>>>>,
+}
+
+/// Seconds between the background video samples the hard-to-read check
+/// uses.
+const VIDEO_SCAN_STEP: f64 = 1.0;
+/// The most of a background video the check reads, in seconds.
+const VIDEO_SCAN_MAX_SECS: f64 = 1200.0;
+
+/// What a background video was sampled for: a change to any of these needs
+/// new samples.
+#[derive(Clone, PartialEq)]
+struct VideoScanKey {
+    path: PathBuf,
+    fit: video::BackgroundFit,
+    orientation: video::Orientation,
+    pad: egui::Color32,
+}
+
+/// The background video samples behind the hard-to-read check, taken on a
+/// background thread by `video::sample_background_video` (it decodes the
+/// whole video, which can take a while).
+struct VideoScan {
+    key: VideoScanKey,
+    result: Arc<Mutex<Option<Result<video::BackgroundSamples, String>>>>,
+    /// Taken from `result` once ready. An error leaves no warnings: the
+    /// preview already reports a video it can't read.
+    done: Option<Result<Arc<video::BackgroundSamples>, String>>,
 }
 
 /// Shared state for the background `fonts::list_family_names` call, kicked
@@ -2864,6 +2931,8 @@ impl KaraokeApp {
             timeline_drag: None,
             waveform: None,
             waveform_job: None,
+            video_scan: None,
+            video_readability: (0, Vec::new()),
             align_language: align::AlignLanguage::Eng,
             align_vocal_model: mdx::MdxModel::InstHq3,
             align_job: None,
@@ -3950,6 +4019,145 @@ impl KaraokeApp {
             }
             None => true,
         }
+    }
+
+    /// Keeps the hard-to-read warnings for a background video
+    /// (`self.video_readability`) up to date: samples the video on a
+    /// background thread when it (or how it's fit) changes, then redoes the
+    /// warnings whenever the colors, Dim, lyric size or timing change.
+    /// Returns true while the samples are still being taken.
+    fn update_video_readability(&mut self) -> bool {
+        let Some(video::Background::Video(path)) = &self.background else {
+            self.video_scan = None;
+            self.video_readability = (0, Vec::new());
+            return false;
+        };
+        let key = VideoScanKey {
+            path: path.clone(),
+            fit: self.background_fit,
+            orientation: self.video_style.orientation,
+            pad: self.color_bg,
+        };
+        if self.video_scan.as_ref().is_none_or(|s| s.key != key) {
+            self.video_readability = (0, Vec::new());
+            let result = Arc::new(Mutex::new(None));
+            let result_clone = result.clone();
+            let (w, h) = match key.orientation {
+                video::Orientation::Landscape => (64, 36),
+                video::Orientation::Portrait => (36, 64),
+            };
+            let (path, fit) = (key.path.clone(), key.fit);
+            let pad = video::Rgb8::new(key.pad.r(), key.pad.g(), key.pad.b());
+            std::thread::spawn(move || {
+                let outcome = video::sample_background_video(
+                    &path,
+                    w,
+                    h,
+                    VIDEO_SCAN_STEP,
+                    VIDEO_SCAN_MAX_SECS,
+                    fit,
+                    pad,
+                )
+                .map_err(|e| format!("{e:#}"));
+                *result_clone.lock().unwrap() = Some(outcome);
+            });
+            self.video_scan = Some(VideoScan {
+                key,
+                result,
+                done: None,
+            });
+        }
+        let scan = self.video_scan.as_mut().expect("set above");
+        if scan.done.is_none() {
+            match scan.result.lock().unwrap().take() {
+                Some(outcome) => scan.done = Some(outcome.map(Arc::new)),
+                None => return true,
+            }
+        }
+        let Some(Ok(samples)) = scan.done.clone() else {
+            self.video_readability = (0, Vec::new());
+            return false;
+        };
+
+        // A text outline gives every letter its own dark edge, whatever is
+        // behind it: nothing to warn about.
+        if self.video_style.outline {
+            self.video_readability = (0, Vec::new());
+            return false;
+        }
+        let colors = self.export_colors();
+        let rgb = |c: egui::Color32| video::Rgb8::new(c.r(), c.g(), c.b());
+        let mut texts = Vec::new();
+        for v in self.voices_in_use() {
+            let lane = if v == Singer::Backing {
+                readability::Lane::Backing
+            } else {
+                readability::Lane::Lyrics
+            };
+            let (unsung, sung) = colors.singer_pair(v);
+            for (what, c) in [("upcoming", unsung), ("sung", sung)] {
+                texts.push(readability::Text {
+                    label: format!("{} {what} text", v.label()),
+                    color: rgb(c),
+                    min: MIN_TEXT_CONTRAST,
+                    lane,
+                });
+            }
+        }
+        texts.push(readability::Text {
+            label: "The next-line preview".to_string(),
+            color: rgb(colors.preview),
+            min: MIN_PREVIEW_CONTRAST,
+            lane: readability::Lane::Lyrics,
+        });
+        let (timed, song_secs) = self.resolved();
+        // On screen a little before each line starts (the block appears
+        // ahead of it) until a little after it's sung.
+        let showing = readability::Showing {
+            lyrics: timed
+                .iter()
+                .map(|l| (l.start - 2.0, l.sing_end + 2.0))
+                .collect(),
+            backing: self
+                .resolved_backing()
+                .iter()
+                .map(|l| (l.start - 1.0, l.sing_end + 1.0))
+                .collect(),
+            song_secs,
+        };
+        let look = readability::Look {
+            dim: self.background_dim,
+            lyric_scale: self.video_style.lyric_scale(),
+        };
+
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        for t in &texts {
+            (
+                t.color.r,
+                t.color.g,
+                t.color.b,
+                t.lane == readability::Lane::Backing,
+            )
+                .hash(&mut hasher);
+        }
+        for &(a, b) in showing.lyrics.iter().chain(&showing.backing) {
+            (a.to_bits(), b.to_bits()).hash(&mut hasher);
+        }
+        (
+            showing.song_secs.to_bits(),
+            look.dim.to_bits(),
+            look.lyric_scale.to_bits(),
+            Arc::as_ptr(&samples) as usize,
+        )
+            .hash(&mut hasher);
+        // Never 0, which means "nothing worked out yet".
+        let hash = hasher.finish() | 1;
+        if self.video_readability.0 != hash {
+            let warnings = readability::warnings(&samples, &look, &texts, &showing);
+            self.video_readability = (hash, warnings);
+        }
+        false
     }
 
     /// Kicks off the one-time background system-font enumeration - see
@@ -6002,16 +6210,24 @@ impl KaraokeApp {
 
         self.status = "Exporting…".to_string();
         self.show_export_dialog = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancel.clone();
         self.combined_export = Some(CombinedExportHandle {
             progress,
             result,
             folder: folder.clone(),
+            cancel,
         });
 
         std::thread::spawn(move || {
-            let outcomes = run_export(&inputs, &opts, &folder, &base, &|p| {
-                progress_clone.store((p * 1000.0) as u32, Ordering::Relaxed)
-            });
+            let outcomes = run_export(
+                &inputs,
+                &opts,
+                &folder,
+                &base,
+                &|p| progress_clone.store((p * 1000.0) as u32, Ordering::Relaxed),
+                &cancel_clone,
+            );
             *result_clone.lock().unwrap() = Some(outcomes);
         });
     }
@@ -6045,15 +6261,22 @@ impl KaraokeApp {
         self.status = format!("Batch exporting {} project(s)…", projects.len());
         self.batch_running = true;
         self.show_export_dialog = false;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_clone = cancel.clone();
         self.combined_export = Some(CombinedExportHandle {
             progress,
             result,
             folder: folder.clone(),
+            cancel,
         });
         std::thread::spawn(move || {
-            let outcomes = run_batch_export(&projects, &opts, &folder, &|p| {
-                progress_clone.store((p * 1000.0) as u32, Ordering::Relaxed)
-            });
+            let outcomes = run_batch_export(
+                &projects,
+                &opts,
+                &folder,
+                &|p| progress_clone.store((p * 1000.0) as u32, Ordering::Relaxed),
+                &cancel_clone,
+            );
             *result_clone.lock().unwrap() = Some(outcomes);
         });
     }
@@ -6651,6 +6874,12 @@ impl KaraokeApp {
         };
         let finished = handle.result.lock().unwrap().take();
         if let Some(outcomes) = finished {
+            let cancelled = cancel::requested(&handle.cancel);
+            // The output the cancel stopped part-way isn't a failure.
+            let outcomes: Vec<ExportOutcome> = outcomes
+                .into_iter()
+                .filter(|o| o.result.as_ref().err().is_none_or(|e| e != CANCELLED))
+                .collect();
             let any_err = outcomes.iter().any(|o| o.result.is_err());
             let any_ok = outcomes.iter().any(|o| o.result.is_ok());
             if any_ok && !self.batch_running {
@@ -6667,14 +6896,22 @@ impl KaraokeApp {
                     Err(e) => format!("{}: failed - {e}", o.label),
                 })
                 .collect();
-            let heading = if any_err && any_ok {
+            let heading = if cancelled && outcomes.is_empty() {
+                "Export cancelled."
+            } else if cancelled {
+                "Export cancelled. What was done before you cancelled:"
+            } else if any_err && any_ok {
                 "Export finished with some errors:"
             } else if any_err {
                 "Export failed:"
             } else {
                 "Export complete!"
             };
-            self.status = format!("{heading}\n{}", lines.join("\n"));
+            self.status = if lines.is_empty() {
+                heading.to_string()
+            } else {
+                format!("{heading}\n{}", lines.join("\n"))
+            };
             self.combined_export = None;
             false
         } else {
@@ -6714,6 +6951,17 @@ impl KaraokeApp {
         // show colors.
         if self.export_cdg || self.export_video || self.export_ass {
             for warning in color_warnings(&self.export_colors(), &self.voices_in_use()) {
+                issues.push(checks::Issue {
+                    severity: checks::Severity::Note,
+                    message: format!("Colors: {warning}"),
+                    line: None,
+                    fix: None,
+                });
+            }
+        }
+        // Over a background video: only the video export shows it.
+        if self.export_video {
+            for warning in &self.video_readability.1 {
                 issues.push(checks::Issue {
                     severity: checks::Severity::Note,
                     message: format!("Colors: {warning}"),
@@ -9186,6 +9434,9 @@ impl eframe::App for KaraokeApp {
         if self.poll_waveform_job() {
             ctx.request_repaint();
         }
+        if self.update_video_readability() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if self.poll_align_job() {
             ctx.request_repaint();
         }
@@ -9765,7 +10016,23 @@ impl eframe::App for KaraokeApp {
             );
             if let Some(handle) = &self.combined_export {
                 let frac = handle.progress.load(Ordering::Relaxed) as f32 / 1000.0;
-                ui.add(egui::ProgressBar::new(frac).show_percentage());
+                let cancelling = cancel::requested(&handle.cancel);
+                ui.horizontal(|ui| {
+                    if cancelling {
+                        ui.add_enabled(false, egui::Button::new("Cancelling…"));
+                    } else if ui
+                        .button("Cancel export")
+                        .on_hover_text(
+                            "Stops the export. Files it already finished are kept; the one \
+                             it was working on is deleted.",
+                        )
+                        .clicked()
+                    {
+                        handle.cancel.store(true, Ordering::Relaxed);
+                        self.status = "Cancelling the export…".to_string();
+                    }
+                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                });
             }
             if let Some(handle) = &self.align_job {
                 let frac = handle.progress.load(Ordering::Relaxed) as f32 / 1000.0;
@@ -10064,8 +10331,9 @@ impl eframe::App for KaraokeApp {
                         }
                         ui.add_space(10.0);
                         ui.separator();
-                        let color_issues =
+                        let mut color_issues =
                             color_warnings(&self.export_colors(), &self.voices_in_use());
+                        color_issues.extend(self.video_readability.1.iter().cloned());
                         let header = if color_issues.is_empty() {
                             egui::RichText::new("Colors")
                         } else {
@@ -11954,6 +12222,7 @@ mod tests {
             &text_only_options(),
             &out,
             &|p| progress.borrow_mut().push(p),
+            &AtomicBool::new(false),
         );
 
         for f in [
@@ -12016,7 +12285,7 @@ mod tests {
             video: true,
             ..text_only_options()
         };
-        let outcomes = run_batch_export(&[p], &opts, &dir, &|_| {});
+        let outcomes = run_batch_export(&[p], &opts, &dir, &|_| {}, &AtomicBool::new(false));
         assert_eq!(outcomes.len(), 1);
         assert!(outcomes[0]
             .result
@@ -12062,7 +12331,14 @@ mod tests {
         };
         let inputs =
             ExportInputs::from_project(project::ProjectFile::load_from_file(&path).unwrap());
-        let outcomes = run_export(&inputs, &opts, &dir, "exported", &|_| {});
+        let outcomes = run_export(
+            &inputs,
+            &opts,
+            &dir,
+            "exported",
+            &|_| {},
+            &AtomicBool::new(false),
+        );
         if outcomes.iter().any(|o| o.label == "Intro lead-in") {
             eprintln!("ffmpeg can't pad audio here, so the export has no lead-in - skipped");
             return;
@@ -12151,6 +12427,38 @@ mod tests {
         );
     }
 
+    /// An export cancelled before it starts writes nothing, and a batch
+    /// stops before its next project.
+    #[test]
+    fn a_cancelled_export_writes_nothing() {
+        let dir = std::env::temp_dir().join(format!("abyssal-cancel-{}", std::process::id()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let path = write_test_project(
+            &dir,
+            "song",
+            "Song",
+            None,
+            &[timed_line("hello there", 1.0, 3.0)],
+        );
+        let inputs =
+            ExportInputs::from_project(project::ProjectFile::load_from_file(&path).unwrap());
+        let cancel = AtomicBool::new(true);
+        let outcomes = run_export(
+            &inputs,
+            &text_only_options(),
+            &out,
+            "song",
+            &|_| {},
+            &cancel,
+        );
+        assert!(outcomes.is_empty());
+        let outcomes = run_batch_export(&[path], &text_only_options(), &out, &|_| {}, &cancel);
+        assert!(outcomes.is_empty());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn lead_in_shift_moves_keep_sections_with_the_lines() {
         let dir = std::env::temp_dir().join(format!("abyssal-keep-shift-{}", std::process::id()));
@@ -12206,7 +12514,14 @@ mod tests {
             srt: true,
             ..text_only_options()
         };
-        let outcomes = run_export(&inputs, &opts, &dir, "out", &|_| {});
+        let outcomes = run_export(
+            &inputs,
+            &opts,
+            &dir,
+            "out",
+            &|_| {},
+            &AtomicBool::new(false),
+        );
         assert_eq!(outcomes.len(), 1);
         let srt = std::fs::read_to_string(dir.join("out.srt")).unwrap();
         assert!(srt.contains("00:00:00,500 -->"), "{srt}");
@@ -12259,7 +12574,14 @@ mod tests {
             video: true,
             ..text_only_options()
         };
-        let outcomes = run_export(&video_inputs, &opts, &out, "Song", &|_| {});
+        let outcomes = run_export(
+            &video_inputs,
+            &opts,
+            &out,
+            "Song",
+            &|_| {},
+            &AtomicBool::new(false),
+        );
         let report: Vec<_> = outcomes.iter().map(|o| (&o.label, &o.result)).collect();
         assert!(outcomes.iter().all(|o| o.result.is_ok()), "{report:?}");
         assert!(out.join("Song.zip").is_file() && out.join("Song.mp4").is_file());
@@ -12285,7 +12607,14 @@ mod tests {
         // Exporting next to the audio under its own name: refused, original
         // left alone.
         let before = std::fs::read(&audio).unwrap();
-        let outcomes = run_export(&inputs, &text_only_options(), &dir, "song", &|_| {});
+        let outcomes = run_export(
+            &inputs,
+            &text_only_options(),
+            &dir,
+            "song",
+            &|_| {},
+            &AtomicBool::new(false),
+        );
         let paired = outcomes
             .iter()
             .find(|o| o.label.starts_with("Paired audio"))

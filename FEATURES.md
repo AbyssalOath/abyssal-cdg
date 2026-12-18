@@ -298,7 +298,13 @@ app - as long as it still exists, and **Choose folder…** opens there.
    faint against the background (under the usual 3:1 contrast for large
    text), or two voices singing in nearly the same color. Any problems
    show as **⚠ N** on the Colors header, listed inside it, and as notes in
-   the export checklist. Every built-in preset passes (Abyssal's upcoming
+   the export checklist. Over a background **video**, the words are also
+   checked against the video itself: it's sampled about once a second (in
+   the background, so the app doesn't wait), only the part of the picture
+   behind the lyrics (or the backing line) counts, the **Dim** setting is
+   applied first, and a warning says when in the song the words would be
+   hard to read. Short flashes don't count, and with **Text outline** on
+   there's nothing to warn about. Every built-in preset passes (Abyssal's upcoming
    colors were brightened just enough - same hues, still dark and moody -
    to read on a TV across a room); the Classic look now has Duet sing in sky blue rather than orange, which
    is hard to tell from Male's yellow with red-green color blindness.
@@ -313,8 +319,9 @@ app - as long as it still exists, and **Choose folder…** opens there.
     whole thing to fit inside the frame instead, adding letterbox/pillarbox
     bars (in the current Background color) rather than cropping anything.
     Shows up in the live preview and the **MP4 video export** (a background
-    video is decoded and fit frame-by-frame, looping if it's shorter than
-    the song); the live preview shows a single representative frame from a
+    video is decoded and fit frame-by-frame, repeating if it's shorter
+    than the song; if the clip fades in from black, the song starts with
+    that fade-in and each repeat starts just after it); the live preview shows a single representative frame from a
     video background rather than true playback. The `.cdg` export always
     uses the flat color instead - it's a fixed 300x216, 16-color format
     with no room for real images.
@@ -324,7 +331,10 @@ app - as long as it still exists, and **Choose folder…** opens there.
     **LRC/UltraStar lyrics files** (see below) - any combination, from one
     dialog with one shared progress bar, after a quick pre-export
     checklist. Several saved projects can be exported in one go with
-    **Batch export**.
+    **Batch export**. **Cancel export**, next to the progress bar, stops
+    it part-way (even in the middle of a video or vocal removal): files
+    it already finished are kept and listed, and the one it was working on
+    is deleted.
 
 Along the way: **Ctrl+Z/Ctrl+Shift+Z** undo/redo almost anything (tapping,
 nudging, dragging, auto-align, parsing), so there's no need to be careful

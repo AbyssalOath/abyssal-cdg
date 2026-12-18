@@ -179,10 +179,13 @@ impl MdxSeparator {
     /// the slow part of this feature (many chunked model inference calls),
     /// so this is a meaningful progress signal, unlike a single fixed
     /// pass/fail like the old Python shell-out gave.
+    /// Stops between model passes with [`crate::cancel::Cancelled`] once
+    /// `cancel` is set.
     pub fn separate(
         &mut self,
         mix: &[Vec<f32>; 2],
         mut on_progress: impl FnMut(f32),
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<Separated> {
         let len = mix[0].len();
         assert_eq!(mix[1].len(), len, "left/right channel length mismatch");
@@ -201,7 +204,7 @@ impl MdxSeparator {
             mix[1].iter().map(|v| v * scale).collect(),
         ];
 
-        let demixed = self.demix(&norm_mix, &mut on_progress)?;
+        let demixed = self.demix(&norm_mix, &mut on_progress, cancel)?;
         // Rescale the (normalized-input) demix output back up to the
         // original scale - matches `source = self.demix(mix) * peak`.
         let primary: [Vec<f32>; 2] = [
@@ -250,6 +253,7 @@ impl MdxSeparator {
         &mut self,
         mix: &[Vec<f32>; 2],
         on_progress: &mut impl FnMut(f32),
+        cancel: &std::sync::atomic::AtomicBool,
     ) -> Result<[Vec<f32>; 2]> {
         let trim = self.params.n_fft / 2;
         let chunk_size = HOP_LENGTH * (self.params.segment_size - 1);
@@ -281,6 +285,7 @@ impl MdxSeparator {
                 chunk[ch][..actual_len].copy_from_slice(&padded[ch][start..end]);
             }
 
+            crate::cancel::check(cancel)?;
             let tar = self.run_model(&chunk)?;
 
             for ch in 0..2 {

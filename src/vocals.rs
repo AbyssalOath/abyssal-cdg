@@ -70,10 +70,12 @@ pub fn separate(
     separator: &mut MdxSeparator,
     input_path: &Path,
     on_progress: impl FnMut(f32),
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<Separation> {
     let mix = load_stereo_44100(input_path)?;
+    crate::cancel::check(cancel)?;
     let result = separator
-        .separate(&mix, on_progress)
+        .separate(&mix, on_progress, cancel)
         .context("vocal separation failed")?;
     Ok(Separation {
         sample_rate: MODEL_SAMPLE_RATE,
@@ -101,7 +103,9 @@ pub fn separate_vocals_to_temp_wav(
     on_progress: impl FnMut(f32),
 ) -> Result<PathBuf> {
     let mut separator = load_separator_with_model(model)?;
-    let separation = separate(&mut separator, input_path, on_progress)?;
+    // Auto-align has no Cancel button: nothing ever sets this.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let separation = separate(&mut separator, input_path, on_progress, &never)?;
     let tmp_path = std::env::temp_dir().join(format!(
         "abyssal-cdg-align-vocals-{}.wav",
         std::process::id()
@@ -550,9 +554,12 @@ mod tests {
         eprintln!("keeping original vocals over {:?}", ranges.as_slice());
 
         let mut separator = load_separator().expect("model should load");
-        let sep = separate(&mut separator, &audio, |p| {
-            eprint!("\rseparating: {:.0}%", p * 100.0)
-        })
+        let sep = separate(
+            &mut separator,
+            &audio,
+            |p| eprint!("\rseparating: {:.0}%", p * 100.0),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
         .expect("separation should succeed");
         eprintln!();
 
@@ -709,7 +716,11 @@ mod tests {
         let mut separator = load_separator().expect("model should load");
         let mix = [left.clone(), right.clone()];
         let result = separator
-            .separate(&mix, |p| eprintln!("progress: {:.1}%", p * 100.0))
+            .separate(
+                &mix,
+                |p| eprintln!("progress: {:.1}%", p * 100.0),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
             .expect("separation should succeed");
 
         assert_eq!(result.instrumental[0].len(), n);
