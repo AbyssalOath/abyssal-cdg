@@ -14,7 +14,9 @@ use super::phones::{Phones, Rules};
 use super::player::{self, Player, PlayerEvent};
 use super::reactions::Tally;
 use super::recap::{self, Recap};
-use super::rotation::{EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style};
+use super::rotation::{
+    Celebrate, EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style,
+};
 use super::screen_window::{OwnedCodes, ScreenShare, ScreenView};
 use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs};
 use super::shortcuts::{self, Shortcut, Shortcuts};
@@ -140,6 +142,9 @@ pub struct Night {
     pub nights_changed: bool,
     /// The crowd's card, for a few seconds after a song.
     card: Option<CheerCard>,
+    /// Picking someone at random: the spin on the singer screen (see
+    /// `wheel.rs`), until the host closes it.
+    pick: Option<PickRun>,
     /// N was pressed during this song, and when: again soon after means
     /// the next singer (see [`Self::shortcut`]).
     skip_asked: Option<(EntryId, Instant)>,
@@ -196,6 +201,18 @@ pub struct Night {
 /// Fade steps never jump more than this per frame (a stalled frame
 /// shouldn't cut the music dead).
 const MAX_FADE_STEP: f32 = 0.25;
+
+/// A spin on the singer screen.
+struct PickRun {
+    spin: super::wheel::Spin,
+    heading: String,
+    /// Picked before this spin, shown under it.
+    picked: Vec<String>,
+    started: Instant,
+    /// Its ticks are playing (the picture follows their clock); without
+    /// sound, it follows the wall clock.
+    sound: bool,
+}
 
 /// Who the crowd's card is for.
 struct CheerCard {
@@ -278,6 +295,7 @@ impl Night {
             tally_for: None,
             nights_changed: false,
             card: None,
+            pick: None,
             skip_asked: None,
             keys: Shortcuts::default(),
             tap_test: None,
@@ -854,6 +872,80 @@ impl Night {
         }
     }
 
+    // ---- picking someone at random ------------------------------------------
+
+    /// Who's here to be picked: the singers in rotation order, without
+    /// anyone who's away.
+    pub fn pick_candidates(&self) -> Vec<String> {
+        self.show
+            .rotation_order()
+            .into_iter()
+            .filter_map(|id| self.show.singer(id))
+            .filter(|s| !s.away)
+            .map(|s| s.name.clone())
+            .collect()
+    }
+
+    /// A spin can take the singer screen: no song playing or loading.
+    pub fn can_pick(&self) -> bool {
+        self.playing.is_none()
+    }
+
+    /// Spins `names` on the singer screen and returns who it'll land on
+    /// (decided now). Any countdown to the next singer waits until it's
+    /// closed. `None` with no names, or while a song plays.
+    pub fn start_pick(
+        &mut self,
+        names: Vec<String>,
+        heading: String,
+        picked: Vec<String>,
+    ) -> Option<String> {
+        if names.is_empty() || !self.can_pick() {
+            return None;
+        }
+        let spin = super::wheel::Spin::new(names);
+        let winner = spin.names[spin.winner].clone();
+        self.countdown = None;
+        let sound = match self.player.effect_play(spin.ticks(), super::wheel::RATE) {
+            Ok(()) => true,
+            Err(e) => {
+                self.warn(format!("The wheel spins without its ticks: {e}"));
+                false
+            }
+        };
+        self.pick = Some(PickRun {
+            spin,
+            heading,
+            picked,
+            started: Instant::now(),
+            sound,
+        });
+        Some(winner)
+    }
+
+    /// Seconds into the spin, as the screen shows it: the ticks' own clock
+    /// (so the two match), held back by the screen delay like a song.
+    fn pick_t(&self, run: &PickRun) -> f64 {
+        let delay = self.player.screen_delay();
+        let clock = match self.player.effect_position() {
+            Some(p) if run.sound => p,
+            _ => run.started.elapsed().as_secs_f64(),
+        };
+        (clock - delay).max(0.0)
+    }
+
+    /// The spin on screen: `Some(true)` once it has stopped.
+    pub fn pick_landed(&self) -> Option<bool> {
+        self.pick.as_ref().map(|r| r.spin.done(self.pick_t(r)))
+    }
+
+    /// Takes the spin off the singer screen.
+    pub fn end_pick(&mut self) {
+        if self.pick.take().is_some() {
+            self.player.effect_stop();
+        }
+    }
+
     /// Everyone, for the library's "Queue for…" menu.
     pub fn singer_names(&self) -> Vec<(SingerId, String)> {
         self.show
@@ -926,8 +1018,18 @@ impl Night {
         // Nothing playing and someone's up (the first song of the night, or
         // someone joined while the music played): count down as after a
         // song.
+        // A song started (from the keyboard, say): the spin is over.
+        if self.playing.is_some() {
+            self.end_pick();
+        }
+        if let Some(run) = &self.pick {
+            if !run.spin.done(self.pick_t(run)) {
+                ctx.request_repaint();
+            }
+        }
         if let Some(secs) = self.show.options.auto_advance_secs {
             if has_next
+                && self.pick.is_none()
                 && self.hold.is_none()
                 && self.countdown.is_none()
                 && self.playing.is_none()
@@ -1277,6 +1379,22 @@ impl Night {
         [Some(t.singer), partner].into_iter().flatten().collect()
     }
 
+    /// Birthdays and first times among `singers`, for their "Up next"
+    /// screen. A first time shows only before their first song: while
+    /// they're next with none sung, or while it loads.
+    fn cheers_for(&self, singers: &[SingerId]) -> Vec<(Celebrate, String)> {
+        let loading = self.playing.is_some();
+        singers
+            .iter()
+            .filter_map(|&id| self.show.singer(id))
+            .filter_map(|s| {
+                let c = s.celebrate?;
+                let first_turn = if loading { s.sung <= 1 } else { s.sung == 0 };
+                (c == Celebrate::Birthday || first_turn).then(|| (c, s.name.clone()))
+            })
+            .collect()
+    }
+
     /// What the singer screen shows now.
     fn screen_view(&self) -> ScreenView {
         if self.playing.is_some() && !self.karaoke_loading() {
@@ -1292,6 +1410,14 @@ impl Night {
                 intro: self.player.position() < LABELS_SECS,
             };
         }
+        if let Some(run) = self.pick.as_ref().filter(|_| self.playing.is_none()) {
+            return ScreenView::Pick {
+                spin: run.spin.clone(),
+                t: self.pick_t(run),
+                heading: run.heading.clone(),
+                picked: run.picked.clone(),
+            };
+        }
         if let Some(c) = self.card.as_ref().filter(|_| self.playing.is_none()) {
             return ScreenView::Cheers {
                 singer: c.name.clone(),
@@ -1301,15 +1427,24 @@ impl Night {
             };
         }
         // Loading the current song, or between songs: who's up.
-        let (entry, singer) = match self.show.current() {
-            Some(c) if self.playing.is_some() => (Some(&c.entry), self.show.current_names()),
+        let (entry, singer, who) = match self.show.current() {
+            Some(c) if self.playing.is_some() => (
+                Some(&c.entry),
+                self.show.current_names(),
+                [Some(c.singer), c.partner],
+            ),
             _ => match self.show.next() {
-                Some(t) => (self.show.entry(t.entry), self.show.turn_names(&t)),
-                None => (None, String::new()),
+                Some(t) => {
+                    let e = self.show.entry(t.entry);
+                    let partner = e.and_then(|e| self.show.partner(e));
+                    (e, self.show.turn_names(&t), [Some(t.singer), partner])
+                }
+                None => (None, String::new(), [None, None]),
             },
         };
         match entry {
             Some(e) if !singer.is_empty() => ScreenView::UpNext {
+                cheers: self.cheers_for(&who.into_iter().flatten().collect::<Vec<_>>()),
                 singer,
                 photos: self.up_next_photos.clone(),
                 title: e.song.title.clone(),
@@ -2692,7 +2827,13 @@ impl Night {
                     } else {
                         ""
                     };
-                    let mut name = RichText::new(format!("{arrow} {}{phone}", s.name)).strong();
+                    let party = match s.celebrate {
+                        Some(Celebrate::Birthday) => " 🎂",
+                        Some(Celebrate::FirstTime) if s.sung == 0 => " ⭐",
+                        _ => "",
+                    };
+                    let mut name =
+                        RichText::new(format!("{arrow} {}{phone}{party}", s.name)).strong();
                     if s.away {
                         name = name.weak();
                     }
@@ -2763,6 +2904,33 @@ impl Night {
                         }));
                         ui.close();
                     }
+                    ui.separator();
+                    let now = s.celebrate;
+                    for (c, label, hover) in [
+                        (
+                            Some(Celebrate::Birthday),
+                            "🎂 Birthday",
+                            "A \"Happy birthday\" ribbon and confetti on their Up next screen, every turn tonight.",
+                        ),
+                        (
+                            Some(Celebrate::FirstTime),
+                            "⭐ First time",
+                            "A \"first time up\" ribbon and confetti on their Up next screen, before their first song.",
+                        ),
+                        (None, "Nothing to celebrate", "No ribbon or confetti."),
+                    ] {
+                        if ui
+                            .radio(now == c, label)
+                            .on_hover_text(hover)
+                            .clicked()
+                        {
+                            action = Some(Box::new(move |n: &mut Night| {
+                                let _ = n.show.set_celebrate(id, c);
+                            }));
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
                     if ui.button("✏ Rename…").clicked() {
                         self.rename = Some(RenameDialog {
                             singer: id,
@@ -3137,6 +3305,58 @@ mod tests {
         assert_eq!(back.show, n.show);
     }
 
+    /// The wheel: only between songs, never for away singers, it holds
+    /// off the countdown to the next singer, and leaves the rotation as it
+    /// was.
+    #[test]
+    fn the_wheel_waits_its_turn_and_leaves_the_rotation_alone() {
+        let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
+        let ctx = egui::Context::default();
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let a = n.show.add_singer("Alex").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        let c = n.show.add_singer("Cy").unwrap();
+        n.show.set_away(c, true).unwrap();
+        for s in [a, b] {
+            n.queue_by_id(s, Path::new("/nope/a.mp4"), &idx);
+        }
+        assert_eq!(n.pick_candidates(), ["Alex", "Bo"]);
+        n.show.options.auto_advance_secs = Some(30);
+        let before = n.show.clone();
+
+        let winner = n
+            .start_pick(n.pick_candidates(), "Who?".into(), vec![])
+            .expect("between songs");
+        assert!(["Alex", "Bo"].contains(&winner.as_str()));
+        match n.screen_view() {
+            ScreenView::Pick { spin, heading, .. } => {
+                assert_eq!(heading, "Who?");
+                assert_eq!(spin.names[spin.winner], winner);
+            }
+            _ => panic!("the wheel should be on the screen"),
+        }
+        assert_eq!(n.pick_landed(), Some(false));
+        // Someone's up and auto-advance is on, but no countdown meanwhile.
+        n.logic(&ctx, &idx, true);
+        assert!(n.countdown.is_none());
+        assert_eq!(n.show.rotation_order(), before.rotation_order());
+        assert_eq!(n.show.next(), before.next());
+
+        n.end_pick();
+        assert!(n.pick_landed().is_none());
+        assert!(!matches!(n.screen_view(), ScreenView::Pick { .. }));
+        n.logic(&ctx, &idx, true);
+        assert!(n.countdown.is_some(), "back to normal once it's closed");
+
+        // No spinning over a song.
+        n.start_next(&idx);
+        assert!(!n.can_pick());
+        assert!(n
+            .start_pick(vec!["Alex".into()], String::new(), vec![])
+            .is_none());
+        assert!(n.start_pick(vec![], String::new(), vec![]).is_none());
+    }
+
     #[test]
     fn n_starts_the_next_singer_but_asks_during_a_song() {
         let idx = index_with(&[("A", "B", Path::new("/nope/a.mp4"))]);
@@ -3285,6 +3505,54 @@ mod tests {
     /// When a song ends and someone's up, auto-advance shows who's up for
     /// a few seconds and then starts them, or straight away with 0; with
     /// Auto off, it waits for the host.
+    /// A birthday shows on every turn, a first time only before their
+    /// first song; nobody else gets a ribbon.
+    #[test]
+    fn birthdays_every_turn_first_times_once() {
+        let d = TempDir::new("night-celebrate");
+        let a_file = d.file("A - One.mp4", b"x");
+        let b_file = d.file("B - Two.mp4", b"x");
+        let idx = index_with(&[("A", "One", &a_file), ("B", "Two", &b_file)]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        n.show.options.auto_advance_secs = None;
+        let a = n.show.add_singer("Ann").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        let c = n.show.add_singer("Cy").unwrap();
+        for _ in 0..2 {
+            n.queue_by_id(a, &a_file, &idx);
+            n.queue_by_id(b, &b_file, &idx);
+            n.queue_by_id(c, &a_file, &idx);
+        }
+        n.show.set_celebrate(a, Some(Celebrate::Birthday)).unwrap();
+        n.show.set_celebrate(b, Some(Celebrate::FirstTime)).unwrap();
+        let cheers = |n: &Night| match n.screen_view() {
+            ScreenView::UpNext { singer, cheers, .. } => (singer, cheers),
+            _ => panic!("not the up next screen"),
+        };
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            seen.push(cheers(&n));
+            n.start_next(&idx);
+            n.song_ended(&idx);
+        }
+        let bday = vec![(Celebrate::Birthday, "Ann".to_string())];
+        let first = vec![(Celebrate::FirstTime, "Bo".to_string())];
+        assert_eq!(
+            seen,
+            vec![
+                ("Ann".to_string(), bday.clone()),
+                ("Bo".to_string(), first),
+                ("Cy".to_string(), vec![]),
+                ("Ann".to_string(), bday),
+                ("Bo".to_string(), vec![]),
+                ("Cy".to_string(), vec![]),
+            ]
+        );
+        // Cleared: nothing.
+        n.show.set_celebrate(a, None).unwrap();
+        assert!(n.show.singer(a).unwrap().celebrate.is_none());
+    }
+
     #[test]
     fn the_next_singer_starts_straight_after_a_song() {
         let d = TempDir::new("night-gap");

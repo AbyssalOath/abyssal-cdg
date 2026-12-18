@@ -32,6 +32,8 @@ pub enum Screen<'a> {
         artist: &'a str,
         /// Seconds until it starts by itself.
         countdown: Option<u32>,
+        /// A birthday or first time to celebrate (see `celebrate.rs`).
+        cheers: &'a super::celebrate::Cheers,
     },
     /// A song just ended: the crowd's cheers for it.
     Cheers {
@@ -46,6 +48,8 @@ pub enum Screen<'a> {
         next: &'a [String],
         music: Option<&'a str>,
     },
+    /// Picking someone at random: the wheel (or reel) of names.
+    Pick(super::wheel::View<'a>),
 }
 
 /// The small labels during a song, if the host wants them.
@@ -118,7 +122,8 @@ impl Look<'_> {
         match screen {
             Screen::Idle { .. } => true,
             Screen::UpNext { .. } | Screen::Cheers { .. } => self.between_singers,
-            Screen::Picture { .. } => false,
+            // The wheel has the screen to itself.
+            Screen::Picture { .. } | Screen::Pick(_) => false,
         }
     }
 
@@ -245,7 +250,12 @@ pub fn draw(
     } else {
         Color32::GRAY
     };
-    let cards_show = codes.during_songs || !matches!(screen, Screen::Picture { .. });
+    let cards_show = match screen {
+        Screen::Picture { .. } => codes.during_songs,
+        // Nothing in the corners over the wheel.
+        Screen::Pick(_) => false,
+        _ => true,
+    };
     let mut taken = Vec::new();
     if cards_show {
         taken = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, 0.0).0;
@@ -291,7 +301,14 @@ pub fn draw(
             title,
             artist,
             countdown,
+            cheers,
         } => {
+            if !cheers.is_empty() {
+                // Behind everything else, on a clock that keeps running.
+                let t = painter.ctx().input(|i| i.time);
+                super::celebrate::draw_confetti(painter, rect, t);
+                text |= super::celebrate::draw_banner(painter, rect, cheers);
+            }
             // With a photo, it goes on top and the text moves down.
             let left = c.x - h * photos_width(photos.len()) / 2.0;
             for (i, tex) in photos.iter().enumerate() {
@@ -368,6 +385,7 @@ pub fn draw(
             tally,
             phones,
         } => text |= reactions::draw_card(painter, rect, singer, song, tally, *phones),
+        Screen::Pick(view) => text |= super::wheel::draw(painter, rect, view),
         Screen::Idle { next, music } => {
             if !look.title.is_empty() {
                 let at = c - egui::vec2(0.0, h * 0.28);
@@ -691,6 +709,30 @@ mod tests {
         n
     }
 
+    /// The wheel and the reel draw their names, the winner once stopped,
+    /// and what was picked before.
+    #[test]
+    fn draws_the_wheel_and_the_reel() {
+        use super::super::wheel::{Spin, View, WHEEL_MAX};
+        for n in [3, WHEEL_MAX + 4] {
+            let names: Vec<String> = (1..=n).map(|i| format!("Name {i}")).collect();
+            let spin = Spin::new(names);
+            let picked = vec!["Earlier".to_string()];
+            let view = |t| View {
+                spin: &spin,
+                t,
+                heading: "Who?",
+                picked: &picked,
+            };
+            let moving = shapes_for(&Screen::Pick(view(1.0)));
+            let stopped = shapes_for(&Screen::Pick(view(spin.secs + 1.0)));
+            // The heading, the picked line, and names (all of a wheel's).
+            assert!(moving >= 2 + n.min(5), "n={n}: {moving}");
+            // Stopped: the winner's name too.
+            assert_eq!(stopped, moving + 1, "n={n}");
+        }
+    }
+
     #[test]
     fn draws_every_screen() {
         assert_eq!(
@@ -714,8 +756,23 @@ mod tests {
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
+            cheers: &[],
         };
         assert_eq!(shapes_for(&up), 5);
+        // A birthday adds the ribbon and its confetti behind.
+        let bday = [(
+            super::super::rotation::Celebrate::Birthday,
+            "Alex".to_string(),
+        )];
+        let party = Screen::UpNext {
+            singer: "Alex",
+            photos: &[],
+            title: "Africa",
+            artist: "Toto",
+            countdown: Some(5),
+            cheers: &bday,
+        };
+        assert_eq!(shapes_for(&party), 6, "the ribbon's words too");
         // A duet's photos: the same text, all of it still on the screen,
         // however long the names.
         let ctx = egui::Context::default();
@@ -732,6 +789,7 @@ mod tests {
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
+            cheers: &[],
         };
         assert_eq!(shapes_for(&up), 5);
         let screen = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 360.0));
@@ -834,6 +892,7 @@ mod tests {
             title: "Africa",
             artist: "Toto",
             countdown: None,
+            cheers: &[],
         };
         for corner in [Corner::TopRight, Corner::TopLeft] {
             let codes = Codes {
@@ -962,6 +1021,7 @@ mod tests {
             title: "Africa",
             artist: "Toto",
             countdown: Some(5),
+            cheers: &[],
         };
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
         let band = line_band(rect, &Look::plain());

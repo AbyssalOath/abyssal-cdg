@@ -85,7 +85,8 @@ pub struct PhonePrefs {
     pub photos: bool,
     /// The phones' Line-up shows what everyone is singing, not only who.
     pub lineup_songs: bool,
-    /// Phones show the songs popular tonight. Added in 0.4.4.
+    /// Phones show the songs popular tonight. Added in 0.4.4; off by
+    /// default since 0.5.0.
     pub popular: bool,
     /// Guests can ask each other to sing a song together.
     pub duets: bool,
@@ -232,7 +233,7 @@ impl Default for PhonePrefs {
             qr: QrLook::default(),
             photos: true,
             lineup_songs: true,
-            popular: true,
+            popular: false,
             duets: true,
             reactions: true,
             crowd_card: false,

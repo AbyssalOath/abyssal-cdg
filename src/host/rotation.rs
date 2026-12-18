@@ -93,6 +93,19 @@ pub struct Singer {
     /// The key and tempo they sing songs in, where not the original.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub adjusts: Vec<SongAdjust>,
+    /// Something to celebrate on their "Up next" screen (the host's
+    /// choice, for tonight). Added in 0.5.0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub celebrate: Option<Celebrate>,
+}
+
+/// What the singer screen celebrates when someone's up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Celebrate {
+    /// Every turn tonight.
+    Birthday,
+    /// Their first turn only.
+    FirstTime,
 }
 
 /// A singer's key and tempo for one song.
@@ -758,6 +771,7 @@ impl Show {
             last_turn: None,
             joined,
             adjusts: Vec::new(),
+            celebrate: None,
         });
         Ok(id)
     }
@@ -851,6 +865,20 @@ impl Show {
     pub fn set_away(&mut self, id: SingerId, away: bool) -> Result<(), ShowError> {
         self.singer_mut(id).ok_or(ShowError::NoSuchSinger)?.away = away;
         self.restart_wait(id);
+        self.tick();
+        Ok(())
+    }
+
+    /// Marks a singer's birthday or first time, or clears it. Doesn't
+    /// change their place.
+    pub fn set_celebrate(
+        &mut self,
+        id: SingerId,
+        celebrate: Option<Celebrate>,
+    ) -> Result<(), ShowError> {
+        self.singer_mut(id)
+            .ok_or(ShowError::NoSuchSinger)?
+            .celebrate = celebrate;
         self.tick();
         Ok(())
     }

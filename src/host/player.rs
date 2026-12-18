@@ -601,6 +601,9 @@ pub struct Player {
     fading: Option<Fading>,
     /// The tap-along test's clicks (`tap_test.rs`).
     clicks: Option<Sink>,
+    /// A sound effect over everything else: the wheel's ticks
+    /// (`wheel.rs`).
+    effect: Option<Sink>,
 }
 
 impl Default for Player {
@@ -629,6 +632,7 @@ impl Default for Player {
             music: None,
             fading: None,
             clicks: None,
+            effect: None,
         }
     }
 }
@@ -845,6 +849,7 @@ impl Player {
         // Background music moves on to a new track on the new device.
         self.music = None;
         self.clicks = None;
+        self.effect = None;
         self.output = None;
         self.open_output()?;
         if let (Some((_, ch, rate)), Some(audio)) =
@@ -1031,6 +1036,40 @@ impl Player {
             .as_ref()
             .filter(|s| !s.empty())
             .map(|s| s.get_pos().as_secs_f64())
+    }
+
+    // ---- sound effects -------------------------------------------------
+
+    /// Plays `pcm` (mono, at `rate`) over whatever else is playing, at the
+    /// main volume. Replaces an effect still playing.
+    pub fn effect_play(&mut self, pcm: Vec<i16>, rate: u32) -> Result<(), String> {
+        self.effect = None;
+        self.open_output()?;
+        let (_, handle) = self.output.as_ref().expect("opened");
+        let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
+        sink.set_volume(self.volume);
+        sink.append(SamplesBuffer::new(1, rate, pcm));
+        self.effect = Some(sink);
+        Ok(())
+    }
+
+    /// Seconds into the effect, while it plays: the clock the wheel's
+    /// picture follows, so it matches the ticks.
+    pub fn effect_position(&self) -> Option<f64> {
+        self.effect
+            .as_ref()
+            .filter(|s| !s.empty())
+            .map(|s| s.get_pos().as_secs_f64())
+    }
+
+    pub fn effect_stop(&mut self) {
+        self.effect = None;
+    }
+
+    /// How far the picture runs behind the sound (see
+    /// [`Self::set_screen_delay`]), in seconds.
+    pub fn screen_delay(&self) -> f64 {
+        self.feed.state().delay
     }
 
     // ---- background music ----------------------------------------------

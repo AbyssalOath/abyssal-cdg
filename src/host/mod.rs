@@ -27,6 +27,7 @@
 pub mod asks;
 pub mod asks_ui;
 pub mod cache;
+pub mod celebrate;
 pub mod cloudflare;
 pub mod display;
 pub mod e2e;
@@ -44,6 +45,7 @@ pub mod pdf;
 pub mod phones;
 pub mod phones_ui;
 pub mod photos;
+pub mod pick_ui;
 pub mod player;
 pub mod protocol;
 pub mod qr;
@@ -62,6 +64,7 @@ pub mod store;
 pub mod tap_test;
 pub mod to_editor;
 pub mod ui;
+pub mod wheel;
 pub mod worker;
 pub mod zipread;
 
@@ -108,6 +111,7 @@ pub struct HostState {
     phones_win: phones_ui::PhonesWindow,
     requests_win: asks_ui::RequestsWindow,
     recap_win: recap_ui::RecapWindow,
+    pick_win: pick_ui::PickWindow,
     /// The editor's recent projects, read when the Host screen opens, for
     /// "Open in the editor" (`to_editor.rs`).
     projects: Vec<to_editor::KnownProject>,
@@ -137,6 +141,7 @@ impl HostState {
             phones_win: Default::default(),
             requests_win: Default::default(),
             recap_win: Default::default(),
+            pick_win: Default::default(),
             projects: Vec::new(),
             requests: Vec::new(),
         }
@@ -371,6 +376,7 @@ impl HostState {
                     self.phones_win.button(ui, n);
                     self.requests_win.button(ui, &n.asks);
                     self.recap_win.button(ui, n);
+                    self.pick_win.button(ui);
                 }
                 ui.label(egui::RichText::new("⌨ Shortcuts").weak())
                     .on_hover_text(shortcuts::HELP);
@@ -418,6 +424,7 @@ impl HostState {
             self.requests_win.ui(ui.ctx(), &mut n.asks, asks_on);
             let room = &self.settings.songbook.title;
             self.recap_win.ui(ui.ctx(), n, room);
+            self.pick_win.ui(ui.ctx(), n);
             if self.phones_win.ui(ui.ctx(), n, &mut self.settings.phones)
                 && !ui.ctx().input(|i| i.pointer.any_down())
             {

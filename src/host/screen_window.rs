@@ -76,6 +76,8 @@ pub enum ScreenView {
         artist: String,
         /// When the song starts by itself.
         starts_at: Option<Instant>,
+        /// A birthday or first time to celebrate.
+        cheers: Vec<(super::rotation::Celebrate, String)>,
     },
     Cheers {
         singer: String,
@@ -86,6 +88,14 @@ pub enum ScreenView {
     Idle {
         next: Vec<String>,
         music: Option<String>,
+    },
+    /// Picking someone at random (see `wheel.rs`).
+    Pick {
+        spin: super::wheel::Spin,
+        /// Seconds into the spin.
+        t: f64,
+        heading: String,
+        picked: Vec<String>,
     },
 }
 
@@ -254,6 +264,9 @@ impl ScreenShare {
         // or a countdown. Otherwise the night asks when something changes.
         match &st.view {
             ScreenView::Picture { .. } => ctx.request_repaint(),
+            // The confetti falls.
+            ScreenView::UpNext { cheers, .. } if !cheers.is_empty() => ctx.request_repaint(),
+            ScreenView::Pick { spin, t, .. } if !spin.done(*t) => ctx.request_repaint(),
             _ if st.scroller.is_on() => ctx.request_repaint(),
             ScreenView::UpNext {
                 starts_at: Some(_), ..
@@ -309,7 +322,9 @@ impl ScreenState {
                 title,
                 artist,
                 starts_at,
+                cheers,
             } => Screen::UpNext {
+                cheers,
                 singer,
                 photos,
                 title,
@@ -335,6 +350,17 @@ impl ScreenState {
                 next,
                 music: music.as_deref(),
             },
+            ScreenView::Pick {
+                spin,
+                t,
+                heading,
+                picked,
+            } => Screen::Pick(super::wheel::View {
+                spin,
+                t: *t,
+                heading,
+                picked,
+            }),
         };
         let codes = self.codes.borrowed();
         let look = self.look.borrowed(self.line.is_some());

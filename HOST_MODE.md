@@ -200,6 +200,23 @@ start the next one now). A song stopped or skipped fades out over a few
 seconds ([Sound and video](#sound-and-video) sets how many). **▶ Play it again** replays a song from the
 "Already sung tonight" list.
 
+### Birthdays and first-timers
+
+Right-click a singer and choose **🎂 Birthday** or **⭐ First time**. When
+they're up, their **Up next** screen gets a gold ribbon across the top
+("Happy birthday, Ann!" or "Bo's first time up! Make some noise!") and
+confetti falling behind it.
+
+- A birthday shows on every one of their turns tonight. A first time shows
+  only until they've sung their first song.
+- The list of singers shows 🎂 or ⭐ next to their name, so you can see who
+  you marked.
+- In a duet, both singers' names go on the same ribbon.
+- **Nothing to celebrate** takes the mark off. **🌙 New night…** clears it
+  along with the rest of the night.
+- It's only on the singer screen, never on phones. Nothing changes during
+  the song itself.
+
 ### Duets
 
 Right-click a queued song and choose **🎤 Sing with…** to add a second
@@ -341,6 +358,32 @@ recap. Songs sung before 0.4.8 have no times or cheers.
 
 Recaps stay on your computer, singers' names included, also when you
 close the phone room and forget its guests.
+
+### Picking someone at random
+
+**🎡 Pick**, at the top of the Host screen, spins a wheel of names on the
+singer screen: it slows down and ticks as each name passes the pointer,
+then shows who it landed on. For "who sings next?", door prizes, dares, or
+a gift draw.
+
+- **Names**: everyone in tonight's rotation, except singers marked away.
+  Untick anyone to leave them off, and add people who aren't singing.
+- **Numbers (gift draw)**: the numbers 1 to whatever you choose. Give
+  everyone a number and spin once per person for the order: no basket
+  needed.
+- **Leave out who's been picked** (on at first): each spin skips everyone
+  picked so far, which the singer screen lists under the wheel. **Start
+  over** clears the list.
+- Change **On the screen** for your own heading.
+- More than 16 names don't fit on a wheel: they go on a reel that scrolls
+  and stops on one instead.
+
+Who wins is decided at random when you press **Spin**; the wheel then
+lands on them, never on the line between two. The ticks play on your
+speakers, in step with the wheel (and with your screen delay, if you set
+one). The wheel stays on the singer screen until you press **Done** or
+close the window. It works between songs only, it holds off the countdown
+to the next singer while it's up, and it never changes the rotation.
 
 ## The singer screen
 
@@ -563,10 +606,10 @@ On their phone, a guest:
   favorites** on a song), and find them again under **My favorite
   songs** above the letters. Your app keeps them, so they're there on
   another phone too;
-- can tap **Surprise me** for a random song, or look at **Popular
-  tonight**: the songs sung most tonight (and the ones waiting in line,
-  when the line-up shows songs). Untick **Show guests what's popular
-  tonight** to hide it;
+- can tap **Surprise me** for a random song, or, if you tick **Show
+  guests what's popular tonight**, look at **Popular tonight**: the
+  songs sung most tonight (and the ones waiting in line, when the
+  line-up shows songs). It's off unless you turn it on;
 - adds songs, reorders or removes their own, and can say they're
   taking a break. A song can carry a short note for you ("key down 2",
   "it's for Sarah's birthday"): it shows with the song in your rotation
