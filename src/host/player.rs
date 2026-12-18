@@ -870,6 +870,12 @@ impl Player {
         if self.output.is_some() {
             return Ok(());
         }
+        // Tests never open the computer's sound output: on a machine with no
+        // sound device (Windows CI) the audio library can crash the whole
+        // test run instead of returning an error.
+        if cfg!(test) {
+            return Err("No sound output in tests".into());
+        }
         use rodio::cpal::traits::{DeviceTrait, HostTrait};
         let opened = match &self.device {
             Some(name) => {
