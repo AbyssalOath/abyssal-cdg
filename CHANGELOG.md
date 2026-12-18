@@ -7,6 +7,51 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+- Host mode: birthdays and first-timers. Right-click a singer and choose
+  **🎂 Birthday** or **⭐ First time**. Their **Up next** screen then gets a
+  gold ribbon ("Happy birthday, Ann!" or "Bo's first time up! Make some
+  noise!") and falling confetti. A birthday shows on every turn that night
+  and a first time only before their first song. The list of singers shows
+  who's marked.
+- Host mode: **🎡 Pick** someone at random. A wheel of names spins on the
+  singer screen and ticks to a stop, for "who sings next?", door prizes,
+  dares or a gift draw (numbers 1 to N). It leaves out singers who are away
+  and, unless you untick it, anyone already picked, so spinning again goes
+  on down the list. More than 16 names go on a scrolling reel instead. The
+  ticks are made by the app and follow the wheel exactly. Between songs
+  only; it never changes the rotation.
+- Export: **Cancel export**, next to the progress bar. It stops the export
+  part-way, including in the middle of a video or of vocal removal, and in
+  a batch export. Files it already finished are kept and listed; the one it
+  was working on is deleted.
+- Colors: a warning when the lyrics would be hard to read over a background
+  video, saying when in the song (for example "Male sung text may be hard
+  to read over the background video at 0:12-0:20"). It also shows in the
+  export checklist. The app samples the video about once a second in the
+  background, looks only at the part of the picture behind the lyrics, and
+  takes the Dim setting into account. With **Text outline** on, it doesn't
+  warn, as the outline keeps the words readable.
+
+### Fixed
+- Video export: a background video shorter than the song no longer goes
+  black for a second each time it repeats. If the clip fades in from
+  black, the song still opens with that fade-in, but each repeat now starts
+  just after it.
+
+### Changed
+- Video export: ffmpeg's messages are read as they come instead of at the
+  end, and it no longer prints a progress line nobody sees. With an older,
+  single-threaded ffmpeg, a long export could otherwise have stopped
+  part-way. The app's own ffmpeg wasn't affected.
+- Host mode: **Popular tonight** on the phones is now off by default. At a
+  house party most songs are sung once, so the list mostly repeated what
+  was just on the screen. Turn it on in ⚙ Host settings → 📱 Phones →
+  **Show guests what's popular tonight**. If you've used Host mode before,
+  your saved setting stays as it was.
+
 ## [0.4.9] - 2026-12-16
 
 ### Added

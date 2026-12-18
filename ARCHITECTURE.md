@@ -145,7 +145,14 @@ video.rs     The "video renderer": an independent RGB24 frame renderer (via
              frame (BACKING_LANE_Y), smaller, with its own wipe - the live preview
              mirrors it. `VideoStyle` (16:9 or 9:16, lyric size, outline/shadow,
              audio fade) is saved per project; sizes scale from the frame's short
-             side so both shapes read the same.
+             side so both shapes read the same. A background video shorter than
+             the song is decoded again from where its fade-in ends
+             (`measure_fade_in`), so its repeats don't go dark.
+readability.rs  Would a lyric color be hard to read over the background video?
+             Samples the video once a second (`sample_background_video`) and
+             checks contrast over the lyric and backing rows while each is on.
+cancel.rs    Export cancel: the flag passed down through export, video and
+             vocal separation, and the `Cancelled` error each step returns.
 ffmpeg_path.rs  Locates the bundled ffmpeg binary and the openh264 shared
              library its H.264 encoder needs (two different sourcing stories -
              see the "Bundled binaries and models" section below), the same
@@ -256,6 +263,12 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                a background thread. Remembered per singer and song in rotation.rs.
   display.rs   The singer screen window (lyrics, "Up next", countdown) and the
                QR code cards in their corner (size, brightness).
+  celebrate.rs Birthdays and first-timers: the ribbon and confetti on their
+               "Up next" screen.
+  wheel.rs     Pick someone at random: the spin (winner decided first, then
+               eased onto it), the wheel or the reel, and the tick sound made
+               to match it.
+  pick_ui.rs   The Pick window and its top-bar button.
   night.rs     The operator's controls tying rotation, player and display
                together: auto-advance and the hold, the singer screen's
                settings (fullscreen, remembered position); background-music
