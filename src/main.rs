@@ -6449,8 +6449,10 @@ impl KaraokeApp {
         let Some(d) = &self.copy_dialog else { return };
         let (sources, first) = (d.sources.clone(), d.first_target);
         let n = sources.len();
+        let before = self.lines.clone();
         match lyrics::copy_timing(&mut self.lines, &sources, first, start) {
             Ok(differing) => {
+                lyrics::update_raw_lines(&mut self.lyrics_raw, &before, &self.lines);
                 self.recompute_next_untimed();
                 self.audition_seek(start);
                 self.status = format!(
@@ -6472,6 +6474,52 @@ impl KaraokeApp {
         }
     }
 
+    /// Copies just the word timing - onto the lines the dialog points at, or
+    /// `everywhere` the same words are sung (see `lyrics::copy_fine_tuning`
+    /// and `lyrics::copy_fine_tuning_to_all`) - reporting the outcome; closes
+    /// the dialog on success.
+    fn apply_copy_fine_tuning(&mut self, everywhere: bool) {
+        let Some(d) = &self.copy_dialog else { return };
+        let (sources, first) = (d.sources.clone(), d.first_target);
+        let before = self.lines.clone();
+        let done = if everywhere {
+            Ok(lyrics::copy_fine_tuning_to_all(&mut self.lines, &sources))
+        } else {
+            lyrics::copy_fine_tuning(&mut self.lines, &sources, first)
+        };
+        let done = match done {
+            Ok(done) => done,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        lyrics::update_raw_lines(&mut self.lyrics_raw, &before, &self.lines);
+        let changed = (0..before.len()).find(|&i| before[i] != self.lines[i]);
+        if let Some(t) = changed.and_then(|i| self.lines[i].start) {
+            self.audition_seek(t);
+        }
+        let mut said = format!(
+            "Copied the word timing onto {} line(s). Their start and end times didn't change.",
+            done.copied
+        );
+        for (n, what) in [
+            (done.squeezed, "sung faster to fit in the line"),
+            (done.differing, "left alone: different words"),
+            (done.untuned, "left alone: the original isn't fine-tuned"),
+            (
+                done.no_room,
+                "left alone: no time between its start and the next line's",
+            ),
+        ] {
+            if n > 0 {
+                said.push_str(&format!(" {n} {what}."));
+            }
+        }
+        self.status = said;
+        self.copy_dialog = None;
+    }
+
     /// The Copy timing dialog: which lines are copied, where to (with a
     /// line-by-line preview of whether the words match), and when the
     /// repeat starts - its existing start, or tapped live while playing.
@@ -6483,12 +6531,15 @@ impl KaraokeApp {
         let len = self.lines.len();
         let mut open = true;
         let mut apply_at: Option<f64> = None;
+        // Copy the fine-tuning: everywhere, or just where it points.
+        let mut fine_tuning: Option<bool> = None;
         let mut cancel = false;
         egui::Window::new("📋 Copy timing")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                ui.set_min_width(440.0);
                 let src_start = sources.first().and_then(|&i| self.lines[i].start);
                 ui.label(format!(
                     "Copy the timing of {n} line(s), starting at line {} ({}), onto the repeat \
@@ -6532,39 +6583,79 @@ impl KaraokeApp {
                                 first_target + k + 1,
                                 lyrics::normalize_text(&dst.text)
                             ));
-                            let same_units = lyrics::timing_units(&dst.text).len()
-                                == lyrics::timing_units(&self.lines[src].text).len();
-                            if same_units {
+                            if lyrics::can_share_word_timing(&dst.text, &self.lines[src].text) {
                                 ui.colored_label(STEP_DONE, "✔").on_hover_text(
-                                    "Same number of words - every word's timing is copied.",
+                                    "The words match - every word's timing is copied.",
                                 );
                             } else {
                                 ui.colored_label(egui::Color32::from_rgb(230, 160, 40), "≠")
                                     .on_hover_text(
-                                        "Different words - only the line's start/end is \
-                                         copied; its words go back to the estimate.",
+                                        "Different words - no fine-tuning can be copied to \
+                                         this line.",
                                     );
                             }
                             ui.end_row();
                         }
                     });
                 ui.add_space(6.0);
-                ui.label("The repeat starts:");
+                ui.strong("Only the fine-tuning");
+                ui.label("Copies how long each word is sung. No line's start or end time changes.");
+                let mut targets =
+                    (first_target..first_target + n).filter_map(|i| self.lines.get(i));
+                let tapped = targets.all(|l| l.start.is_some());
+                let tuned = sources
+                    .iter()
+                    .any(|&i| lyrics::is_fine_tuned(&self.lines[i]));
+                let not_tuned = "The lines you ticked have no fine-tuned words yet.";
+                let same = lyrics::same_lines_to_fine_tune(&self.lines, &sources).len();
+                ui.horizontal_wrapped(|ui| {
+                    let copy = egui::RichText::new("Copy fine-tuning").color(egui::Color32::WHITE);
+                    if ui
+                        .add_enabled(tapped && tuned, egui::Button::new(copy).fill(ACCENT))
+                        .on_hover_text("Onto the lines shown above.")
+                        .on_disabled_hover_text(if tuned {
+                            "Some of the lines to copy onto have no start time yet. Tap them \
+                             first, or copy the line times too."
+                        } else {
+                            not_tuned
+                        })
+                        .clicked()
+                    {
+                        fine_tuning = Some(false);
+                    }
+                    let all = format!("Copy to every line with these words ({same})");
+                    if ui
+                        .add_enabled(same > 0, egui::Button::new(all))
+                        .on_hover_text(
+                            "Every timed line in the song with the same words. Lines you've \
+                             already fine-tuned are skipped.",
+                        )
+                        .on_disabled_hover_text(if tuned {
+                            "No other timed line has these words, or they're all fine-tuned \
+                             already."
+                        } else {
+                            not_tuned
+                        })
+                        .clicked()
+                    {
+                        fine_tuning = Some(true);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.strong("The line times too");
+                ui.label(
+                    "Replaces the lines' start times with the original's spacing. The repeat \
+                     starts:",
+                );
                 let target_start = self.lines.get(first_target).and_then(|l| l.start);
                 ui.horizontal_wrapped(|ui| {
                     if let Some(t) = target_start {
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(format!(
-                                        "Where line {} already starts ({})",
-                                        first_target + 1,
-                                        lyrics::format_timecode(t)
-                                    ))
-                                    .color(egui::Color32::WHITE),
-                                )
-                                .fill(ACCENT),
-                            )
+                            .button(format!(
+                                "Where line {} already starts ({})",
+                                first_target + 1,
+                                lyrics::format_timecode(t)
+                            ))
                             .clicked()
                         {
                             apply_at = Some(t);
@@ -6608,6 +6699,8 @@ impl KaraokeApp {
         }
         if !open || cancel {
             self.copy_dialog = None;
+        } else if let Some(everywhere) = fine_tuning {
+            self.apply_copy_fine_tuning(everywhere);
         } else if let Some(t) = apply_at {
             self.apply_copy_timing(t);
         }
@@ -11113,8 +11206,9 @@ impl eframe::App for KaraokeApp {
                         .button("📋 Copy timing to…")
                         .on_hover_text(
                             "Copy the selected (timed) lines' timing onto a repeat of them - a \
-                             second chorus sung to the same rhythm. Every line and word lands \
-                             at the same spacing; you just set where the repeat starts.",
+                             second chorus sung to the same rhythm. Copy just the fine-tuned \
+                             words, with every line keeping its own start time, or the line \
+                             times too.",
                         )
                         .clicked()
                     {

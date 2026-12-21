@@ -385,6 +385,10 @@ pub struct PlayerPrefs {
     /// Play every song about equally loud (`loudness.rs`). Added in 0.4.9.
     #[serde(default = "on")]
     pub level_songs: bool,
+    /// Soften quiet songs' loudest moments to get them as loud as the
+    /// others (`limiter.rs`). Added in 0.5.2.
+    #[serde(default = "on")]
+    pub soften_peaks: bool,
 }
 
 /// The longest fade offered, in seconds.
@@ -444,6 +448,7 @@ impl Default for PlayerPrefs {
             screen_pos: None,
             stop_fade_secs: stop_fade(),
             level_songs: true,
+            soften_peaks: true,
             screen_delay_ms: BTreeMap::new(),
         }
     }
@@ -499,6 +504,7 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         super::photos::remove_all(dir);
         super::recap::remove_all(dir);
         super::look::remove(dir);
+        super::collage::remove_all(dir);
         super::loudness::remove(dir);
     }
     let kept = HostSettings {
@@ -586,6 +592,7 @@ mod tests {
         std::fs::write(&asks, "{}").unwrap();
         let picture = d.0.join("host-screen-picture.jpg");
         std::fs::write(&picture, "x").unwrap();
+        let logo = d.file("host-screen-pictures/17.png", b"x");
         let volumes = d.0.join(crate::host::loudness::VOLUMES_FILENAME);
         std::fs::write(&volumes, "{}").unwrap();
         let night = crate::host::recap::Recap::default();
@@ -608,6 +615,7 @@ mod tests {
         assert!(!cache.exists(), "the library cache goes too");
         assert!(!asks.exists(), "and the song requests");
         assert!(!picture.exists(), "and the singer screen's picture");
+        assert!(!logo.exists(), "and the pictures on top");
         assert!(!volumes.exists(), "and songs' volumes");
         assert!(crate::host::recap::kept(&d.0).is_empty(), "and past nights");
         assert!(song.exists(), "song files are never touched");

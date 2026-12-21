@@ -442,16 +442,37 @@ the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
 
 **⚙ Host settings → 📺 Singer screen** sets what the room sees while
 nobody's up, with a preview at the top (press **During a song** there to
-see that instead):
+see that instead).
 
-- **🖼 Choose a picture…**: your venue, your logo, a poster for the night.
+**Drag** the title, the sign-up line, the 🎵 music line or a picture on the
+preview to move it, and pull a **corner** to size it (or use **Size** under
+the preview). They stay on the screen, in the same place on any TV. **Reset
+layout** puts the words back. QR codes stay in their corners: keep words
+and pictures clear of those. The music line shows here while music from
+your folders is on.
+
+
+- **Background: 🖼 Choose a picture…**: your venue, your logo, a poster for the night.
   1920 x 1080 fits a TV exactly. Abyssal keeps its own copy, so you can
   move or delete the original. **Fill the screen** cuts off the edges of a
   picture with another shape; unticked, all of it shows, with black bars.
-  **Brightness** dims it for a dark room. Words over a picture get a dark
-  box behind them, so they always read.
+- **Pictures on top: 🖼 Add pictures…**: up to 30 more, over the background
+  or plain black: logos, photos of last time, a drinks menu. See-through
+  parts of a PNG stay see-through. Click a picture's small copy to pick one
+  that's behind something, then **Bring to front** or **Remove** it (under
+  the preview). They go behind the words and the QR codes, and stay clear
+  of the scrolling line.
+- **🖼 Add a slideshow…**: choose several pictures at once, and they take
+  turns in one spot, fading from each to the next. Move and size it like a
+  picture. Click it to set how long **Each stays up** (3 to 60 seconds),
+  **Add to it…**, or take one out with **✖**. **Make it a slideshow…** does
+  the same with a picture that's already there. Tall and wide pictures can
+  be mixed: none is cut off. (Its pictures count towards the 30.)
+- **Brightness** dims all of your pictures for a dark room. Words over a
+  picture get a dark box behind them, so they always read.
 - **Box behind the words**: how dark that box is, from 0% to 100% (73% to
-  begin with). As it fades, the letters get a dark outline instead; at 0%
+  begin with). Words you've moved get a box of their own, only as big as
+  they are. As it fades, the letters get a dark outline instead; at 0%
   only the outline is left and all of your picture shows. It also covers
   the 🎵 music line and the labels over a video. (The scrolling line keeps
   its own dark strip.)
@@ -461,11 +482,11 @@ see that instead):
   with no phone room open).
 - **Show a scrolling line along the bottom**: your own text, such as
   drink offers or next week's date. QR codes move up to make room for it.
-- **Also show the picture and the scrolling line between singers**: behind
+- **Also show the pictures and the scrolling line between singers**: behind
   "Up next" and the crowd's cheers too (not ticked to begin with). The
   line can then also say **Who's coming up**.
 
-Your picture and the scrolling line never show during songs.
+Your pictures and the scrolling line never show during songs.
 
 ### Labels during songs
 
@@ -510,13 +531,27 @@ the edges; your own picture still goes all the way out.
   from your folders is silent meanwhile; pause your own music app first.
 - **Volume leveling** (on to begin with): plays every song about equally
   loud. The app measures how loud a song sounds as it loads it, then turns
-  loud ones down and quiet ones up. A quiet song only goes up as far as
-  its loudest moments allow, so a few old recordings may still be a bit
-  quieter than the rest. Background music from your folders is matched to
+  loud ones down and quiet ones up. Background music from your folders is matched to
   the songs the same way (Spotify or a browser isn't: use its own
   volume). Files are never changed. If songs sound too quiet next to the
   microphones, turn up the computer's channel on your mixer, not the main
   volume, which turns the microphones up too.
+- **Soften the loudest moments of quiet songs** (on to begin with): some
+  quiet songs have a few loud moments that would distort if the song were
+  turned up. This eases down just those moments, just in time, so the song
+  can be as loud as the rest. Songs that don't need it aren't changed. It
+  goes up to 8 dB past what the song's peaks allow, so a rare very uneven
+  one may still be a bit quieter. It also keeps a song you turn up with
+  **This song** from distorting. Switch it off if a song you know sounds
+  squashed; you'll hear the difference straight away.
+- **How loud are your songs?**: listens through your library, silently,
+  and says how many songs leveling turns down or up, how many need their
+  loudest moments softened, and which stay quieter than the rest. With
+  over 200 songs you can check 200 from all over the library, which is
+  enough to tell, or all of them, which takes longer. It works in the
+  background and waits while someone sings. **Save report…** makes a
+  spreadsheet of every song measured. Nothing is changed, and nothing
+  leaves your computer.
 - **When you stop a song** (3 seconds to begin with, up to 10): how long
   it takes to fade out after **⏹ Stop**, **⏭ Next singer** or **↩ Put
   back**. The singer screen moves on straight away; the next song, or the
@@ -901,7 +936,8 @@ editor's preferences:
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
 | `host-song-volumes.json` | The volumes you set for single songs. |
-| `host-screen-picture.jpg` | The picture you chose for the singer screen. |
+| `host-screen-picture.jpg` | The background picture you chose for the singer screen. |
+| `host-screen-pictures/` | The pictures you put on top of it. |
 | `host-nights/` | The recaps of past nights (one small file each): the songs, who sang them and the cheers. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |

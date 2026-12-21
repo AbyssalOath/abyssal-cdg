@@ -3557,6 +3557,12 @@ the picture for the singer screen.
   measured in a pass of its own (`music_level`, the first five minutes)
   before it starts. `night.rs` deals the next track early and has it
   measured meanwhile (`music_prepare`), so there's no gap between tracks.
+- **Quiet songs** may need turning up further than their peaks allow. The
+  song's sound goes to the speakers through `limiter.rs`, which knows how
+  much it's turned up (`Drive`) and eases down just the peaks that would
+  distort. The whole song is in memory, so it can look a few milliseconds
+  ahead without a delay. `loud_report.rs` measures many songs in the
+  background to show what leveling does to a library.
 - **Projects and lyrics files** play as the CD+G an export would write.
   `load_media` (on the loader thread) calls `render_for_host` in
   `main.rs`, which builds `ExportInputs` for the song (`from_project`,
@@ -3628,6 +3634,14 @@ Over the host's picture, words get a dark box (`panel_behind`), as dark as
 the host set it (`Look::box_pct`). As it fades, `outlines` goes through the
 text already drawn and puts dark copies of it, shifted a little in twelve
 directions, in a spot reserved behind it.
+
+What the host arranges is kept as shares of the screen, so it looks the
+same on any TV and on the preview. `collage.rs` has the pictures on top
+(copied to the data folder, dragged and sized on the preview), `slides.rs`
+draws each spot (one picture, or several that fade in turn, timed by the
+clock alone so every view shows the same one), and `layout.rs` says how far
+the title, sign-up line and music line are from their usual places. Words
+that were moved get a box of their own.
 
 `codes` is a `Codes`: the QR code `Card`s to show (each a texture and a
 caption: the Wi-Fi code, the phone room's, the host's own request

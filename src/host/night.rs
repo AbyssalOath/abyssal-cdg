@@ -90,7 +90,7 @@ pub struct Night {
     saved: Option<Show>,
     save_error: Option<String>,
     pub player: Player,
-    prefs: PlayerPrefs,
+    pub(super) prefs: PlayerPrefs,
     /// What the singer screen shows, shared with its own window.
     screen: ScreenShare,
     /// The library (its generation) the open song requests were last
@@ -151,6 +151,7 @@ pub struct Night {
     /// the next singer (see [`Self::shortcut`]).
     skip_asked: Option<(EntryId, Instant)>,
     keys: Shortcuts,
+    pub loud_report: super::loud_report::LoudReport,
     /// The tap-along test for the screen delay, and when it was last on
     /// screen (it stops when its settings tab is closed).
     tap_test: Option<(TapTest, Instant)>,
@@ -186,6 +187,7 @@ pub struct Night {
     pub look: super::look::ScreenPrefs,
     pub(super) backdrop: super::look::Backdrop,
     pub(super) look_tab: super::look::LookTab,
+    pub(super) collage: super::collage::Collage,
     /// Songs guests asked for that aren't in the library (📝 Requests).
     pub asks: super::asks::AskBook,
     /// The request page's QR code (its link, and the texture).
@@ -312,6 +314,7 @@ impl Night {
         let screen = ScreenShare::new(player.feed());
         player.set_volume(prefs.volume);
         player.set_leveling(prefs.level_songs);
+        player.set_softening(prefs.soften_peaks);
         player.set_video_height(prefs.video_height as usize);
         player.prefer_device(prefs.device.clone());
         player.set_screen_delay(prefs.screen_delay());
@@ -353,6 +356,7 @@ impl Night {
             pick: None,
             skip_asked: None,
             keys: Shortcuts::default(),
+            loud_report: Default::default(),
             tap_test: None,
             scrub: None,
             music_prefs,
@@ -373,6 +377,7 @@ impl Night {
             look: Default::default(),
             backdrop: Default::default(),
             look_tab: Default::default(),
+            collage: Default::default(),
             asks: super::asks::AskBook::load(data_dir_for_asks.as_deref()),
             ask_qr: None,
             qr: None,
@@ -1193,6 +1198,8 @@ impl Night {
             ctx.request_repaint();
         }
         self.music_tick(ctx, host_visible);
+        let singing = self.playing.is_some() || self.countdown.is_some();
+        self.loud_report.tick(singing);
         self.phones_tick(ctx, index);
         self.save_if_changed();
     }
@@ -1625,6 +1632,8 @@ impl Night {
         let codes = self.owned_codes();
         self.backdrop
             .update(ctx, self.data_dir.as_deref(), self.look.picture);
+        self.collage
+            .update(ctx, self.data_dir.as_deref(), &mut self.look.pictures);
         let look = self.owned_look();
         let line = self.look.line(&self.idle_names());
         let events = {
@@ -1906,6 +1915,9 @@ impl Night {
         if let Some(l) = self.player.leveling().filter(|_| !self.karaoke_loading()) {
             tip.push_str("\n\n");
             tip.push_str(&leveling_text("song", l));
+            if self.player.is_softened() {
+                tip.push_str(" Its loudest moments are softened so they don't distort.");
+            }
         }
         ui.label("This song").on_hover_text(tip);
         let small = |ui: &mut egui::Ui, text: &str, enabled: bool| {
@@ -2566,9 +2578,24 @@ impl Night {
             self.player.set_leveling(self.prefs.level_songs);
             changed = true;
         }
+        if ui
+            .checkbox(
+                &mut self.prefs.soften_peaks,
+                "Soften the loudest moments of quiet songs, so they get as loud as the rest",
+            )
+            .on_hover_text(
+                "Some quiet songs have a few loud moments that would distort if the song were \
+                 turned up. This eases just those down. Other songs aren't changed, and your \
+                 files never are.",
+            )
+            .changed()
+        {
+            self.player.set_softening(self.prefs.soften_peaks);
+            changed = true;
+        }
         ui.label(
             RichText::new(
-                "Turns loud songs down, and quiet ones up as far as they go without distorting. \
+                "Turns loud songs down and quiet ones up, without distorting them. \
                  If songs sound too quiet next to the microphones, turn up the computer's \
                  channel on your mixer, not the main volume (that turns the microphones up too). \
                  Background music here means your music folders, not Spotify or a browser. To \

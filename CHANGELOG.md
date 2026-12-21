@@ -7,6 +7,46 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-21
+
+### Added
+- Host mode: put up to 30 of your own pictures on the singer screen
+  (Host settings → 📺 Singer screen → **Add pictures…**). Drag them on the
+  preview to move them and pull a corner to size them. Logos with
+  see-through parts stay see-through.
+- Host mode: slideshows on the singer screen. **Add a slideshow…** puts
+  several pictures in one spot, where they take turns, fading from each to
+  the next. You choose how long each stays up.
+- Host mode: move and size the words on the singer screen the same way: the
+  title, the sign-up line and the music line. Words you've moved get a dark
+  box of their own, so the middle is free for your pictures. **Reset
+  layout** puts them back.
+- Host mode: quiet songs now get as loud as the rest even when they have a
+  few loud moments, which are eased down as they play so they don't
+  distort. You can switch it off (Host settings → 🔈 Playback → **Soften
+  the loudest moments of quiet songs**). Songs that don't need it sound
+  exactly as before.
+- Host mode: **How loud are your songs?** (Host settings → 🔈 Playback)
+  listens through your library and shows what volume leveling does to it,
+  and which songs stay quieter than the rest. You can save it as a
+  spreadsheet.
+
+### Changed
+- **📋 Copy timing to…** can copy just the fine-tuning. **Copy
+  fine-tuning** puts the words' timing on a repeat whose lines are already
+  tapped, and **Copy to every line with these words** does it for the whole
+  song in one click, skipping lines you've already fine-tuned. No line's
+  start or end time changes. Until now it always replaced the lines' times
+  too, or refused if they then ran into the next line. That's still there,
+  for a repeat that isn't tapped yet.
+
+### Fixed
+- Host mode: turning a song up with **This song**, or the main volume past
+  100%, no longer makes its loudest moments distort.
+- Copying timing onto a repeat kept only the line's start and end if one of
+  the two had syllable marks (`beau|ti|ful`) and the other didn't. The
+  marks are now copied along with the timing.
+
 ## [0.5.1] - 2026-12-20
 
 ### Added

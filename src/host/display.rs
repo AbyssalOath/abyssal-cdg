@@ -10,6 +10,7 @@
 //! its QR code in a corner, so guests can join between songs (never over a
 //! song's picture).
 
+use super::layout::{self, Say, Word, WordLayout};
 use super::reactions::{self, Tally};
 use egui::{Align2, Color32, FontId, Rect, TextureHandle};
 
@@ -63,7 +64,7 @@ pub struct Labels<'a> {
     pub intro: bool,
 }
 
-const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
+pub const ACCENT: Color32 = Color32::from_rgb(120, 200, 255);
 /// A singer's photo on the "Up next" screen, as a share of the height, and
 /// the gap between a duet's two.
 const PHOTO_SIDE: f32 = 0.28;
@@ -98,6 +99,8 @@ pub fn text_to_fit(
 /// The host's own look between songs (see `look.rs`).
 pub struct Look<'a> {
     pub backdrop: Option<&'a TextureHandle>,
+    /// The host's pictures over it, the last on top (see `collage.rs`).
+    pub pictures: &'a [super::slides::Shown],
     /// The picture covers the screen (or all of it shows, with bars).
     pub fill: bool,
     pub brightness_pct: u8,
@@ -105,6 +108,8 @@ pub struct Look<'a> {
     pub title: &'a str,
     /// Say how to sign up.
     pub invite: bool,
+    /// Where the words go while nobody's up.
+    pub words: WordLayout,
     /// There's a scrolling line: the bottom is kept free for it.
     pub line: bool,
     /// The picture and the line also show between two singers ("Up next"
@@ -134,10 +139,12 @@ impl Look<'_> {
     pub fn plain() -> Look<'static> {
         Look {
             backdrop: None,
+            pictures: &[],
             fill: true,
             brightness_pct: 100,
             title: "Karaoke",
             invite: true,
+            words: WordLayout::default(),
             line: false,
             between_singers: false,
             margin_pct: 0,
@@ -167,8 +174,18 @@ pub fn line_band(rect: Rect, look: &Look) -> Rect {
 /// The part of the screen everything but the host's picture and the
 /// scrolling line goes in.
 fn inside(rect: Rect, screen: &Screen, look: &Look) -> Rect {
+    if look.shows_on(screen) {
+        own_area(rect, look)
+    } else {
+        visible(rect, look)
+    }
+}
+
+/// The part of the screen the host's own words and pictures go in: above
+/// the scrolling line, if there's one.
+pub fn own_area(rect: Rect, look: &Look) -> Rect {
     let mut r = visible(rect, look);
-    if look.line && look.shows_on(screen) {
+    if look.line {
         r.max.y = line_band(rect, look).top();
     }
     r
@@ -248,15 +265,21 @@ pub fn draw(
         draw_backdrop(painter, rect, tex, look);
     }
     let rect = inside(rect, screen, look);
+    let mut over_picture = backdrop.is_some();
+    if look.shows_on(screen) {
+        let t = super::slides::clock();
+        for p in look.pictures {
+            over_picture = true;
+            p.draw(painter, rect, t, light(look));
+        }
+    }
     // Over a picture, the text gets a dark panel behind it, as big as it
     // turns out to be, or an outline, so it reads on any picture.
-    let panel = backdrop.map(|_| painter.add(egui::Shape::Noop));
+    let panel = over_picture.then(|| painter.add(egui::Shape::Noop));
     let mut text = Rect::NOTHING;
-    let dim = if backdrop.is_some() {
-        Color32::LIGHT_GRAY
-    } else {
-        Color32::GRAY
-    };
+    // Words with a box of their own, and the room round them in it.
+    let mut boxes: Vec<(Rect, f32)> = Vec::new();
+    let dim = dim(over_picture);
     let cards_show = match screen {
         Screen::Picture { .. } => codes.during_songs,
         // Nothing in the corners over the wheel.
@@ -394,63 +417,36 @@ pub fn draw(
         } => text |= reactions::draw_card(painter, rect, singer, song, tally, *phones),
         Screen::Pick(view) => text |= super::wheel::draw(painter, rect, view),
         Screen::Idle { next, music } => {
-            if !look.title.is_empty() {
-                let at = c - egui::vec2(0.0, h * 0.28);
-                text |= text_to_fit(painter, rect, at, look.title, big, ACCENT);
-            }
-            if next.is_empty() && !look.invite {
-                // Nothing to say: just the picture.
-            } else if next.is_empty() {
-                text |= painter.text(
-                    c,
-                    Align2::CENTER_CENTER,
-                    if codes.room_open {
-                        "Scan the code to pick a song!"
-                    } else {
-                        "Ask the host to put your name down!"
-                    },
-                    mid,
-                    Color32::WHITE,
-                );
-            } else {
-                text |= painter.text(
-                    c - egui::vec2(0.0, h * 0.14),
-                    Align2::CENTER_CENTER,
-                    "Coming up",
-                    small.clone(),
-                    dim,
-                );
-                for (i, name) in next.iter().take(6).enumerate() {
-                    text |= text_to_fit(
-                        painter,
-                        rect,
-                        c + egui::vec2(0.0, -h * 0.06 + i as f32 * h * 0.07),
-                        &format!("{}. {name}", i + 1),
-                        mid.clone(),
-                        Color32::WHITE,
-                    );
+            let say = Say {
+                next,
+                music: *music,
+                room_open: codes.room_open,
+            };
+            // Usually the title and the line under it share a box.
+            let together = look.words.together();
+            for w in Word::ALL {
+                let spot = look.words.spot(w);
+                let Some(b) = layout::block(painter, rect, w, spot, look, &say, dim) else {
+                    continue;
+                };
+                match w {
+                    Word::Title | Word::Invite if together => text |= b.rect,
+                    Word::Title | Word::Invite => boxes.push((b.rect, h * layout::PAD)),
+                    Word::Music => boxes.push((b.rect, h * 0.015)),
                 }
-            }
-            if let Some(m) = music {
-                let own = backdrop.map(|_| painter.add(egui::Shape::Noop));
-                let r = painter.text(
-                    rect.center_bottom() - egui::vec2(0.0, h * 0.06),
-                    Align2::CENTER_BOTTOM,
-                    format!("🎵 {m}"),
-                    small,
-                    dim,
-                );
-                if let Some(own) = own {
-                    painter.set(own, panel_behind(r, h * 0.015, look.box_pct));
-                }
+                b.paint(painter);
             }
         }
     }
     if let Some(panel) = panel {
-        let mut behind = outlines(painter, panel, look.box_pct);
         if text.is_positive() {
-            behind.insert(0, panel_behind(text, h * 0.04, look.box_pct));
+            boxes.insert(0, (text, h * 0.04));
         }
+        let mut behind: Vec<egui::Shape> = boxes
+            .into_iter()
+            .map(|(r, pad)| panel_behind(r, pad, look.box_pct))
+            .collect();
+        behind.extend(outlines(painter, panel, look.box_pct));
         painter.set(panel, egui::Shape::Vec(behind));
     }
     if !codes.cards.is_empty() && cards_show {
@@ -595,14 +591,27 @@ fn draw_backdrop(painter: &egui::Painter, rect: Rect, tex: &TextureHandle, look:
     let size = tex.size_vec2();
     let (x, y) = (rect.width() / size.x, rect.height() / size.y);
     let k = if look.fill { x.max(y) } else { x.min(y) };
-    let light = (look.brightness_pct.min(100) as f32 * 2.55).round() as u8;
     // (What's over the edges is clipped off.)
     painter.image(
         tex.id(),
         Rect::from_center_size(rect.center(), size * k),
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::from_gray(light),
+        light(look),
     );
+}
+
+/// Lesser words' color: brighter over a picture.
+pub fn dim(over_picture: bool) -> Color32 {
+    if over_picture {
+        Color32::LIGHT_GRAY
+    } else {
+        Color32::GRAY
+    }
+}
+
+/// The tint that dims the host's pictures.
+fn light(look: &Look) -> Color32 {
+    Color32::from_gray((look.brightness_pct.min(100) as f32 * 2.55).round() as u8)
 }
 
 /// The corners, in the order codes take them: one code per corner,
@@ -1113,6 +1122,49 @@ mod tests {
             }
             assert_eq!(picture, shows);
         }
+        // The host's pictures: wherever the background shows, above the
+        // line, and the words over them get their box.
+        let two = [0.0, 1.0].map(|y| super::super::slides::Shown {
+            at: super::super::collage::Placed {
+                id: 1,
+                x: 0.5,
+                y,
+                size: 0.5,
+            },
+            slides: vec![tex.clone()],
+            secs: 8.0,
+        });
+        for (screen, between, shows) in [
+            (&idle, false, true),
+            (&up, false, false),
+            (&up, true, true),
+            (&song, true, false),
+        ] {
+            let look = Look {
+                pictures: &two,
+                line: true,
+                between_singers: between,
+                ..Look::plain()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), rect, screen, &Codes::none(), &look);
+            });
+            out.textures_delta.clear();
+            let mut pictures = 0;
+            let mut boxes = 0;
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::Shape::Mesh(m) => {
+                        pictures += 1;
+                        let bottom = m.calc_bounds().bottom();
+                        assert!(bottom <= band.top() + 0.1, "on the line");
+                    }
+                    egui::Shape::Vec(_) => boxes += 1,
+                    _ => {}
+                }
+            }
+            assert_eq!((pictures, boxes), if shows { (2, 1) } else { (0, 0) });
+        }
         // No title, no invitation: nothing over the picture.
         let look = Look {
             backdrop: Some(&tex),
@@ -1186,6 +1238,43 @@ mod tests {
                 let want = (box_pct as f32 * 2.55).round() as u8;
                 assert_eq!(boxes, [want; 2]);
             }
+        }
+    }
+
+    /// Words the host has moved get a box each, no bigger than they need.
+    #[test]
+    fn moved_words_leave_the_middle_free() {
+        let ctx = egui::Context::default();
+        let img = egui::ColorImage::filled([320, 180], Color32::WHITE);
+        let tex = ctx.load_texture("t", img, Default::default());
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let idle = Screen::Idle {
+            next: &[],
+            music: Some("Band - Song"),
+        };
+        let mut words = WordLayout::default();
+        words.title.y = -0.2;
+        words.invite.y = 0.4;
+        for (words, n, free) in [(WordLayout::default(), 2, false), (words, 3, true)] {
+            let look = Look {
+                backdrop: Some(&tex),
+                words,
+                ..Look::plain()
+            };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw(ui.painter(), rect, &idle, &Codes::none(), &look);
+            });
+            out.textures_delta.clear();
+            let mut boxes = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Vec(v) = &s.shape {
+                    boxes.extend(v.iter().map(|s| s.visual_bounding_rect()));
+                }
+            }
+            assert_eq!(boxes.len(), n);
+            let middle = Rect::from_center_size(rect.center(), egui::vec2(900.0, 300.0));
+            assert_eq!(!boxes.iter().any(|b| b.intersects(middle)), free);
+            assert!(boxes.iter().all(|b| rect.contains_rect(*b)));
         }
     }
 

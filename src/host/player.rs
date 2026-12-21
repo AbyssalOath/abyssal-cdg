@@ -15,6 +15,7 @@
 
 use super::keyshift::{self, Adjust};
 use super::library::SongFiles;
+use super::limiter::{Drive, Limited};
 use super::loudness::{self, Level};
 use super::zipread;
 use crate::cdg_decode::{self, CdgPlayback};
@@ -44,8 +45,8 @@ pub struct Media {
     pub channels: u16,
     pub rate: u32,
     pub visual: MediaVisual,
-    /// How much to turn it up (or down) to match other songs, in dB.
-    pub leveling: f32,
+    /// How much to turn it up (or down) to match other songs.
+    pub leveling: Level,
 }
 
 pub enum MediaVisual {
@@ -58,7 +59,7 @@ pub enum MediaVisual {
 impl Media {
     fn new(audio: Vec<i16>, channels: u16, rate: u32, visual: MediaVisual) -> Media {
         Media {
-            leveling: loudness::level(&audio, channels, rate).db,
+            leveling: loudness::level(&audio, channels, rate),
             audio: Arc::new(audio),
             channels,
             rate,
@@ -147,14 +148,46 @@ pub fn load_media(files: &SongFiles, video_height: usize) -> Result<Media, Strin
     Err("This song has no file that can be played.".into())
 }
 
+/// Only a song's sound, decoded: no picture is prepared.
+pub fn load_audio(files: &SongFiles) -> Result<(Vec<i16>, u16, u32), String> {
+    match (&files.video, &files.cdg, &files.audio, &files.zip) {
+        (Some(v), ..) => decode_file_audio(v),
+        (_, Some(_), Some(a), _) => decode_file_audio(a),
+        (.., Some(z)) => {
+            let entries =
+                zipread::entries(z).map_err(|e| format!("Couldn't read {}: {e}", z.display()))?;
+            zip_audio(z, &entries)
+        }
+        // A lyrics file plays with the audio next to it, a project with the
+        // audio its render says.
+        (.., Some(a), _) if files.project.is_none() => decode_file_audio(a),
+        _ => load_media(files, 720).map(|m| {
+            let audio = Arc::try_unwrap(m.audio).unwrap_or_else(|a| (*a).clone());
+            (audio, m.channels, m.rate)
+        }),
+    }
+}
+
 fn load_zip(zip: &Path) -> Result<Media, String> {
     let err = |e: std::io::Error| format!("Couldn't read {}: {e}", zip.display());
     let entries = zipread::entries(zip).map_err(err)?;
-    let lower = |e: &zipread::ZipEntry| e.name.to_lowercase();
     let cdg = entries
         .iter()
-        .find(|e| lower(e).ends_with(".cdg"))
+        .find(|e| e.name.to_lowercase().ends_with(".cdg"))
         .ok_or("The zip has no .cdg file in it.")?;
+    let cdg_bytes = zipread::read(zip, cdg).map_err(err)?;
+    let (audio, channels, rate) = zip_audio(zip, &entries)?;
+    Ok(Media::new(
+        audio,
+        channels,
+        rate,
+        MediaVisual::Cdg(Box::new(CdgPlayback::new(cdg_bytes))),
+    ))
+}
+
+fn zip_audio(zip: &Path, entries: &[zipread::ZipEntry]) -> Result<(Vec<i16>, u16, u32), String> {
+    let err = |e: std::io::Error| format!("Couldn't read {}: {e}", zip.display());
+    let lower = |e: &zipread::ZipEntry| e.name.to_lowercase();
     let (audio_entry, ext) = ZIP_AUDIO
         .iter()
         .find_map(|ext| {
@@ -164,18 +197,11 @@ fn load_zip(zip: &Path) -> Result<Media, String> {
                 .map(|e| (e, *ext))
         })
         .ok_or("The zip has no audio file in it.")?;
-    let cdg_bytes = zipread::read(zip, cdg).map_err(err)?;
     let audio_bytes = zipread::read(zip, audio_entry).map_err(err)?;
     let label = format!("{} (in {})", audio_entry.name, zip.display());
     let src =
         crate::audio::open_decoder_bytes(audio_bytes, ext, &label).map_err(|e| e.to_string())?;
-    let (audio, channels, rate) = collect(src);
-    Ok(Media::new(
-        audio,
-        channels,
-        rate,
-        MediaVisual::Cdg(Box::new(CdgPlayback::new(cdg_bytes))),
-    ))
+    Ok(collect(src))
 }
 
 fn collect(src: crate::audio::FileDecoder) -> (Vec<i16>, u16, u32) {
@@ -627,7 +653,12 @@ pub struct Player {
     /// Even out songs' volumes, and what that takes for the song playing
     /// ([`Media::leveling`]).
     level: bool,
-    leveling: f32,
+    leveling: Level,
+    /// Songs turned up past what their peaks allow have those softened
+    /// (`limiter.rs`); `drive` tells the song playing how much it's turned
+    /// up.
+    soften: bool,
+    drive: Drive,
     /// What the host turned this song up or down, in dB (like `adjust`:
     /// for the song playing or about to).
     song_db: i8,
@@ -662,7 +693,9 @@ impl Default for Player {
             feed: PictureFeed::default(),
             volume: 1.0,
             level: true,
-            leveling: 0.0,
+            leveling: Level::default(),
+            soften: true,
+            drive: Drive::default(),
             song_db: 0,
             video_height: 720,
             loading: None,
@@ -837,6 +870,12 @@ impl Player {
         if let Some(s) = &self.sink {
             s.set_volume(self.volume * self.song_gain());
         }
+        self.set_drive();
+    }
+
+    fn set_drive(&self) {
+        let up = self.volume * self.song_gain();
+        self.drive.set(if self.soften { up } else { 0.0 });
     }
 
     /// The song's own part of its volume: leveling, and what the host set.
@@ -847,7 +886,7 @@ impl Player {
     /// How much leveling turns the song up or down, in dB (`None`: it's
     /// off).
     pub fn leveling(&self) -> Option<f32> {
-        self.level.then_some(self.leveling)
+        self.level.then(|| self.leveling.up(self.soften))
     }
 
     /// Evens out songs' volumes (and matches background music to them), or
@@ -856,6 +895,18 @@ impl Player {
         self.level = on;
         self.apply_volume();
         self.apply_music_volume();
+    }
+
+    /// Softens the loudest moments of songs turned up past them, or not.
+    /// Applies straight away.
+    pub fn set_softening(&mut self, on: bool) {
+        self.soften = on;
+        self.apply_volume();
+    }
+
+    /// Matching the song playing to the others takes softening it.
+    pub fn is_softened(&self) -> bool {
+        self.level && self.leveling.softened(self.soften)
     }
 
     pub fn song_db(&self) -> i8 {
@@ -942,7 +993,10 @@ impl Player {
         let (_, handle) = self.output.as_ref().expect("opened");
         let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
         sink.set_volume(self.volume * self.song_gain());
-        sink.append(SamplesBuffer::new(ch, rate, (*audio).clone()));
+        // (Its own: a song fading out keeps the last one.)
+        self.drive = Drive::default();
+        self.set_drive();
+        sink.append(Limited::new(audio, ch, rate, self.drive.clone()));
         self.sink = Some(sink);
         Ok(())
     }
@@ -1019,7 +1073,7 @@ impl Player {
         self.media_audio = None;
         self.playing_audio = None;
         self.applied = Adjust::default();
-        self.leveling = 0.0;
+        self.leveling = Level::default();
         self.shifting = None;
         {
             let mut f = self.feed.state();
@@ -1381,7 +1435,10 @@ mod tests {
         let (s, _out) = Sink::new_idle();
         let mut p = Player {
             sink: Some(s),
-            leveling: -6.0,
+            leveling: Level {
+                db: -6.0,
+                room: 0.0,
+            },
             ..Default::default()
         };
         let vol = |p: &Player| p.sink.as_ref().unwrap().volume();

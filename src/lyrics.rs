@@ -1236,26 +1236,13 @@ pub fn find_repeat(lines: &[LyricLine], sources: &[usize]) -> Option<usize> {
         .find(|&j| !overlaps(j) && matches_at(j))
 }
 
-/// Copies the timing of the lines at `sources` (sorted; each must be
-/// timed) onto the `sources.len()` consecutive lines starting at
-/// `first_target`, shifted so the first target starts at `target_start` -
-/// for a repeated chorus/verse sung to the same rhythm. Each target gets
-/// its source's start, explicit end and - where it has the same number of
-/// timing units (words/syllables) - every word's start/end override, all
-/// moved by the same offset; a target whose words differ gets its start
-/// and end only (its word timing reset to the estimate). Voice, backing
-/// status and countdown setting stay the target's own.
-///
-/// All-or-nothing: checked on a copy like a typed time (no overlaps with
-/// neighboring lines, nothing before 0:00), and on any problem nothing
-/// changes and the reason is returned. Returns how many target lines had
-/// different words (so their word timing wasn't copied).
-pub fn copy_timing(
-    lines: &mut [LyricLine],
+/// Whether the lines at `sources` can be copied onto as many lines from
+/// `first_target` on: there are that many, and none is copied onto itself.
+fn check_copy_range(
+    lines: &[LyricLine],
     sources: &[usize],
     first_target: usize,
-    target_start: f64,
-) -> Result<usize, String> {
+) -> Result<(), String> {
     let n = sources.len();
     if n == 0 {
         return Err("Select the timed lines to copy from first.".to_string());
@@ -1273,6 +1260,261 @@ pub fn copy_timing(
     if first_target <= hi && first_target + n > lo {
         return Err("The lines to copy onto overlap the lines being copied.".to_string());
     }
+    Ok(())
+}
+
+/// What copying fine-tuning did, in lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FineTuningCopied {
+    pub copied: usize,
+    /// Of those: sung faster than the original to fit in the line.
+    pub squeezed: usize,
+    /// Left alone: the words are different.
+    pub differing: usize,
+    /// Left alone: the original has no fine-tuning.
+    pub untuned: usize,
+    /// Left alone: the line is over as soon as it starts.
+    pub no_room: usize,
+}
+
+/// Puts lines whose text changed from `before` to `after` (one for one) in
+/// `raw`, the pasted lyrics, so the next re-parse keeps them. Leaves `raw`
+/// alone if it has edits that aren't parsed yet.
+pub fn update_raw_lines(raw: &mut String, before: &[LyricLine], after: &[LyricLine]) {
+    let sources = parse_pasted_lyrics_with_sources(raw);
+    let texts = sources.iter().map(|(l, _)| &l.text);
+    if before.len() != after.len() || !texts.eq(before.iter().map(|l| &l.text)) {
+        return;
+    }
+    let mut raw_lines: Vec<&str> = raw.lines().collect();
+    for ((_, raw_idx), line) in sources.iter().zip(after) {
+        if raw_lines[*raw_idx].trim() != line.text {
+            raw_lines[*raw_idx] = &line.text;
+        }
+    }
+    let mut joined = raw_lines.join("\n");
+    if raw.ends_with('\n') {
+        joined.push('\n');
+    }
+    if joined != *raw {
+        *raw = joined;
+    }
+}
+
+/// Whether a line's word timing was set by hand (or by auto-align) rather
+/// than estimated. The line's own start and end don't count, nor does its
+/// first word's start, which is the line's - except that a one-word line's
+/// end is its word's.
+pub fn is_fine_tuned(line: &LyricLine) -> bool {
+    line.word_overrides.iter().skip(1).any(Option::is_some)
+        || line.word_end_overrides.iter().any(Option::is_some)
+        || (timing_units(&line.text).len() == 1 && line.sing_end_override.is_some())
+}
+
+/// Whether `a` and `b` can share word timing: the same words (however
+/// they're split into syllables), or as many timing units.
+pub fn can_share_word_timing(a: &str, b: &str) -> bool {
+    comparable_text(a) == comparable_text(b) || timing_units(a).len() == timing_units(b).len()
+}
+
+/// `from`'s word starts and ends for the words of `to`, and the text to
+/// give `to`. Where a word is split into syllables differently, it takes
+/// `from`'s syllable marks if it's spelled the same, else just the word's
+/// own start and end. `None` if the words can't be matched up.
+#[allow(clippy::type_complexity)]
+fn matched_words(
+    from: &LyricLine,
+    to: &LyricLine,
+) -> Option<(String, Vec<Option<f64>>, Vec<Option<f64>>)> {
+    let start = |i: usize| from.word_overrides.get(i).copied().flatten();
+    let end = |i: usize| from.word_end_overrides.get(i).copied().flatten();
+    let units = timing_units(&from.text).len();
+    if units == timing_units(&to.text).len() {
+        let (starts, ends) = (0..units).map(|i| (start(i), end(i))).unzip();
+        return Some((to.text.clone(), starts, ends));
+    }
+    let real = |w: &&str| !timing_units(w).is_empty();
+    let from_words: Vec<&str> = from.text.split_whitespace().filter(real).collect();
+    let to_words: Vec<&str> = to.text.split_whitespace().filter(real).collect();
+    if from_words.len() != to_words.len()
+        || comparable_text(&from.text) != comparable_text(&to.text)
+    {
+        return None;
+    }
+    let (mut text, mut starts, mut ends) = (Vec::new(), Vec::new(), Vec::new());
+    let mut at = 0;
+    for (a, b) in from_words.into_iter().zip(to_words) {
+        let (n, m) = (timing_units(a).len(), timing_units(b).len());
+        let same_spelling = normalize_text(a) == normalize_text(b);
+        if n == m || same_spelling {
+            text.push(if n == m { b } else { a });
+            starts.extend((at..at + n).map(start));
+            ends.extend((at..at + n).map(end));
+        } else {
+            text.push(b);
+            starts.push(start(at));
+            starts.resize(starts.len() + m - 1, None);
+            ends.resize(ends.len() + m - 1, None);
+            ends.push(end(at + n - 1));
+        }
+        at += n;
+    }
+    Some((text.join(" "), starts, ends))
+}
+
+/// Gives the line at `idx` the word timing of the one at `src`, counted from
+/// its own start; notes how that went in `done`. Both must be timed.
+///
+/// The line's start is never changed, nor an end that was set. An automatic
+/// end stays automatic, but long enough for the words. Words that would go
+/// on past the line's end, or into the next line, stop there; if some
+/// wouldn't even begin by then, they're all squeezed to fit.
+fn fine_tune_like(lines: &mut [LyricLine], src: usize, idx: usize, done: &mut FineTuningCopied) {
+    /// The least the last word gets, in seconds.
+    const LAST_WORD: f64 = 0.1;
+    let (Some(base), Some(start)) = (lines[src].start, lines[idx].start) else {
+        return;
+    };
+    let from = &lines[src];
+    if !is_fine_tuned(from) {
+        done.untuned += 1;
+        return;
+    }
+    let Some((text, starts, mut ends)) = matched_words(from, &lines[idx]) else {
+        done.differing += 1;
+        return;
+    };
+    // The last word lasts until the line's end, if it has none of its own.
+    if let Some(end @ None) = ends.last_mut() {
+        *end = from.sing_end_override;
+    }
+    let next = next_main_line(lines, idx)
+        .filter(|_| !lines[idx].is_backing)
+        .and_then(|l| l.start);
+    let own_end = lines[idx].sing_end_override;
+    let limit = [own_end, next].into_iter().flatten();
+    let limit = limit.fold(f64::INFINITY, f64::min);
+    let room = limit - start - LAST_WORD;
+    if room <= 0.0 {
+        done.no_room += 1;
+        return;
+    }
+    let after = |t: &f64| t - base;
+    let last_start = starts.iter().flatten().map(after).fold(0.0, f64::max);
+    let squeeze = if last_start > room {
+        done.squeezed += 1;
+        room / last_start
+    } else {
+        1.0
+    };
+    let begins = |t: f64| (start + (t - base) * squeeze).max(0.0);
+    let ends_at: Vec<Option<f64>> = ends
+        .iter()
+        .map(|t| t.map(|t| begins(t).min(limit)))
+        .collect();
+    let length = (from.sing_end_override.iter().chain(ends.iter().flatten()))
+        .map(after)
+        .chain(from.estimated_sing_duration)
+        .reduce(f64::max);
+    let to = &mut lines[idx];
+    to.text = text;
+    to.word_overrides = starts.into_iter().map(|t| t.map(begins)).collect();
+    to.word_end_overrides = ends_at;
+    if let (None, Some(length)) = (own_end, length) {
+        to.estimated_sing_duration = Some(length * squeeze);
+    }
+    done.copied += 1;
+}
+
+/// Copies only the word timing of the lines at `sources` onto the
+/// `sources.len()` consecutive lines from `first_target` on, whose own
+/// start and end times stay (see [`fine_tune_like`]). For a repeat whose
+/// lines are already tapped. Lines with different words are left alone.
+///
+/// Every line, copied from or onto, must be timed. On an error nothing
+/// changes.
+pub fn copy_fine_tuning(
+    lines: &mut [LyricLine],
+    sources: &[usize],
+    first_target: usize,
+) -> Result<FineTuningCopied, String> {
+    check_copy_range(lines, sources, first_target)?;
+    let targets = first_target..first_target + sources.len();
+    let mut all = sources.iter().copied().chain(targets.clone());
+    if let Some(i) = all.find(|&i| lines[i].start.is_none()) {
+        return Err(format!("Line {} has no start time yet.", i + 1));
+    }
+    let mut done = FineTuningCopied::default();
+    for (&src, idx) in sources.iter().zip(targets) {
+        fine_tune_like(lines, src, idx, &mut done);
+    }
+    if done.copied > 0 {
+        return Ok(done);
+    }
+    Err(if done.untuned > 0 {
+        "The lines you ticked have no fine-tuned words to copy."
+    } else if done.no_room > 0 {
+        "There's no room for the words: the line ends, or the next one starts, right when it \
+         starts."
+    } else {
+        "The words are different, so there's nothing to copy."
+    }
+    .to_string())
+}
+
+/// Every line with the same words as one of the `sources` that could take
+/// its fine-tuning, as (source, line): timed, and not fine-tuned itself.
+pub fn same_lines_to_fine_tune(lines: &[LyricLine], sources: &[usize]) -> Vec<(usize, usize)> {
+    let from: Vec<(usize, String)> = sources
+        .iter()
+        .filter(|&&i| lines[i].start.is_some() && is_fine_tuned(&lines[i]))
+        .map(|&i| (i, comparable_text(&lines[i].text)))
+        .filter(|(_, words)| !words.is_empty())
+        .collect();
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if line.start.is_none() || is_fine_tuned(line) || sources.contains(&idx) {
+            continue;
+        }
+        let words = comparable_text(&line.text);
+        if let Some((src, _)) = from.iter().find(|(_, w)| *w == words) {
+            out.push((*src, idx));
+        }
+    }
+    out
+}
+
+/// Copies the fine-tuning of the lines at `sources` onto every line in the
+/// song with the same words (see [`same_lines_to_fine_tune`]).
+pub fn copy_fine_tuning_to_all(lines: &mut [LyricLine], sources: &[usize]) -> FineTuningCopied {
+    let mut done = FineTuningCopied::default();
+    for (src, idx) in same_lines_to_fine_tune(lines, sources) {
+        fine_tune_like(lines, src, idx, &mut done);
+    }
+    done
+}
+
+/// Copies the timing of the lines at `sources` (sorted; each must be
+/// timed) onto the `sources.len()` consecutive lines starting at
+/// `first_target`, shifted so the first target starts at `target_start` -
+/// for a repeated chorus/verse sung to the same rhythm. Each target gets
+/// its source's start, explicit end and - where the words can be matched up
+/// (see [`matched_words`]) - every word's start/end override, all moved by
+/// the same offset; a target whose words differ gets its start
+/// and end only (its word timing reset to the estimate). Voice, backing
+/// status and countdown setting stay the target's own.
+///
+/// All-or-nothing: checked on a copy like a typed time (no overlaps with
+/// neighboring lines, nothing before 0:00), and on any problem nothing
+/// changes and the reason is returned. Returns how many target lines had
+/// different words (so their word timing wasn't copied).
+pub fn copy_timing(
+    lines: &mut [LyricLine],
+    sources: &[usize],
+    first_target: usize,
+    target_start: f64,
+) -> Result<usize, String> {
+    check_copy_range(lines, sources, first_target)?;
     if !target_start.is_finite() || target_start < 0.0 {
         return Err("The repeat's start time can't be negative.".to_string());
     }
@@ -1295,13 +1537,12 @@ pub fn copy_timing(
         to.start = shift(from.start);
         to.sing_end_override = shift(from.sing_end_override);
         to.estimated_sing_duration = from.estimated_sing_duration;
-        let units = timing_units(&to.text).len();
-        if timing_units(&from.text).len() == units {
-            to.word_overrides = from.word_overrides.iter().map(|t| shift(*t)).collect();
-            to.word_end_overrides = from.word_end_overrides.iter().map(|t| shift(*t)).collect();
-            to.word_overrides.resize(units, None);
-            to.word_end_overrides.resize(units, None);
+        if let Some((text, starts, ends)) = matched_words(from, to) {
+            to.text = text;
+            to.word_overrides = starts.into_iter().map(shift).collect();
+            to.word_end_overrides = ends.into_iter().map(shift).collect();
         } else {
+            let units = timing_units(&to.text).len();
             to.word_overrides = vec![None; units];
             to.word_end_overrides = vec![None; units];
             differing += 1;
@@ -3413,6 +3654,195 @@ mod tests {
         assert_eq!(lines[5].sing_end_override, Some(35.0));
         // Text stays the target's own.
         assert_eq!(lines[4].text, "hold me NOW!");
+    }
+
+    /// [`chorus_song`] with the second chorus's lines tapped, not evenly
+    /// with the first's.
+    fn tapped_twice() -> Vec<LyricLine> {
+        let mut lines = chorus_song();
+        lines[4].start = Some(30.0);
+        lines[5].start = Some(33.5);
+        lines[6].start = Some(37.0);
+        lines
+    }
+
+    fn near(got: &[Option<f64>], want: &[Option<f64>]) {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert_eq!(g.is_some(), w.is_some(), "{got:?} {want:?}");
+            let (g, w) = (g.unwrap_or(0.0), w.unwrap_or(0.0));
+            assert!((g - w).abs() < 1e-6, "{got:?} {want:?}");
+        }
+    }
+
+    #[test]
+    fn copying_fine_tuning_leaves_starts_and_ends_alone() {
+        let mut lines = tapped_twice();
+        lines[4].sing_end_override = Some(33.0);
+        let times = |l: &[LyricLine]| -> Vec<_> {
+            l.iter().map(|l| (l.start, l.sing_end_override)).collect()
+        };
+        let before = times(&lines);
+        // The first chorus's second line: a pause before its last word.
+        lines[2].word_overrides = vec![Some(12.5), Some(12.9), Some(14.4)];
+        let done = copy_fine_tuning(&mut lines, &[1, 2], 4).unwrap();
+        assert_eq!((done.copied, done.squeezed, done.differing), (2, 0, 0));
+        assert_eq!(times(&lines), before);
+        near(
+            &lines[4].word_overrides,
+            &[Some(30.0), Some(30.8), Some(31.2)],
+        );
+        near(&lines[4].word_end_overrides, &[None, None, Some(31.9)]);
+        // Counted from the line's own start, not the first chorus's gap. Its
+        // last word is as long as the original's, whose line ends with it.
+        near(
+            &lines[5].word_overrides,
+            &[Some(33.5), Some(33.9), Some(35.4)],
+        );
+        near(&lines[5].word_end_overrides, &[None, None, Some(36.0)]);
+        // Its automatic end leaves time for that.
+        let timed = resolve_timing(&lines, Some(60.0));
+        assert!((timed[5].sing_end - 36.0).abs() < 1e-6);
+        assert_eq!(lines[4].text, "hold me NOW!");
+    }
+
+    #[test]
+    fn copied_words_stay_inside_the_line() {
+        // Only the last word is too long: it's cut, the rhythm stays.
+        for own_end in [None, Some(31.5)] {
+            let mut lines = tapped_twice();
+            lines[4].sing_end_override = own_end;
+            lines[5].start = Some(if own_end.is_some() { 33.0 } else { 31.5 });
+            let done = copy_fine_tuning(&mut lines, &[1], 4).unwrap();
+            assert_eq!(done.squeezed, 0);
+            near(
+                &lines[4].word_overrides,
+                &[Some(30.0), Some(30.8), Some(31.2)],
+            );
+            near(&lines[4].word_end_overrides, &[None, None, Some(31.5)]);
+            assert_eq!(lines[4].sing_end_override, own_end);
+        }
+        // The last word wouldn't begin in time: squeezed.
+        let mut lines = tapped_twice();
+        lines[5].start = Some(30.7);
+        let done = copy_fine_tuning(&mut lines, &[1], 4).unwrap();
+        assert_eq!(done.squeezed, 1);
+        near(
+            &lines[4].word_overrides,
+            &[Some(30.0), Some(30.4), Some(30.6)],
+        );
+        // No room at all.
+        lines[5].start = Some(30.0);
+        let before = lines.clone();
+        assert!(copy_fine_tuning(&mut lines, &[1], 4).is_err());
+        assert_eq!(lines, before);
+    }
+
+    #[test]
+    fn fine_tuning_goes_onto_every_same_line_at_once() {
+        // One fine-tuned line early on, then ten of it back to back, tapped
+        // a little closer together than the first one is long.
+        let mut lines = vec![LyricLine::new("sing it one more time")];
+        lines[0].start = Some(10.0);
+        lines[0].sing_end_override = Some(12.2);
+        lines[0].word_overrides = [10.0, 10.3, 10.6, 11.0, 11.4].map(Some).to_vec();
+        for i in 0..10 {
+            let mut l = LyricLine::new("sing it one more time");
+            l.start = Some(60.0 + i as f64 * 2.0);
+            lines.push(l);
+        }
+        // Copying the line times too is refused: it runs into the next line.
+        let refused = copy_timing(&mut lines, &[0], 4, 66.0).unwrap_err();
+        assert!(refused.contains("can't be after the next line starts"));
+        // Some that aren't to be touched: fine-tuned, not timed, other words.
+        lines[3].word_overrides[2] = Some(64.9);
+        let mut untimed = LyricLine::new("sing it one more time");
+        untimed.starts_new_block = true;
+        lines.push(untimed);
+        lines.push(LyricLine::new("something else"));
+        let before = lines.clone();
+        assert_eq!(same_lines_to_fine_tune(&lines, &[0]).len(), 9);
+        let done = copy_fine_tuning_to_all(&mut lines, &[0]);
+        assert_eq!((done.copied, done.squeezed), (9, 0));
+        for i in [0, 3, 11, 12] {
+            assert_eq!(lines[i], before[i]);
+        }
+        for i in (1..=10).filter(|i| *i != 3) {
+            let start = 60.0 + (i - 1) as f64 * 2.0;
+            assert_eq!(
+                (lines[i].start, lines[i].sing_end_override),
+                (Some(start), None)
+            );
+            let words = [0.0, 0.3, 0.6, 1.0, 1.4].map(|w| Some(start + w));
+            near(&lines[i].word_overrides, &words);
+            let length = if i == 10 { 2.2 } else { 2.0 };
+            near(&lines[i].word_end_overrides[4..], &[Some(start + length)]);
+        }
+        // Nothing left to do, and nothing to copy from a plain line.
+        assert!(same_lines_to_fine_tune(&lines, &[0]).is_empty());
+        assert!(same_lines_to_fine_tune(&before, &[1]).is_empty());
+    }
+
+    #[test]
+    fn copied_fine_tuning_brings_syllables_along() {
+        let line = |text: &str, start| {
+            let mut l = LyricLine::new(text);
+            l.start = Some(start);
+            l
+        };
+        let mut a = line("beau|ti|ful day", 10.0);
+        a.word_overrides = vec![Some(10.0), Some(10.5), Some(11.0), Some(12.0)];
+        a.word_end_overrides = vec![None, None, Some(11.8), None];
+        let mut lines = vec![a, line("beautiful day!", 20.0), line("Beautiful day", 30.0)];
+        let mut raw = "beau|ti|ful day\n\n[Chorus]\nbeautiful day!\nBeautiful day\n".to_string();
+        let before = lines.clone();
+        copy_fine_tuning(&mut lines, &[0], 1).unwrap();
+        assert_eq!(lines[1].text, "beau|ti|ful day!");
+        // The lyrics box follows, so parsing again keeps it all.
+        update_raw_lines(&mut raw, &before, &lines);
+        assert_eq!(
+            raw,
+            "beau|ti|ful day\n\n[Chorus]\nbeau|ti|ful day!\nBeautiful day\n"
+        );
+        let (parsed, _) = merge_reparsed_lyrics(&lines, &raw, None);
+        assert_eq!(parsed[1].word_overrides, lines[1].word_overrides);
+        let mut edited = "something else".to_string();
+        update_raw_lines(&mut edited, &before, &lines);
+        assert_eq!(edited, "something else");
+        // Copying the line times too brings them along as well.
+        let mut whole = before.clone();
+        assert_eq!(copy_timing(&mut whole, &[0], 1, 20.0), Ok(0));
+        assert_eq!(whole[1].word_overrides, lines[1].word_overrides);
+        near(
+            &lines[1].word_overrides,
+            &[Some(20.0), Some(20.5), Some(21.0), Some(22.0)],
+        );
+        // Spelled differently (a capital): the whole word's start and end.
+        copy_fine_tuning(&mut lines, &[0], 2).unwrap();
+        assert_eq!(lines[2].text, "Beautiful day");
+        near(&lines[2].word_overrides, &[Some(30.0), Some(32.0)]);
+        near(&lines[2].word_end_overrides, &[Some(31.8), None]);
+    }
+
+    #[test]
+    fn fine_tuning_that_cannot_be_copied_changes_nothing() {
+        let mut lines = tapped_twice();
+        let before = lines.clone();
+        // Different words, no start yet, onto itself, nothing fine-tuned.
+        lines[4].text = "something else entirely here".into();
+        assert!(copy_fine_tuning(&mut lines, &[1], 4).is_err());
+        lines[4] = LyricLine::new("hold me now");
+        assert!(copy_fine_tuning(&mut lines, &[1], 4).is_err());
+        lines[4] = before[4].clone();
+        assert!(copy_fine_tuning(&mut lines, &[1, 2], 2).is_err());
+        assert!(copy_fine_tuning(&mut lines, &[4], 1).is_err());
+        assert_eq!(lines, before);
+        // One line of two differs: the other is still copied.
+        lines[5].text = "never ever let me go".into();
+        lines[2].word_overrides[1] = Some(13.0);
+        let done = copy_fine_tuning(&mut lines, &[1, 2], 4).unwrap();
+        assert_eq!((done.copied, done.differing), (1, 1));
+        assert_eq!(lines[5].sing_end_override, None);
     }
 
     #[test]

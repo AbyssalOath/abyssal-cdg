@@ -107,7 +107,8 @@ once you know your way around.
 - Run a karaoke night: a searchable library of your `.cdg`, MP3+G and
   karaoke video files, and your Abyssal projects and LRC/UltraStar files
   with no export step (network shares and NAS folders too), the singer
-  rotation, and a singer screen for the TV.
+  rotation, and a singer screen for the TV that you lay out yourself,
+  with your own pictures and slideshows.
 - Key and tempo changes for any song, remembered per singer, and "Open in
   the editor" to fix a song's timing mid-show.
 - Background music between singers, from music folders or by pausing and

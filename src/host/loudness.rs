@@ -7,6 +7,8 @@
 //!   on the same level as the others. Only the playback volume changes;
 //!   files are never touched. Background music from folders is matched to
 //!   the songs the same way ([`music_volume`]).
+//!   A quiet song whose peaks leave no room has those softened as it plays
+//!   (`limiter.rs`), unless the host turned that off.
 //! - **Song volumes**: what the host sets for a song by ear, on top of
 //!   that, kept by song number for every singer and night.
 
@@ -19,12 +21,15 @@ use std::path::{Path, PathBuf};
 /// safe. Turning a quiet one up only works as far as its peaks allow. (It
 /// was -18 until 0.5.0: songs came out so much quieter that hosts turned
 /// the whole mixer up, microphones included.)
-const TARGET: f64 = -14.0;
+pub const TARGET: f64 = -14.0;
 /// The most a song is turned up or down, in dB.
 const MAX_UP: f64 = 12.0;
 const MAX_DOWN: f64 = 20.0;
 /// Peaks stay this far under full scale when a song is turned up, in dB.
-const PEAK: f64 = -1.0;
+pub const PEAK: f64 = -1.0;
+/// How far past that a song is turned up when its loudest moments are
+/// softened (`limiter.rs`), in dB. Much more, and it would sound squashed.
+const MAX_SOFTEN: f64 = 8.0;
 
 /// How far the host can turn one song up or down, in dB.
 pub const MAX_SONG_DB: i8 = 12;
@@ -138,22 +143,67 @@ fn measure(audio: &[i16], channels: u16, rate: u32) -> Option<f64> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Level {
     /// How much to turn it up (or down, negative) to match the others, in
-    /// dB. 0 if it can't be told.
+    /// dB. 0 if it can't be told. This may take softening its loudest
+    /// moments: see [`Level::up`].
     pub db: f32,
     /// How far it can be turned up before its peaks distort, in dB.
     pub room: f32,
 }
 
+impl Level {
+    /// How much to turn a song up (or down), if its loudest moments may be
+    /// softened or not.
+    pub fn up(self, soften: bool) -> f32 {
+        if soften {
+            self.db
+        } else {
+            self.db.min(self.room)
+        }
+    }
+
+    /// Matching the others takes softening.
+    pub fn softened(self, soften: bool) -> bool {
+        soften && self.db > self.room + 0.5
+    }
+}
+
+/// What a recording measures, for [`level`] and the loudness report
+/// (`loud_report.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Reading {
+    /// In LUFS. `None`: silent, or too short to tell.
+    pub loud: Option<f32>,
+    pub level: Level,
+}
+
+impl Reading {
+    /// How far under the others the song still is once leveled, in dB.
+    pub fn short(&self, soften: bool) -> f32 {
+        let loud = self.loud.unwrap_or(TARGET as f32);
+        (TARGET as f32 - loud - self.level.up(soften)).max(0.0)
+    }
+}
+
 /// Measures a recording to play it as loud as the others.
 pub fn level(audio: &[i16], channels: u16, rate: u32) -> Level {
+    read(audio, channels, rate).level
+}
+
+pub fn read(audio: &[i16], channels: u16, rate: u32) -> Reading {
     let peak = audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
     let room = (PEAK - 20.0 * (peak.max(1) as f64 / 32768.0).log10()).max(0.0);
-    let db = measure(audio, channels, rate).map_or(0.0, |loud| {
-        (TARGET - loud).clamp(-MAX_DOWN, MAX_UP).min(room)
+    let loud = measure(audio, channels, rate);
+    let db = loud.map_or(0.0, |loud| {
+        (TARGET - loud)
+            .clamp(-MAX_DOWN, MAX_UP)
+            .min(room + MAX_SOFTEN)
     });
-    Level {
-        db: db as f32,
-        room: room as f32,
+    Reading {
+        loud: loud.map(|l| l as f32),
+        level: Level {
+            db: db as f32,
+            room: room as f32,
+        },
     }
 }
 
@@ -280,10 +330,13 @@ mod tests {
         assert!((level(-6.0) + 8.0).abs() < 0.1, "loud: down to -14");
         assert!((level(-24.0) - 10.0).abs() < 0.1, "quiet: up to -14");
         assert_eq!(level(-50.0), MAX_UP as f32, "only so far");
-        // Quiet with one loud peak: there's no room to turn it up.
+        // Quiet with one loud peak: there's no room to turn it up, unless
+        // that's softened, and then only so far.
         let mut spiky = tone(44_100, 2, 2, 2.0, -30.0);
         spiky[1000] = i16::MIN;
-        assert_eq!(super::level(&spiky, 2, 44_100), Level::default());
+        let l = super::level(&spiky, 2, 44_100);
+        assert_eq!((l.up(false), l.up(true)), (0.0, MAX_SOFTEN as f32));
+        assert!(l.softened(true) && !l.softened(false));
         assert_eq!(super::level(&[0; 88_200], 2, 44_100).db, 0.0, "silence");
     }
 

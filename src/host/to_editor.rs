@@ -149,12 +149,12 @@ pub const NOTHING_TO_OPEN: &str = "No project was found for this song, and a vid
      the same name, or open the project in the editor once so it's in Recent.";
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::host::library::tests::TempDir;
     use crate::host::library::SongFiles;
 
-    fn song(files: SongFiles, artist: &str, title: &str) -> Song {
+    pub(crate) fn song(files: SongFiles, artist: &str, title: &str) -> Song {
         Song {
             number: 1,
             artist: artist.into(),

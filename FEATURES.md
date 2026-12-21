@@ -843,16 +843,29 @@ timing to…**:
 - The dialog points at the next place those lines repeat (same words,
   ignoring capitalization and punctuation) - **Find repeat** jumps to it
   again, or set the first line yourself.
-- A preview pairs each copied line with its target: ✔ = same words, so
-  every word's timing is copied; ≠ = different words, so only the line's
-  start/end are copied and its words go back to the estimate.
-- Set where the repeat starts: **Where line N already starts** (if it's
-  tapped), or play the song and click **⏱ It starts now** the moment the
-  repeat begins (tap latency compensation applies).
+- A preview pairs each copied line with its target: ✔ = the words match,
+  so every word's timing can be copied; ≠ = different words, so it can't.
+- **Copy fine-tuning** is for a repeat whose lines are already tapped. It
+  copies only the word timing: how long after the line's start each word
+  is sung, and for how long. No line's start or end time changes. Words
+  that would go on past the line's end or into the next line stop there;
+  if a word wouldn't even begin in time, the words are squeezed to fit,
+  and the status says so. Lines with different words are left alone.
+- **Copy to every line with these words (N)** does that in one click for
+  every other timed line in the song with the same words - for a line sung
+  ten times in a row, tick the one you fine-tuned. Lines you've already
+  fine-tuned are skipped, so it never overwrites your work.
+- **The line times too** is for a repeat that isn't tapped yet. Say where
+  it starts: **Where line N already starts**, or play the song and click
+  **⏱ It starts now** the moment it begins (tap latency compensation
+  applies). Every line and word then lands at the same spacing as the
+  original, replacing any start times those lines had. A line with
+  different words gets its start and end only. It's all-or-nothing: if the
+  copy would overlap a neighboring line, nothing changes and the status
+  says which line.
 
-Every line and word lands at the same spacing as the original. It's
-all-or-nothing - if the copy would overlap a neighboring line, nothing
-changes and the status says which line - and Ctrl+Z undoes it.
+A word marked with syllables in the original gets the same marks in the
+repeat. Ctrl+Z undoes either copy.
 
 ## Syllables (per-syllable timing)
 

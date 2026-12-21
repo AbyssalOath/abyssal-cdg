@@ -19,6 +19,7 @@ use super::look::Scroller;
 use super::player::PictureFeed;
 use super::reactions::{Floats, Tally};
 use super::shortcuts::{fullscreen_pressed, Shortcut, Shortcuts, FULLSCREEN_KEY};
+use super::slides;
 use egui::{Color32, TextureHandle};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -140,10 +141,12 @@ impl OwnedCodes {
 #[derive(Clone, Default, PartialEq)]
 pub struct OwnedLook {
     pub backdrop: Option<TextureHandle>,
+    pub pictures: Vec<super::slides::Shown>,
     pub fill: bool,
     pub brightness_pct: u8,
     pub title: String,
     pub invite: bool,
+    pub words: super::layout::WordLayout,
     pub between_singers: bool,
     pub margin_pct: u8,
     pub box_pct: u8,
@@ -154,10 +157,12 @@ impl OwnedLook {
     pub fn borrowed(&self, line: bool) -> display::Look<'_> {
         display::Look {
             backdrop: self.backdrop.as_ref(),
+            pictures: &self.pictures,
             fill: self.fill,
             brightness_pct: self.brightness_pct,
             title: &self.title,
             invite: self.invite,
+            words: self.words,
             line,
             between_singers: self.between_singers,
             margin_pct: self.margin_pct,
@@ -282,6 +287,10 @@ impl ScreenShare {
             // The night acts on them: wake it, if nothing is playing.
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
+        // A slideshow's next fade.
+        if let Some(wait) = st.next_slide() {
+            ctx.request_repaint_after(wait);
+        }
         // Keep drawing while there's something moving: a song's picture,
         // or a countdown. Otherwise the night asks when something changes.
         match &st.view {
@@ -318,6 +327,19 @@ impl ScreenState {
             Some(t) => t.set(img, opts),
             None => self.tex = Some(ctx.load_texture("host_screen", img, opts)),
         }
+    }
+
+    /// How long until a slideshow on the screen moves.
+    fn next_slide(&self) -> Option<Duration> {
+        let shows = match self.view {
+            ScreenView::Idle { .. } => true,
+            ScreenView::UpNext { .. } | ScreenView::Cheers { .. } => self.look.between_singers,
+            ScreenView::Picture { .. } | ScreenView::Pick { .. } => false,
+        };
+        if !shows {
+            return None;
+        }
+        slides::next_change(&self.look.pictures, slides::clock())
     }
 
     /// Draws the screen into `rect` (the window, or the preview).
@@ -386,6 +408,10 @@ impl ScreenState {
                 result,
             }),
         };
+        if let Some(wait) = self.next_slide() {
+            // Enough for the little preview; the TV's window asks for more.
+            ctx.request_repaint_after(wait.max(Duration::from_millis(100)));
+        }
         let codes = self.codes.borrowed();
         let look = self.look.borrowed(self.line.is_some());
         let line = self.line.as_deref().filter(|_| look.shows_on(&screen));

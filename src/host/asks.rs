@@ -185,15 +185,7 @@ impl AskBook {
 
     /// The list as CSV (newest first), for a spreadsheet.
     pub fn csv(&self) -> String {
-        fn field(s: &str) -> String {
-            // Quoted, with quotes doubled; a leading = + - @ is defused so a
-            // spreadsheet never runs a guest's text as a formula.
-            let s = match s.chars().next() {
-                Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{s}"),
-                _ => s.to_string(),
-            };
-            format!("\"{}\"", s.replace('"', "\"\""))
-        }
+        use csv_cell as field;
         let mut out = String::from("When,Artist,Title,Note,From,Done\r\n");
         for a in self.list() {
             out.push_str(
@@ -263,6 +255,16 @@ pub fn when(at: u64) -> String {
         Some(t) => t.format("%Y-%m-%d %H:%M").to_string(),
         None => String::new(),
     }
+}
+
+/// Text for a CSV file: quoted, with quotes doubled; a leading = + - @ is
+/// defused so a spreadsheet never runs a guest's text as a formula.
+pub fn csv_cell(s: &str) -> String {
+    let s = match s.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{s}"),
+        _ => s.to_string(),
+    };
+    format!("\"{}\"", s.replace('"', "\"\""))
 }
 
 #[cfg(test)]

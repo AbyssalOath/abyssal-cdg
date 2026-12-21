@@ -3,7 +3,9 @@
 //! nobody's up (and between two singers, if the host wants). Unless the host
 //! sets any of it, the screen is as it was before 0.4.9.
 
+use super::collage::Picture;
 use super::display;
+use super::layout::{self, Say, WordLayout};
 use super::night::Night;
 use super::screen_window::OwnedLook;
 use egui::{Align2, Color32, FontId, Painter, Rect};
@@ -11,6 +13,7 @@ use image::{DynamicImage, ImageDecoder, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 /// The host's picture: our own copy, so it's still there when the original
@@ -19,7 +22,7 @@ const PICTURE_FILENAME: &str = "host-screen-picture.jpg";
 /// The copy covers a 1080p screen, with no side longer than this (a size
 /// every graphics card can show).
 const COVER: [f32; 2] = [1920.0, 1080.0];
-const MAX_SIDE: f32 = 2048.0;
+pub const MAX_SIDE: f32 = 2048.0;
 
 const DEFAULT_TITLE: &str = "Karaoke";
 const MAX_TITLE_CHARS: usize = 60;
@@ -29,15 +32,19 @@ const MAX_TEXT_CHARS: usize = 200;
 const LINE_NAMES: usize = 8;
 
 /// Added in 0.4.9.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ScreenPrefs {
     /// Shown big while nobody's up. Empty: no title (it's in the picture).
     pub title: String,
     /// How to get on the list, under the title.
     pub invite: bool,
+    /// Where the host put the words (added in 0.5.2).
+    pub words: WordLayout,
     /// There's a picture: when it was chosen, so a new one is noticed.
     pub picture: Option<u64>,
+    /// Pictures over that one, the last on top (added in 0.5.2).
+    pub pictures: Vec<Picture>,
     /// The picture fills the screen, its edges cut off if its shape is
     /// different (otherwise all of it shows, with black bars).
     pub fill: bool,
@@ -63,7 +70,9 @@ impl Default for ScreenPrefs {
         ScreenPrefs {
             title: DEFAULT_TITLE.into(),
             invite: true,
+            words: WordLayout::default(),
             picture: None,
+            pictures: Vec::new(),
             fill: true,
             brightness_pct: 100,
             line: false,
@@ -101,9 +110,20 @@ impl ScreenPrefs {
 
 // ---- the picture ---------------------------------------------------------
 
-/// Copies the picture at `from` into the data folder, the right way up and
-/// no bigger than the screen needs. Returns its stamp.
-fn import(dir: &Path, from: &Path) -> Result<u64, String> {
+/// For a computer with no data folder.
+pub const NO_FOLDER: &str = "There's no folder to keep the picture in on this computer.";
+
+/// Asks for a picture file (or several).
+pub fn picture_dialog() -> rfd::FileDialog {
+    rfd::FileDialog::new().add_filter(
+        "Pictures",
+        &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"],
+    )
+}
+
+/// The picture at `from`, the right way up and no bigger than the screen
+/// needs.
+pub fn read(from: &Path) -> Result<DynamicImage, String> {
     let open = || -> image::ImageResult<DynamicImage> {
         let mut decoder = ImageReader::open(from)?
             .with_guessed_format()?
@@ -119,12 +139,17 @@ fn import(dir: &Path, from: &Path) -> Result<u64, String> {
         .max(COVER[1] / h)
         .min(MAX_SIDE / w.max(h))
         .min(1.0);
-    let img = if scale < 1.0 {
+    Ok(if scale < 1.0 {
         let side = |v: f32| ((v * scale).round() as u32).max(1);
         img.resize_exact(side(w), side(h), image::imageops::FilterType::Triangle)
     } else {
         img
-    };
+    })
+}
+
+/// Copies the picture at `from` into the data folder. Returns its stamp.
+fn import(dir: &Path, from: &Path) -> Result<u64, String> {
+    let img = read(from)?;
     // See-through parts (a logo's) show the screen's black.
     let mut flat =
         image::RgbaImage::from_pixel(img.width(), img.height(), image::Rgba([0, 0, 0, 255]));
@@ -276,7 +301,7 @@ pub struct LookTab {
     error: Option<String>,
     scroller: Scroller,
     /// The preview shows a song (rather than nobody up).
-    song: bool,
+    pub song: bool,
     /// A CD+G's shape in plain blue, for that.
     sample: Option<egui::TextureHandle>,
 }
@@ -291,13 +316,53 @@ impl Night {
             ui.selectable_value(&mut self.look_tab.song, true, "During a song");
         });
         ui.add_space(6.0);
-        let w = ui.available_width().min(400.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, w * 9.0 / 16.0), egui::Sense::hover());
-        self.look_preview(ui.painter(), rect);
+        let arrange = !self.look_tab.song;
+        // All of it in view, with the controls under it, without scrolling.
+        let tall = (ui.clip_rect().height() - 70.0).max(200.0);
+        let w = ui.available_width().min(tall * 16.0 / 9.0).min(800.0);
+        let sense = if arrange {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let (rect, r) = ui.allocate_exact_size(egui::vec2(w, w * 9.0 / 16.0), sense);
+        if arrange {
+            let line = self
+                .look
+                .line(self.preview_names(&self.idle_names()))
+                .is_some();
+            let own = self.owned_look();
+            let look = own.borrowed(line);
+            let area = display::own_area(rect, &look);
+            let music = self.preview_music();
+            let say = Say {
+                next: &[],
+                music: music.as_deref(),
+                room_open: self.owned_codes().room_open,
+            };
+            let painter = ui.painter().clone();
+            let lay = |w, spot| {
+                let b = layout::block(&painter, area, w, spot, &look, &say, Color32::GRAY)?;
+                Some(b.rect)
+            };
+            let p = &mut self.look;
+            self.collage
+                .edit(ui, &r, area, &mut p.pictures, &mut p.words, &lay);
+            self.look_preview(ui.painter(), rect);
+            let over = ui.painter().with_clip_rect(rect.expand(6.0));
+            let words = self.look.words;
+            self.collage
+                .draw_selection(&over, area, &self.look.pictures, |w| lay(w, words.spot(w)));
+        } else {
+            self.look_preview(ui.painter(), rect);
+        }
         ui.ctx().request_repaint_after(Duration::from_millis(50));
+        if arrange {
+            self.arrange_settings(ui);
+        }
         ui.add_space(8.0);
 
-        ui.strong("Picture");
+        ui.strong("Background");
         let dir = self.data_dir().map(Path::to_path_buf);
         let p = &mut self.look;
         let mut picked: Option<PathBuf> = None;
@@ -315,12 +380,7 @@ impl Night {
                 )
                 .clicked()
             {
-                picked = rfd::FileDialog::new()
-                    .add_filter(
-                        "Pictures",
-                        &["png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff"],
-                    )
-                    .pick_file();
+                picked = picture_dialog().pick_file();
             }
             if p.picture.is_some() && ui.button("Remove").clicked() {
                 p.picture = None;
@@ -336,11 +396,16 @@ impl Night {
         if let Some(e) = &self.look_tab.error {
             ui.colored_label(ui.visuals().warn_fg_color, e);
         }
-        let names_show = self.names_can_show();
-        let p = &mut self.look;
-        if p.picture.is_some() {
+        if self.look.picture.is_some() {
+            let p = &mut self.look;
             ui.checkbox(&mut p.fill, "Fill the screen")
                 .on_hover_text("Cuts off the edges of a picture that isn't the screen's shape. Unticked, all of it shows, with black bars.");
+        }
+        ui.add_space(8.0);
+        self.collage_settings(ui);
+        let names_show = self.names_can_show();
+        let p = &mut self.look;
+        if p.picture.is_some() || !p.pictures.is_empty() {
             ui.horizontal(|ui| {
                 ui.label("Brightness");
                 ui.add(egui::Slider::new(&mut p.brightness_pct, 25..=100).suffix("%"));
@@ -363,7 +428,7 @@ impl Night {
                 "\"Scan the code to pick a song!\", or to ask you when no phone room is open.",
             );
         // (Without a picture or a label, there's never a box.)
-        let has_box = p.picture.is_some() || p.song_singer || p.song_next;
+        let has_box = p.picture.is_some() || !p.pictures.is_empty() || p.song_singer || p.song_next;
         ui.add_enabled_ui(has_box, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Box behind the words");
@@ -378,7 +443,7 @@ impl Night {
                         "There's only a box over a picture: choose one above, or turn on a \
                          label under \"During songs\".",
                     );
-                if r.changed() && p.picture.is_some() {
+                if r.changed() && (p.picture.is_some() || !p.pictures.is_empty()) {
                     // Show what it does.
                     self.look_tab.song = false;
                 }
@@ -411,7 +476,7 @@ impl Night {
         ui.separator();
         ui.checkbox(
             &mut p.between_singers,
-            "Also show the picture and the scrolling line between singers",
+            "Also show the pictures and the scrolling line between singers",
         )
         .on_hover_text("Behind \"Up next\" and the crowd's cheers. Unticked, those keep their plain black screen.");
         ui.add_space(8.0);
@@ -454,7 +519,7 @@ impl Night {
     fn choose_picture(&mut self, from: &Path) {
         let res = match self.data_dir() {
             Some(dir) => import(dir, from),
-            None => Err("There's no folder to keep the picture in on this computer.".into()),
+            None => Err(NO_FOLDER.into()),
         };
         match res {
             Ok(stamp) => {
@@ -506,25 +571,43 @@ impl Night {
         );
     }
 
+    /// The music line on the preview: made up if music is on but between
+    /// tracks. (Another app's music has no line.)
+    fn preview_music(&self) -> Option<String> {
+        let p = &self.music_prefs;
+        let folders = p.enabled && p.source == super::settings::MusicSource::Folders;
+        match self.player.music_title() {
+            Some(t) => Some(t.to_string()),
+            None => folders.then(|| "Artist - Song".to_string()),
+        }
+    }
+
+    /// The names on the preview's scrolling line: made-up ones if nobody's
+    /// coming up.
+    fn preview_names<'a>(&self, names: &'a [String]) -> &'a [String] {
+        static SAMPLE: LazyLock<[String; 3]> =
+            LazyLock::new(|| ["Ann", "Bo", "Cy"].map(Into::into));
+        match self.names_can_show() {
+            true if names.is_empty() => &SAMPLE[..],
+            true => names,
+            false => &[],
+        }
+    }
+
     /// The screen with nobody up, as it's set now (whatever the real one
     /// is showing).
     fn look_preview(&mut self, painter: &Painter, rect: Rect) {
         if self.look_tab.song {
             return self.song_preview(painter, rect);
         }
-        let sample = ["Ann".to_string(), "Bo".to_string(), "Cy".to_string()];
         let names = self.idle_names();
-        let names = match self.names_can_show() {
-            true if names.is_empty() => &sample[..],
-            true => &names,
-            false => &[],
-        };
         let look = self.owned_look();
-        let line = self.look.line(names);
+        let line = self.look.line(self.preview_names(&names));
         self.look_tab.scroller.set(line.as_deref());
+        let music = self.preview_music();
         let screen = display::Screen::Idle {
             next: &[],
-            music: None,
+            music: music.as_deref(),
         };
         let codes = self.owned_codes();
         let look = look.borrowed(line.is_some());
@@ -538,10 +621,12 @@ impl Night {
     pub(super) fn owned_look(&self) -> OwnedLook {
         OwnedLook {
             backdrop: self.backdrop.tex.clone(),
+            pictures: self.collage.shown(&self.look.pictures),
             fill: self.look.fill,
             brightness_pct: self.look.brightness_pct.clamp(25, 100),
             title: self.look.title.trim().to_string(),
             invite: self.look.invite,
+            words: self.look.words,
             between_singers: self.look.between_singers,
             margin_pct: self.look.margin_pct.min(display::MAX_MARGIN_PCT),
             box_pct: self.look.box_pct.min(100),
@@ -558,7 +643,7 @@ mod tests {
     fn older_settings_look_as_they_did() {
         let p: ScreenPrefs = serde_json::from_str("{}").unwrap();
         assert_eq!(p, ScreenPrefs::default());
-        assert!(p.title == "Karaoke" && p.invite && p.picture.is_none());
+        assert!(p.title == "Karaoke" && p.invite && p.picture.is_none() && p.pictures.is_empty());
         assert_eq!(p.line(&["Ann".into()]), None);
     }
 

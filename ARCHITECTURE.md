@@ -63,7 +63,7 @@ lyrics.rs    The data model: LyricLine (raw, user-entered - start, optional expl
              marks removed, and `word_char_spans` maps units into it. Also home to
              the timing edits that must stay all-or-nothing and overlap-checked:
              live taps (`apply_tap_start`/`apply_tap_end`), `shift_lines`,
-             `split_line`, `copy_timing` (chorus copy) and `find_repeat`.
+             `split_line`, `copy_timing` and `copy_fine_tuning` (chorus copy) and `find_repeat`.
 formats.rs   Import *and* export for LRC, UltraStar, and KOK lyric files, plus
              format auto-detection, and export-only `.srt` and karaoke `.ass`
              (`\kf` word wipes) subtitles. Import produces LyricLine values, same as
@@ -246,6 +246,10 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   showfile.rs  Saves tonight's show (`show.json`) after every change.
   loudness.rs  Even volumes: measures each song and background track as it
                loads (BS.1770), and keeps what the host set for single songs, by song number.
+  limiter.rs   Eases down the peaks of a song turned up past them, as it
+               plays.
+  loud_report.rs The loudness report: measures many songs in the
+               background and sums up what leveling does to them.
   player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
                video through the bundled ffmpeg, audio through rodio; key and
                tempo changes swapped in mid-song. A stopped song's sound
@@ -277,6 +281,14 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   look.rs      The host's own singer screen: picture, title and scrolling line
                while nobody's up, labels during songs, the margin, and their
                settings tab.
+  collage.rs   The host's own pictures on the singer screen: our copies of
+               them, where each goes (shares of the screen), and moving and
+               sizing them on the settings' preview.
+  slides.rs    Draws a picture spot: one picture, or a slideshow's fades, timed
+               by the clock so the TV and the previews agree.
+  layout.rs    Where the title, sign-up line and music line go: how far each
+               is from its usual place, laid out for the screen and the
+               preview alike.
   screen_window.rs The singer screen as a window of its own (an egui deferred
                viewport that draws itself, so it keeps playing when the main
                window is covered), sharing its state with night.rs; CD+G

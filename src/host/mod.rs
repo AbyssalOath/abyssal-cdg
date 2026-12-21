@@ -29,12 +29,16 @@ pub mod asks_ui;
 pub mod cache;
 pub mod celebrate;
 pub mod cloudflare;
+pub mod collage;
 pub mod display;
 pub mod e2e;
 pub mod keyshift;
+pub mod layout;
 pub mod library;
+pub mod limiter;
 pub mod local;
 pub mod look;
+pub mod loud_report;
 pub mod loudness;
 pub mod mediactl;
 pub mod music;
@@ -59,6 +63,7 @@ pub mod search;
 pub mod settings;
 pub mod shortcuts;
 pub mod showfile;
+pub mod slides;
 pub mod songbook;
 pub mod store;
 pub mod tap_test;
@@ -508,6 +513,9 @@ impl HostState {
                         SettingsTab::Playback => {
                             if let Some(n) = &mut self.night {
                                 n.playback_settings(ui);
+                                let library = self.library.as_ref().map(|l| l.snapshot());
+                                let soften = n.prefs.soften_peaks;
+                                n.loud_report.ui(ui, library.as_deref(), soften);
                             }
                         }
                         SettingsTab::Screen => {
