@@ -7,6 +7,62 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-20
+
+### Added
+- Host mode: 🎡 Pick can pick a song too. Tick **Pick a song for them too**,
+  and after the name a second spin lands on a song from your whole library
+  that hasn't been sung tonight and isn't in line. Add it to their songs
+  with one click, or spin the song again.
+- Host mode: **Box behind the words** (Host settings → 📺 Singer screen)
+  sets how dark the box behind words over your picture is. At 0% it's
+  gone, and the letters get a dark outline instead.
+
+### Changed
+- Host mode: volume leveling turns songs down less (to -14 LUFS, the level
+  streaming services use, instead of -18). Songs came out so much quieter
+  than their files that microphones on the same mixer sounded too loud. If
+  you turned your speakers up for 0.4.9 or 0.5.0, turn them back down a
+  little.
+- Host mode: background music from your folders is now matched to the
+  karaoke songs, so a quiet file no longer disappears next to them. The
+  music volume goes up to 150%; 100% is as loud as the songs. **If yours is
+  set high to make up for quiet files, check it before your next night.**
+- Host mode: with **New guests wait for me to let them in** unticked, nobody
+  waits any more. Until now, someone whose name was already in use (often a
+  guest whose private tab had forgotten them), and regulars with a photo or
+  favorites, still had to be let in. Now a taken name gets a number, and
+  you're asked "Ann 2 joined. Same person as Ann?" **✔ Same person** gives
+  them Ann's place in line, songs, photo and favorites. Nobody can take
+  over someone's songs by typing their name. Unticking the setting also
+  lets in anyone already waiting.
+- Host mode: guests who are waiting, or who may be someone already here,
+  now show at the top of the Host screen, not only in the 📱 Phones window.
+- Phones: a guest waiting to be let in sees "You're not in yet. Go tell the
+  KJ to let you in!" in big letters.
+
+### Fixed
+- Host mode: double-clicking the singer screen, or pressing F11 or Esc on
+  it, did nothing while no song was playing, until something else woke the
+  app up.
+- Host mode on a Mac: the singer screen's fullscreen key is now
+  **Ctrl+Cmd+F** (macOS keeps F11 for itself), a slower double-click counts
+  too, and after using the window's green button, Esc, double-clicking and
+  the Fullscreen button work.
+- Host mode on a Mac: "My music app" now says that it needs the Spotify app
+  or Apple Music, not a browser tab, and tells you if macOS isn't letting
+  Abyssal control them.
+- Host mode: background music from your folders could stop after a track
+  (until you moved the mouse) while the singer screen was closed.
+- Host mode, guests' phones: after a phone was locked or the browser was
+  minimized, the page could keep showing **Connected** on a connection that
+  had died. Cheers and the line-up then stayed missing or out of date until
+  the guest closed the browser and opened it again. The page now gets a new
+  connection when it comes back, and checks it regularly while open. While
+  it reconnects, the cheer buttons stay in place, greyed out. If you use
+  your own Cloudflare relay, press **Update the relay** in the 📱 Phones
+  window to give your guests the new page.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

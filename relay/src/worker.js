@@ -38,6 +38,7 @@
 //                     {"t":"msg","d":"...","part":[i,n]?}
 //                     {"t":"closed"} (then the socket closes, code 4001)
 //   phone -> relay    {"d":"..."}
+//                     ping (bare text; answered pong: is this still working?)
 import { DurableObject } from "cloudflare:workers";
 import PHONE_HTML from "./phone/index.html";
 import PHONE_JS from "./phone/phone.js";
@@ -163,6 +164,9 @@ export class Room extends DurableObject {
     super(ctx, env);
     /** Per-phone rate limit buckets (lost on hibernation, which is fine). */
     this.buckets = new Map();
+    // Phones check their connection with "ping". Cloudflare answers for the
+    // room, without waking it.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   async fetch(req) {

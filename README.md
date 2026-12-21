@@ -111,7 +111,8 @@ once you know your way around.
 - Key and tempo changes for any song, remembered per singer, and "Open in
   the editor" to fix a song's timing mid-show.
 - Background music between singers, from music folders or by pausing and
-  resuming Spotify, Apple Music or a browser.
+  resuming Spotify, Apple Music or a browser (on a Mac, the Spotify app or Apple
+  Music).
 - A printable PDF songbook, or a searchable web page for the tables.
 - Song requests from guests' phones: they scan a QR code, search or
   browse your songs by artist and get in line, end-to-end encrypted, through a free relay on

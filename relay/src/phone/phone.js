@@ -245,28 +245,80 @@ const state = {
   ws: null, connected: false, hostOnline: false, joined: false, pending: false,
   name: saved.name || "", rotation: null, you: null, ended: false, backoff: 500,
   parts: [], everConnected: false, paused: false, guests: [],
+  // Let in at least once; when the connection went (0: it's fine); whether
+  // this server answers pings.
+  wasIn: false, lostAt: 0, pongs: false,
 };
+
+// How long to wait: for a connection to open; for a "ping" to be answered;
+// and for the same when the page has just come back to the screen. (The
+// answer waits behind whatever is arriving, and a part of the song list can
+// take seconds on a weak signal: too short would drop a good connection.)
+const OPEN_LIMIT = 8000;
+const PONG_LIMIT = 10000;
+const PONG_LIMIT_BACK = 3000;
+const PING_EVERY = 20000;
+// Hidden longer than this, the connection isn't trusted: it's replaced.
+const HIDDEN_LIMIT = 5000;
+// A gap shorter than this doesn't get the banner, only the status.
+const BANNER_AFTER = 4000;
 
 function connect() {
   if (state.ended) return;
+  dropSocket();
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
   let ws;
   try {
     ws = new WebSocket(proto + location.host + "/ws/" + ROOM + "?role=guest");
   } catch { return retry(); }
   state.ws = ws;
-  ws.onopen = () => { state.connected = true; state.backoff = 500; state.everConnected = true; renderStatus(); };
-  ws.onmessage = (e) => onRelay(e.data).catch(() => {});
+  // Only the current connection counts: one that was given up on may still
+  // open, close or deliver something later.
+  state.openTimer = setTimeout(() => { if (state.ws === ws) lost(); }, OPEN_LIMIT);
+  ws.onopen = () => {
+    if (state.ws !== ws) return;
+    clearTimeout(state.openTimer);
+    state.connected = true;
+    state.backoff = 500;
+    state.everConnected = true;
+    state.lostAt = 0;
+    ping(PONG_LIMIT);
+    renderStatus();
+  };
+  ws.onmessage = (e) => {
+    if (state.ws !== ws) return;
+    // Anything at all shows the connection works.
+    clearTimeout(state.pongTimer);
+    state.pongTimer = null;
+    if (e.data === "pong") { state.pongs = true; return; }
+    onRelay(e.data).catch(() => {});
+  };
   ws.onclose = (e) => {
     if (state.ws !== ws) return;
-    state.connected = false;
-    state.joined = false;
-    inFlight = new Set();
     if (e.code === 4001) return end("This karaoke room has closed.", "Scan the new QR code if there is one.");
     if (e.code === 4003) return end("The KJ removed you from the room.", "");
-    renderStatus();
-    retry();
+    lost();
   };
+}
+/** Lets go of the current connection, whatever state it's in. */
+function dropSocket() {
+  const old = state.ws;
+  state.ws = null;
+  clearTimeout(state.retryTimer);
+  clearTimeout(state.openTimer);
+  clearTimeout(state.pongTimer);
+  state.pongTimer = null;
+  if (state.connected) state.lostAt = Date.now();
+  state.connected = false;
+  state.joined = false;
+  state.parts = [];
+  inFlight = new Set();
+  if (old) try { old.close(); } catch {}
+}
+function lost() {
+  dropSocket();
+  renderStatus();
+  retry();
 }
 function retry() {
   if (state.ended) return;
@@ -274,15 +326,49 @@ function retry() {
   state.retryTimer = setTimeout(connect, state.backoff);
   state.backoff = Math.min(state.backoff * 2, 10000);
 }
+/** A new connection now, without waiting for the next try. */
+function reconnect() {
+  if (state.ended) return;
+  state.backoff = 500;
+  connect();
+  renderStatus();
+}
+
+// A phone that slept, or changed networks, can lose its connection without
+// the page ever being told: it still looks open, but nothing arrives and
+// what's sent goes nowhere. So the page asks ("ping"; the relay and
+// local.rs answer "pong"), and gives up on a connection that's silent.
+function ping(limit) {
+  const ws = state.ws;
+  if (!ws || ws.readyState !== 1) return;
+  try { ws.send("ping"); } catch {}
+  // A server that has never answered one doesn't know how to.
+  if (!state.pongs) return;
+  clearTimeout(state.pongTimer);
+  state.pongTimer = setTimeout(() => { if (state.ws === ws) reconnect(); }, limit);
+}
+setInterval(() => {
+  if (state.connected && !state.pongTimer && document.visibilityState === "visible") ping(PONG_LIMIT);
+}, PING_EVERY);
+
+let hiddenAt = document.visibilityState === "hidden" ? Date.now() : 0;
 document.addEventListener("visibilitychange", () => {
-  // Phones pause pages in the background: reconnect at once when it's back.
-  if (document.visibilityState === "visible" && !state.connected && !state.ended) {
-    state.backoff = 500;
-    clearTimeout(state.retryTimer);
-    connect();
+  if (document.visibilityState !== "visible") {
+    hiddenAt = Date.now();
+    // Timers stop with the page: one left running would go off on return.
+    clearTimeout(state.pongTimer);
+    state.pongTimer = null;
+    return;
   }
+  const away = hiddenAt ? Date.now() - hiddenAt : 0;
+  hiddenAt = 0;
+  if (!state.connected || away > HIDDEN_LIMIT) reconnect();
+  else ping(PONG_LIMIT_BACK);
 });
-window.addEventListener("online", () => { if (!state.connected) { state.backoff = 500; connect(); } });
+// Brought back whole from the browser's back/forward cache.
+window.addEventListener("pageshow", (e) => { if (e.persisted) reconnect(); });
+// Back on a network, maybe a different one.
+window.addEventListener("online", reconnect);
 
 async function send(obj) {
   const ws = state.ws;
@@ -336,10 +422,15 @@ async function onApp(m) {
   switch (m.t) {
     case "welcome":
       if (m.token) { saved.token = m.token; }
+      // Someone here already has that name: they were given a number.
+      if (m.token && state.name && m.name.startsWith(state.name + " ")) {
+        toast(state.name + " is taken, so you're " + m.name + " tonight.", 8000);
+      }
       saved.name = state.name = m.name;
       saveSaved();
       state.joined = true;
       state.pending = !!m.pending;
+      if (!state.pending) state.wasIn = true;
       $("room").textContent = m.room || "Karaoke";
       document.title = (m.room || "Karaoke") + " - requests";
       showView("app");
@@ -493,7 +584,7 @@ function onAck(m) {
 
 function end(text, sub) {
   state.ended = true;
-  try { state.ws && state.ws.close(); } catch {}
+  dropSocket();
   $("end-text").textContent = text;
   $("end-sub").textContent = sub || "";
   showView("end");
@@ -520,6 +611,7 @@ function renderStatus() {
   if (state.ended) { text = "Closed"; cls = "bad"; }
   else if (!state.connected) { text = state.everConnected ? "Reconnecting…" : "Connecting…"; cls = "bad"; }
   else if (!state.hostOnline) { text = "KJ offline"; cls = ""; }
+  else if (state.pending) { text = "Waiting for the KJ"; cls = ""; }
   else { text = "Connected"; cls = "ok"; }
   el.className = "status " + cls;
   renderCheer();
@@ -527,7 +619,12 @@ function renderStatus() {
   const banner = $("banner");
   let b = "";
   if (!state.ended && state.joined !== null) {
-    if (state.everConnected && (!state.connected || !state.hostOnline)) {
+    // Coming back from sleep takes a moment: not worth a banner.
+    const blip = state.lostAt ? BANNER_AFTER - (Date.now() - state.lostAt) : 0;
+    clearTimeout(state.bannerTimer);
+    if (!state.connected && blip > 0) {
+      state.bannerTimer = setTimeout(renderStatus, blip + 50);
+    } else if (state.everConnected && (!state.connected || !state.hostOnline)) {
       b = "Requests paused: we'll send yours when we're back. In a hurry? Use “Show the KJ” on a song.";
     } else if (state.paused) {
       b = "The KJ has paused song requests for now.";
@@ -1032,9 +1129,13 @@ function renderCheer() {
   const ids = state.rotation && state.rotation.react_ids;
   const me = ids ? ids.includes(state.you && state.you.singer) : who === state.name;
   const on = !!who && !me && canRequest();
-  $("cheer").hidden = !on;
+  // Kept in place but greyed out while reconnecting, so they don't vanish.
+  const back = !!who && !me && !on && state.wasIn && !state.pending && !state.ended && state.hostOnline;
+  $("cheer").hidden = !on && !back;
+  for (const b of document.querySelectorAll("[data-cheer]")) b.disabled = !on;
   if (on) $("cheer-who").textContent = "Cheer for " + who + "!";
-  else cheers = {};
+  else if (back) $("cheer-who").textContent = "Reconnecting…";
+  if (!on) cheers = {};
 }
 function sendCheers() {
   cheerTimer = null;
@@ -1778,12 +1879,12 @@ function undoNow() {
 }
 
 let toastTimer = null;
-function toast(t) {
+function toast(t, ms = 3500) {
   const e = $("toast");
   e.textContent = t;
   e.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { e.hidden = true; }, 3500);
+  toastTimer = setTimeout(() => { e.hidden = true; }, ms);
 }
 
 $("join-form").addEventListener("submit", (e) => {

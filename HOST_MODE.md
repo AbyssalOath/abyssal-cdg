@@ -241,7 +241,7 @@ Guests can also ask each other from their phones: see
 | **N** | Start the next singer. While someone is singing, press it twice (within 3 seconds), so a stray press can't cut them off |
 | **←** / **→** | Back or ahead 10 seconds |
 | **−** / **+** | Key down or up a semitone (**=** works as **+** too) |
-| **F11** / **Esc** | On the singer screen: fullscreen on or off |
+| **F11** (Mac: **Ctrl+Cmd+F**) / **Esc** | On the singer screen: fullscreen on or off / off |
 
 They work on the Host screen and when the singer screen's window is the
 active one. While you're typing in a box (a search, a singer's name) the
@@ -374,6 +374,11 @@ a gift draw.
 - **Leave out who's been picked** (on at first): each spin skips everyone
   picked so far, which the singer screen lists under the wheel. **Start
   over** clears the list.
+- **🎵 Pick a song for them too** (Names only, off at first): a moment after
+  the name, a second spin lands on a song from your whole library, leaving
+  out any that were sung tonight or are in line. Then **Add to their songs**
+  puts it in their queue, or **Spin the song again** finds another if they
+  can't sing it. Someone you typed in becomes a singer when you add it.
 - Change **On the screen** for your own heading.
 - More than 16 names don't fit on a wheel: they go on a reel that scrolls
   and stops on one instead.
@@ -383,13 +388,15 @@ lands on them, never on the line between two. The ticks play on your
 speakers, in step with the wheel (and with your screen delay, if you set
 one). The wheel stays on the singer screen until you press **Done** or
 close the window. It works between songs only, it holds off the countdown
-to the next singer while it's up, and it never changes the rotation.
+to the next singer while it's up, and it never changes the rotation by
+itself: a song it picks only goes in if you add it.
 
 ## The singer screen
 
 **📺 Singer screen** opens a second window for the TV or projector. Drag
 it onto the TV, then make it fullscreen: **⛶ Fullscreen** on your own
-screen, double-click it, or press **F11**. **Esc** leaves fullscreen.
+screen, double-click it, or press **F11** (on a Mac **Ctrl+Cmd+F**, or its green
+button). **Esc** leaves fullscreen.
 Moving the mouse over the singer screen shows a reminder of this at the
 bottom for a couple of seconds; otherwise the mouse pointer is hidden
 there.
@@ -442,7 +449,12 @@ see that instead):
   move or delete the original. **Fill the screen** cuts off the edges of a
   picture with another shape; unticked, all of it shows, with black bars.
   **Brightness** dims it for a dark room. Words over a picture get a dark
-  panel behind them, so they always read.
+  box behind them, so they always read.
+- **Box behind the words**: how dark that box is, from 0% to 100% (73% to
+  begin with). As it fades, the letters get a dark outline instead; at 0%
+  only the outline is left and all of your picture shows. It also covers
+  the 🎵 music line and the labels over a video. (The scrolling line keeps
+  its own dark strip.)
 - **Title**: shown big, "Karaoke" to begin with. Leave it empty if your
   picture says it already.
 - **Say how to sign up**: "Scan the code to pick a song!" (or to ask you,
@@ -500,9 +512,11 @@ the edges; your own picture still goes all the way out.
   loud. The app measures how loud a song sounds as it loads it, then turns
   loud ones down and quiet ones up. A quiet song only goes up as far as
   its loudest moments allow, so a few old recordings may still be a bit
-  quieter than the rest. Most songs end up quieter than without it: set
-  your speakers or mixer once with a song playing. Song files are never
-  changed, and background music isn't leveled (it has its own volume).
+  quieter than the rest. Background music from your folders is matched to
+  the songs the same way (Spotify or a browser isn't: use its own
+  volume). Files are never changed. If songs sound too quiet next to the
+  microphones, turn up the computer's channel on your mixer, not the main
+  volume, which turns the microphones up too.
 - **When you stop a song** (3 seconds to begin with, up to 10): how long
   it takes to fade out after **⏹ Stop**, **⏭ Next singer** or **↩ Put
   back**. The singer screen moves on straight away; the next song, or the
@@ -633,17 +647,23 @@ On their phone, a guest:
 
 In the **📱 Phones** window:
 
-- **Waiting to be let in**: **✔ Let in** or **✖ Turn away**. If someone
-  joins with the name of a singer you already added by hand, letting them
-  in links that phone to that singer. The window says so before you
-  click. If you add that singer while the phone is still waiting, the
-  first **✔ Let in** only shows the warning, and a second click links
-  them. If a guest comes back on a phone that has forgotten them (a
-  private tab, a cleared browser) and types the same name, they wait
-  here marked as back on a phone that forgot them: letting them in gives
-  that phone their place in line, songs, photo and favorites, with no
-  second singer. While their old phone is still connected, the name is
-  taken.
+- **New guests wait for me to let them in** (off unless you tick it).
+  - **Off**: everyone gets straight in. If the name is already taken (by
+    another guest, or a singer you added by hand), they join as **Ann 2**,
+    with none of Ann's songs, and you're asked "Ann 2 joined. Same person
+    as Ann?" **✔ Same person** makes that phone Ann's: her place in line,
+    songs, photo and favorites, plus anything added as Ann 2 meanwhile.
+    **✖ Someone else** leaves them as Ann 2. Check before you say yes:
+    anyone can type a name. This is what happens when a guest comes back on
+    a phone that has forgotten them (a private tab, a cleared browser).
+  - **On**: guests wait for **✔ Let in** or **✖ Turn away**, and the
+    window says when the name belongs to someone already here. If you add a
+    singer with that name while the phone is still waiting, the first
+    **✔ Let in** only shows the warning, and a second click links them.
+    While a guest's phone is connected, nobody else can take their name.
+    Unticking the setting lets in everyone who's waiting.
+  - Either way, guests who need you also show at the top of the Host
+    screen, so you don't have to open this window.
 - **Guests**, with a green dot for phones connected right now. Each
   guest's **…** menu (or right-click) has **Rename…**, **Away**, **This is
   really…** (link the phone to a singer you added by hand; their songs
@@ -658,11 +678,10 @@ In the **📱 Phones** window:
 - **Close the room…** disconnects every phone and the QR code stops
   working. Opening the room again makes a new code. You choose:
   - **Keep guests as regulars**: their names, photos and favorite songs
-    are kept. Next time, when someone joins with a regular's name, the
-    window says so ("a regular's name"), and letting them in gives them
-    back their photo and stars. Because anyone can type a name, a regular
-    with a photo or stars always waits for you to let them in, even with
-    **New guests wait for me to let them in** unticked.
+    are kept. Next time, when someone joins with a regular's name, you're
+    asked if it's them, and **✔ Same person** (or **✔ Let in**, if guests
+    wait for you) gives them back their photo and stars. Until you
+    answer, they're in without them, as anyone can type a name.
   - **Forget guests and their photos**: tonight's guests and their
     photos are deleted. Regulars from earlier nights stay.
 
@@ -674,7 +693,9 @@ amber: connecting to the relay; red: something needs you, with the
 reason when you point at it) and how many guests are waiting to be let
 in. The room survives restarts: if the app or the computer restarts, the
 same QR code keeps working and phones reconnect on their own. Requests
-made while a phone was offline are sent when it's back.
+made while a phone was offline are sent when it's back. A phone that's
+locked, or showing another app, disconnects after a while (phones do that
+to web pages), and reconnects when the guest comes back to the page.
 
 Singers you add by hand work exactly as before, and phones and
 hand-added singers share one rotation.
@@ -769,11 +790,12 @@ scan the code as usual. Everything above works the same way.
 **When the internet goes down mid-night.** If a relay room can't reach
 its relay for 20 seconds, the **📱 Phones** window offers **📶 Switch to
 local mode**. Guests on this computer's Wi-Fi scan the new code. Their
-singers and songs stay, and since their names match singers already in
-the show, you let each one back in (**✔ Let everyone in** helps). The
+singers and songs stay. Since their names match singers already in the
+show, you're asked who's who: **✔ Same people** gives everyone their place
+back at once (or **✔ Let everyone in**, if guests wait for you). The
 relay room is kept: when the internet is back, **🌐 Back to the relay**
 makes the code on the tables work again. Guests then scan that one, and
-you let them in again.
+you're asked the same again.
 
 ### Privacy and safety
 
@@ -815,7 +837,11 @@ Shuffled from folders of music files on this computer or a network share
 (`.mp3`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.wav`, `.aiff`). It fades out before each
 karaoke song and fades back in when nobody's up. You can set:
 
-- **Music volume**, separate from the karaoke volume.
+- **Music volume**, separate from the karaoke volume. With [volume
+  leveling](#sound-and-video) on, 100% is as loud as the karaoke songs at
+  their normal volume, and it goes up to 150% (never so far that it
+  distorts). Point at the track's name on the Host screen to see how much
+  leveling changed it.
 - **Fade out before a song** and **Fade in** times.
 - **Wait after a song before music**, so music doesn't jump in between
   one singer and the next.
@@ -832,8 +858,8 @@ nobody's up. If you paused the app yourself, it stays paused.
 
 - **Windows:** works with any app that shows in Windows' media controls
   (Spotify, browsers, Apple Music, VLC…).
-- **macOS:** works with Spotify and Apple Music. The first time, macOS
-  asks whether Abyssal may control them: choose **Allow**. (If you chose
+- **macOS:** works with the Spotify app and Apple Music, not a browser
+  tab: for Spotify, use its Mac app. The first time, macOS asks whether Abyssal may control them: choose **Allow**. (If you chose
   Don't Allow, change it in System Settings → Privacy & Security →
   Automation.)
 - **Linux:** works with any player that shows in your desktop's media
@@ -933,6 +959,6 @@ app answers phones on your Wi-Fi itself.
   where the project says.
 - **A video or zip can't be opened in the editor** unless there's an
   Abyssal project for it: there's no timing in it to import.
-- **Pausing your music app on macOS** works with Spotify and Apple Music
-  only (Windows and Linux work with any app in the system's media
+- **Pausing your music app on macOS** works with the Spotify app and
+  Apple Music only, not browser tabs (Windows and Linux work with any app in the system's media
   controls).

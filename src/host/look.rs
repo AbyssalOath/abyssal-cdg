@@ -54,6 +54,8 @@ pub struct ScreenPrefs {
     /// Keeps everything this far from the screen's edges (percent), for a
     /// TV that cuts them off.
     pub margin_pct: u8,
+    /// How dark the box behind words over a picture is (added in 0.5.1).
+    pub box_pct: u8,
 }
 
 impl Default for ScreenPrefs {
@@ -71,6 +73,7 @@ impl Default for ScreenPrefs {
             song_singer: false,
             song_next: false,
             margin_pct: 0,
+            box_pct: display::BOX_PCT,
         }
     }
 }
@@ -359,6 +362,28 @@ impl Night {
             .on_hover_text(
                 "\"Scan the code to pick a song!\", or to ask you when no phone room is open.",
             );
+        // (Without a picture or a label, there's never a box.)
+        let has_box = p.picture.is_some() || p.song_singer || p.song_next;
+        ui.add_enabled_ui(has_box, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Box behind the words");
+                let r = ui
+                    .add(egui::Slider::new(&mut p.box_pct, 0..=100).suffix("%"))
+                    .on_hover_text(
+                        "How dark the box is behind words over your picture, and behind the \
+                         labels over a video. At 0% there's no box: the letters get a dark \
+                         outline instead.",
+                    )
+                    .on_disabled_hover_text(
+                        "There's only a box over a picture: choose one above, or turn on a \
+                         label under \"During songs\".",
+                    );
+                if r.changed() && p.picture.is_some() {
+                    // Show what it does.
+                    self.look_tab.song = false;
+                }
+            });
+        });
         ui.add_space(8.0);
 
         ui.strong("Scrolling line");
@@ -519,6 +544,7 @@ impl Night {
             invite: self.look.invite,
             between_singers: self.look.between_singers,
             margin_pct: self.look.margin_pct.min(display::MAX_MARGIN_PCT),
+            box_pct: self.look.box_pct.min(100),
         }
     }
 }

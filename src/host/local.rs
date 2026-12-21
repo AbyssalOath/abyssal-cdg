@@ -792,6 +792,11 @@ fn guest_loop(ws: &mut WebSocket<TcpStream>, c: &str, rx: &Receiver<ToConn>, sh:
                     let _ = ws.write(Message::text(r#"{"t":"slow"}"#));
                     continue;
                 }
+                // The page checking its connection, as the relay answers it.
+                if t.as_str() == "ping" {
+                    let _ = ws.write(Message::text("pong"));
+                    continue;
+                }
                 let Ok(m) = serde_json::from_str::<serde_json::Value>(t.as_str()) else {
                     continue;
                 };
@@ -945,6 +950,24 @@ mod tests {
             }
         };
         assert_eq!(code, 4003);
+    }
+
+    #[test]
+    fn answers_a_phone_checking_its_connection() {
+        let (s, port) = server();
+        let mut p = phone(port, None).unwrap();
+        next_text(&mut p);
+        wait_events(&s, 1);
+        p.send(Message::text("ping")).unwrap();
+        let answer = loop {
+            match p.read().unwrap() {
+                Message::Text(t) => break t.to_string(),
+                _ => continue,
+            }
+        };
+        assert_eq!(answer, "pong");
+        // Between the phone and the server only: not passed to the desktop.
+        assert!(s.poll().is_empty());
     }
 
     #[test]

@@ -189,6 +189,91 @@ pub struct Guest {
     /// Songs they asked for that are here now, until they've seen them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added: Vec<AddedSong>,
+    /// The name they gave, let in without waiting although someone here (or
+    /// a regular) already has it: the host is asked whether they're the
+    /// same person (see [`RoomLogic::questions`]) until they answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+}
+
+/// Someone a new guest may really be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// A guest already here (back on a phone that forgot them).
+    Guest(GuestId),
+    /// A singer without a phone, usually added by the host by hand.
+    Singer(SingerId),
+    /// The regular with their name.
+    Regular,
+}
+
+/// "Ann 2 joined. Same person as Ann?", for the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub guest: GuestId,
+    pub name: String,
+    /// Who they may be, the likeliest first, and whether that one's phone
+    /// is connected now. Never empty.
+    pub known: Vec<(Known, String, bool)>,
+}
+
+/// `name`, numbered so that nobody has it: "Ann 2", or "Table 7 (2)".
+fn numbered(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let brackets = name.ends_with(|c: char| c.is_ascii_digit());
+    (2u32..)
+        .map(|n| {
+            let end = if brackets {
+                format!(" ({n})")
+            } else {
+                format!(" {n}")
+            };
+            let room = super::rotation::MAX_NAME_CHARS - end.chars().count();
+            let base: String = name.chars().take(room).collect();
+            format!("{}{end}", base.trim_end())
+        })
+        .find(|n| !taken(n))
+        .expect("some number is free")
+}
+
+/// Is `name` the name `asked`, or that name [`numbered`]?
+fn same_name(name: &str, asked: &str) -> bool {
+    let (name, asked) = (name.to_lowercase(), asked.to_lowercase());
+    if name == asked {
+        return true;
+    }
+    let Some((base, end)) = name.rsplit_once(' ') else {
+        return false;
+    };
+    let number = end.trim_start_matches('(').trim_end_matches(')');
+    // (A long name was cut to make room for its number.)
+    number.parse::<u32>().is_ok_and(|n| n >= 2)
+        && (base == asked
+            || asked.starts_with(base)
+                && name.chars().count() + 1 >= super::rotation::MAX_NAME_CHARS)
+}
+
+/// Adds favorites a guest doesn't have yet, up to the limit.
+fn add_stars(stars: &mut Vec<u32>, more: &[u32]) {
+    for &n in more {
+        if stars.len() < MAX_STARS && !stars.contains(&n) {
+            stars.push(n);
+        }
+    }
+}
+
+/// Moves a singer's songs and duets to another singer. The first goes from
+/// the show too, unless they're singing now or have sung tonight.
+fn merge_singer(from: SingerId, to: SingerId, show: &mut Show) {
+    let Some(s) = show.singer(from) else { return };
+    let entries: Vec<EntryId> = s.queue.iter().map(|e| e.id).collect();
+    for e in entries {
+        let _ = show.reassign_entry(e, to);
+    }
+    show.move_duets(from, to);
+    let singing = show.current().is_some_and(|c| c.singer == from);
+    if !singing && show.singer(from).is_some_and(|s| s.sung == 0) {
+        let _ = show.remove_singer(from);
+    }
 }
 
 /// A guest asked to sing someone's queued song with them, not answered yet.
@@ -1318,6 +1403,8 @@ impl RoomLogic {
         let returning = match live.clone().find(|g| g.name.to_lowercase() == lower) {
             None => None,
             Some(g) if g.state == GuestState::In && !self.online(g.id) => Some(g.id),
+            // (With approval off they get in under another name.)
+            Some(_) if !rules.approve_new => None,
             Some(_) => return refuse(Why::NameTaken),
         };
         self.conns.get_mut(conn).expect("checked").joins += 1;
@@ -1325,57 +1412,34 @@ impl RoomLogic {
         // hand, or a guest they kicked): only the host can link a phone to
         // them, or anyone could take over someone's songs.
         let existing = show.singer_named(&name);
-        // A regular's name: only the host can give someone a regular's
-        // photo, so with one to give they wait to be let in.
-        // A regular's name: only the host can give someone a regular's
-        // photo or starred songs, so with either to give they wait.
         let regular = self.regulars.named(&name).map(|r| r.id);
-        let regular_saved = regular.is_some_and(|id| {
-            self.regulars.photo(id).is_some() || !self.regulars.stars(id).is_empty()
-        });
-        let state = if returning.is_some() {
-            GuestState::Pending {
-                claims: None,
-                returning,
-            }
-        } else if let Some(sid) = existing {
-            GuestState::Pending {
-                claims: Some(sid),
-                returning: None,
-            }
-        } else if rules.approve_new || regular_saved {
-            GuestState::Pending {
-                claims: None,
-                returning: None,
-            }
-        } else {
-            GuestState::In
-        };
-        let singer = if state == GuestState::In {
-            match show.add_singer(&name) {
-                Ok(sid) => Some(sid),
-                Err(_) => return refuse(Why::BadName),
-            }
-        } else {
-            None
+        // With approval off, everyone waits only until `admit` just below.
+        let state = GuestState::Pending {
+            claims: existing.filter(|_| rules.approve_new && returning.is_none()),
+            returning: returning.filter(|_| rules.approve_new),
         };
         let token = e2e::random_b64(24);
         self.guests.next_id += 1;
         let gid = self.guests.next_id;
-        let pending = state != GuestState::In;
         self.guests.list.push(Guest {
             id: gid,
             token_hash: e2e::token_hash(&token),
-            name: name.clone(),
-            singer,
+            name,
+            singer: None,
             state,
             photo_blocked: false,
             regular,
             stars: Vec::new(),
             asks: Vec::new(),
             added: Vec::new(),
+            asked: None,
         });
         self.conns.get_mut(conn).expect("checked").guest = Some(gid);
+        if !rules.approve_new {
+            self.admit(gid, show);
+        }
+        let g = self.guests.get(gid).expect("just added");
+        let (name, pending) = (g.name.clone(), g.state != GuestState::In);
         let mut out = vec![Out::Send(
             to,
             ToPhone::Welcome {
@@ -1655,21 +1719,236 @@ impl RoomLogic {
         let g = self.guests.get_mut(gid).expect("found");
         g.singer = Some(sid);
         g.state = GuestState::In;
-        let (regular, blocked) = (g.regular, g.photo_blocked);
-        if let Some(p) = regular.and_then(|r| self.regulars.photo(r)) {
+        self.give_regular(gid);
+        Ok(self.rewelcome(gid, show))
+    }
+
+    /// Lets a guest in without asking the host. If their name is in use
+    /// (or was a guest's before), they get a number: only the host can give
+    /// someone another singer's songs, or anyone could take them by typing
+    /// a name. The host is asked whether they're the same person instead.
+    fn admit(&mut self, gid: GuestId, show: &mut Show) {
+        let Some(g) = self.guests.get(gid) else {
+            return;
+        };
+        let (typed, regular) = (g.name.clone(), g.regular);
+        let taken = |n: &str| {
+            let lower = n.to_lowercase();
+            show.singer_named(n).is_some()
+                || self.guests.list.iter().any(|g| {
+                    g.id != gid && g.state == GuestState::In && g.name.to_lowercase() == lower
+                })
+        };
+        let in_use = taken(&typed);
+        let name = if in_use {
+            numbered(&typed, taken)
+        } else {
+            typed.clone()
+        };
+        let Ok(sid) = show.add_singer(&name) else {
+            return;
+        };
+        let asked = (in_use || regular.is_some_and(|r| self.regular_saved(r))).then_some(typed);
+        let g = self.guests.get_mut(gid).expect("found");
+        g.name = name;
+        g.singer = Some(sid);
+        g.state = GuestState::In;
+        g.asked = asked;
+    }
+
+    /// Approval is off: guests still waiting from when it was on (or from
+    /// 0.5.0, which made some wait anyway) are let in.
+    pub fn admit_waiting(&mut self, show: &mut Show) -> Vec<Out> {
+        let waiting: Vec<GuestId> = self.guests.pending().map(|g| g.id).collect();
+        let mut out = Vec::new();
+        for gid in waiting {
+            self.admit(gid, show);
+            if self
+                .guests
+                .get(gid)
+                .is_some_and(|g| g.state == GuestState::In)
+            {
+                out.extend(self.rewelcome(gid, show));
+            }
+        }
+        out
+    }
+
+    /// Does this regular have anything to give back?
+    fn regular_saved(&self, regular: u64) -> bool {
+        self.regulars.photo(regular).is_some() || !self.regulars.stars(regular).is_empty()
+    }
+
+    /// Gives a guest the photo and favorites kept for their regular.
+    fn give_regular(&mut self, gid: GuestId) {
+        let Some(g) = self.guests.get(gid) else {
+            return;
+        };
+        let (Some(r), blocked) = (g.regular, g.photo_blocked) else {
+            return;
+        };
+        if let Some(p) = self.regulars.photo(r) {
             if !blocked && !self.photos.contains_key(&gid) {
                 self.photos.insert(gid, p.clone());
                 self.dirty_photos.insert(gid);
             }
         }
-        if let Some(r) = regular {
-            let stars = self.regulars.stars(r).to_vec();
-            let g = self.guests.get_mut(gid).expect("found");
-            if g.stars.is_empty() {
-                g.stars = stars;
+        let stars = self.regulars.stars(r).to_vec();
+        add_stars(&mut self.guests.get_mut(gid).expect("found").stars, &stars);
+    }
+
+    /// Guests let in under a name someone already has, for the host to say
+    /// who they are. Only people here before them count, and a question
+    /// goes by itself when nobody is left to ask about.
+    pub fn questions(&self, show: &Show) -> Vec<Question> {
+        let mut out = Vec::new();
+        for g in &self.guests.list {
+            let Some(asked) = g.asked.as_ref().filter(|_| g.state == GuestState::In) else {
+                continue;
+            };
+            let name = Self::shown_name(g, show);
+            let mut known: Vec<(Known, String, bool)> = self
+                .guests
+                .list
+                .iter()
+                .filter(|o| o.id < g.id && o.state == GuestState::In)
+                .map(|o| {
+                    (
+                        Known::Guest(o.id),
+                        Self::shown_name(o, show),
+                        self.online(o.id),
+                    )
+                })
+                .collect();
+            known.extend(
+                show.singers()
+                    .iter()
+                    .filter(|s| g.singer.is_none_or(|own| s.id < own))
+                    .filter(|s| self.guests.for_singer(s.id).is_none())
+                    .map(|s| (Known::Singer(s.id), s.name.clone(), false)),
+            );
+            known.retain(|(_, n, _)| same_name(n, asked));
+            // Someone whose phone is gone is the likeliest.
+            known.sort_by_key(|(_, _, online)| *online);
+            if known.is_empty() && g.regular.is_some_and(|r| self.regular_saved(r)) {
+                known.push((Known::Regular, asked.clone(), false));
+            }
+            if !known.is_empty() {
+                out.push(Question {
+                    guest: g.id,
+                    name,
+                    known,
+                });
             }
         }
-        Ok(self.rewelcome(gid, show))
+        out
+    }
+
+    /// The [`questions`](Self::questions) with only one likely answer: one
+    /// person it can be, whose phone is gone, and nobody else asked about
+    /// that person.
+    pub fn clear_answers(&self, show: &Show) -> Vec<(GuestId, Known)> {
+        let all = self.questions(show);
+        all.iter()
+            .filter_map(|q| match q.known.as_slice() {
+                [(who, _, false)] => Some((q.guest, *who)),
+                _ => None,
+            })
+            .filter(|(gid, who)| {
+                *who == Known::Regular
+                    || !all
+                        .iter()
+                        .any(|q| q.guest != *gid && q.known.iter().any(|(w, ..)| w == who))
+            })
+            .collect()
+    }
+
+    /// The host's answer to a [`Question`]: this guest is `who`. The phone
+    /// becomes them, and what was queued on it meanwhile moves over.
+    pub fn same_person(
+        &mut self,
+        gid: GuestId,
+        who: Known,
+        show: &mut Show,
+    ) -> Result<Vec<Out>, SetError> {
+        self.guests.get(gid).ok_or(SetError::NoSuchGuest)?;
+        match who {
+            Known::Guest(old) => {
+                if old == gid
+                    || self
+                        .guests
+                        .get(old)
+                        .is_none_or(|o| o.state != GuestState::In)
+                {
+                    return Err(SetError::NoSuchGuest);
+                }
+                Ok(self.merge_guest(gid, old, show))
+            }
+            Known::Singer(sid) => {
+                self.link(gid, sid, show)?;
+                self.give_regular(gid);
+                self.guests.get_mut(gid).expect("found").asked = None;
+                Ok(self.rewelcome(gid, show))
+            }
+            Known::Regular => {
+                self.give_regular(gid);
+                self.guests.get_mut(gid).expect("found").asked = None;
+                Ok(self.rewelcome(gid, show))
+            }
+        }
+    }
+
+    /// The host's answer to a [`Question`]: nobody we know.
+    pub fn someone_else(&mut self, gid: GuestId) {
+        if let Some(g) = self.guests.get_mut(gid) {
+            g.asked = None;
+            g.regular = None;
+        }
+    }
+
+    /// Two guests who are one person: `gid`'s phone becomes `old`, bringing
+    /// what it did since it joined.
+    fn merge_guest(&mut self, gid: GuestId, old: GuestId, show: &mut Show) -> Vec<Out> {
+        let singer = |g: Option<&Guest>| {
+            g.and_then(|g| g.singer)
+                .filter(|&s| show.singer(s).is_some())
+        };
+        match (singer(self.guests.get(gid)), singer(self.guests.get(old))) {
+            (Some(new), Some(theirs)) => merge_singer(new, theirs, show),
+            // The host took theirs out of the show: they carry on as the
+            // new one, under their own name.
+            (Some(new), None) => {
+                let o = self.guests.get_mut(old).expect("checked");
+                o.singer = Some(new);
+                if show.rename_singer(new, &o.name).is_err() {
+                    o.name = show.singer(new).expect("found").name.clone();
+                }
+            }
+            (None, _) => {}
+        }
+        let new = self.guests.get(gid).expect("checked").clone();
+        let o = self.guests.get_mut(old).expect("checked");
+        add_stars(&mut o.stars, &new.stars);
+        o.asks.extend(new.asks);
+        o.added.extend(new.added);
+        o.photo_blocked |= new.photo_blocked;
+        for i in &mut self.guests.invites {
+            if i.to == gid {
+                i.to = old;
+            }
+        }
+        for t in &mut self.guests.turned_down {
+            for id in [&mut t.from, &mut t.to] {
+                if *id == gid {
+                    *id = old;
+                }
+            }
+        }
+        // A request the phone sends again isn't applied twice.
+        if let Some(seen) = self.seen.remove(&gid) {
+            self.seen.entry(old).or_default().extend(seen);
+        }
+        self.take_over(gid, old, show)
     }
 
     fn rewelcome(&mut self, gid: GuestId, show: &Show) -> Vec<Out> {
@@ -1714,8 +1993,9 @@ impl RoomLogic {
         }
         if let Some(p) = self.photos.remove(&gid) {
             self.dirty_photos.insert(gid);
-            if let std::collections::hash_map::Entry::Vacant(e) = self.photos.entry(old) {
-                e.insert(p);
+            let blocked = self.guests.get(old).is_some_and(|o| o.photo_blocked);
+            if !blocked && !self.photos.contains_key(&old) {
+                self.photos.insert(old, p);
                 self.dirty_photos.insert(old);
             }
         }
@@ -1770,7 +2050,12 @@ impl RoomLogic {
                 _ => SetError::BadName,
             })?;
         }
-        self.guests.get_mut(gid).expect("found").name = name;
+        // The host says who they are, so there's nothing left to ask.
+        let regular = self.regulars.named(&name).map(|r| r.id);
+        let g = self.guests.get_mut(gid).expect("found");
+        g.name = name;
+        g.regular = regular;
+        g.asked = None;
         Ok(self.rewelcome(gid, show))
     }
 
@@ -1789,17 +2074,7 @@ impl RoomLogic {
             return Err(SetError::SingerHasPhone);
         }
         if let Some(old) = g.singer.filter(|&s| s != to) {
-            if let Some(s) = show.singer(old) {
-                let entries: Vec<u64> = s.queue.iter().map(|e| e.id).collect();
-                for e in entries {
-                    let _ = show.reassign_entry(e, to);
-                }
-                show.move_duets(old, to);
-                let singing = show.current().is_some_and(|c| c.singer == old);
-                if !singing && show.singer(old).is_some_and(|s| s.sung == 0) {
-                    let _ = show.remove_singer(old);
-                }
-            }
+            merge_singer(old, to, show);
         }
         let name = show.singer(to).map(|s| s.name.clone()).unwrap_or_default();
         let g = self.guests.get_mut(gid).expect("found");
@@ -1837,7 +2112,13 @@ impl RoomLogic {
     /// "Close the room" with "Keep guests as regulars".
     pub fn keep_regulars(&mut self, today: &str) {
         for g in &self.guests.list {
-            if g.state == GuestState::In {
+            // Someone else with a regular's name (or the host hasn't said):
+            // that regular's own photo and favorites stay as they are.
+            let theirs = self.regulars.named(&g.name).map(|r| r.id);
+            let unsure = theirs.is_some_and(|r| {
+                self.regular_saved(r) && (g.regular != Some(r) || g.asked.is_some())
+            });
+            if g.state == GuestState::In && !unsure {
                 let id =
                     self.regulars
                         .keep(&g.name, self.photos.get(&g.id), g.photo_blocked, today);
@@ -2273,6 +2554,9 @@ impl Phones {
         if index.generation != self.library_generation {
             self.library_generation = index.generation;
             outs.extend(self.logic.library_changed(index));
+        }
+        if !rules.approve_new {
+            outs.extend(self.logic.admit_waiting(show));
         }
         outs.extend(self.logic.refresh(show, rules));
         self.send_all(outs);
@@ -2751,6 +3035,7 @@ pub(crate) mod tests {
         assert_eq!(acks(&out), vec![(true, None)]);
         t.send("a", r#"{"t":"star","r":"s1","song":3,"on":true}"#);
         // Still connected: someone else can't take the name.
+        t.rules.approve_new = true;
         t.logic.joined("b", t.now);
         let out = t.send("b", r#"{"t":"hello","v":1,"name":"ann"}"#);
         assert_eq!(refused(&out), Some(Why::NameTaken));
@@ -3045,18 +3330,21 @@ pub(crate) mod tests {
         t.logic.guests.list[0].stars = vec![2, 1];
 
         // Kept as a regular, Ann's stars come back on another night, once
-        // the host lets her in (she waits even with approval off).
+        // the host says it's her (nobody waits for that).
         t.logic.keep_regulars("2026-12-11");
         let mut next = T::new();
         next.logic.regulars = std::mem::take(&mut t.logic.regulars);
         next.join("b", "ANN");
         let g = next.logic.guests.list[0].clone();
-        assert!(matches!(g.state, GuestState::Pending { .. }));
+        assert_eq!(g.state, GuestState::In);
         assert!(g.stars.is_empty());
         let out = next.send("b", r#"{"t":"star","r":"p1","song":3,"on":true}"#);
-        assert_eq!(acks(&out), vec![(false, Some(Why::Pending))]);
-        next.logic.approve(g.id, &mut next.show).unwrap();
-        assert_eq!(next.logic.guests.list[0].stars, vec![2, 1]);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        next.logic
+            .same_person(g.id, Known::Regular, &mut next.show)
+            .unwrap();
+        // Hers from before, after the one she has just starred.
+        assert_eq!(next.logic.guests.list[0].stars, vec![3, 2, 1]);
     }
 
     #[test]
@@ -3081,7 +3369,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn regulars_get_their_photo_back_once_the_host_lets_them_in() {
+    fn regulars_get_their_photo_back_once_the_host_says_its_them() {
         let mut t = T::new();
         t.join("a", "Ann");
         t.join("b", "Bo");
@@ -3099,19 +3387,191 @@ pub(crate) mod tests {
             .photo(t.logic.regulars.named("Kim").unwrap().id)
             .is_none());
 
-        // Next time, with approval off: Bo (no photo) walks in; someone
-        // calling themselves Ann waits, so the host sees it's her first.
+        // Next time: both walk in, but Ann without the photo until the host
+        // says it's her. There's nothing to ask about Bo (no photo).
         let mut next = T::new();
         next.logic.regulars = std::mem::take(&mut t.logic.regulars);
         next.join("b2", "Bo");
-        assert!(next.show.singer_named("Bo").is_some());
         next.join("a2", "ann");
         let g = next.logic.guests.list.last().unwrap().clone();
-        assert!(matches!(g.state, GuestState::Pending { .. }));
-        assert!(g.regular.is_some());
+        assert_eq!((g.state, g.name.as_str()), (GuestState::In, "ann"));
         assert!(!next.logic.photos.contains_key(&g.id));
-        next.logic.approve(g.id, &mut next.show).unwrap();
+        let q = next.logic.questions(&next.show);
+        assert_eq!(q.len(), 1);
+        assert_eq!((q[0].guest, &q[0].known[0].0), (g.id, &Known::Regular));
+        // Not answered: closing the room leaves the regular's photo alone.
+        next.send("a2", &photo_msg("p2", 60));
+        let kept = |t: &T| {
+            let r = &t.logic.regulars;
+            r.photo(r.named("Ann").unwrap().id).cloned()
+        };
+        let before = kept(&next);
+        next.logic.keep_regulars("2026-12-19");
+        assert!(kept(&next) == before);
+        next.logic.photos.remove(&g.id);
+        next.logic
+            .same_person(g.id, Known::Regular, &mut next.show)
+            .unwrap();
         assert!(next.logic.photo_of_singer(next.singer("ann")).is_some());
+        assert!(next.logic.questions(&next.show).is_empty());
+    }
+
+    /// With approval off nobody waits. A name in use gets a number, and
+    /// the host is asked if it's the same person.
+    #[test]
+    fn a_taken_name_gets_a_number_and_the_host_is_asked() {
+        let mut t = T::new();
+        t.join("a", "Ann");
+        let ann = t.logic.guests.list[0].id;
+        t.send("a", r#"{"t":"queue","r":"q1","song":2}"#);
+        t.send("a", r#"{"t":"star","r":"s1","song":3,"on":true}"#);
+        // Connected or not makes no difference.
+        t.join("b", "ann");
+        t.logic.left("a");
+        t.join("c", "Ann");
+        let names: Vec<&str> = t.show.singers().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Ann", "ann 2", "Ann 3"]);
+        assert!(t
+            .logic
+            .guests
+            .list
+            .iter()
+            .all(|g| g.state == GuestState::In));
+        // In at once, but with nothing of Ann's.
+        let out = t.send("c", r#"{"t":"queue","r":"q2","song":1}"#);
+        assert_eq!(acks(&out), vec![(true, None)]);
+        assert_eq!((t.songs_of("Ann"), t.songs_of("Ann 3")), (vec![2], vec![1]));
+        // Ann first: her phone is gone.
+        let q = t.logic.questions(&t.show);
+        assert_eq!(q.len(), 2);
+        let known: Vec<(&str, bool)> = q[1]
+            .known
+            .iter()
+            .map(|(_, n, on)| (n.as_str(), *on))
+            .collect();
+        assert_eq!(known, [("Ann", false), ("ann 2", true)]);
+        t.logic.someone_else(q[0].guest);
+        // The same person: one guest, one singer, everything kept.
+        let out = t
+            .logic
+            .same_person(q[1].guest, q[1].known[0].0, &mut t.show)
+            .unwrap();
+        assert!(out.iter().any(|o| matches!(o,
+            Out::Send(To::Conn(c), ToPhone::Welcome { name, pending: false, .. }) if c == "c" && name == "Ann")));
+        assert!(t.logic.questions(&t.show).is_empty());
+        assert_eq!(t.logic.guests.list.len(), 2);
+        assert!(t.show.singer_named("Ann 3").is_none());
+        assert_eq!(t.songs_of("Ann"), vec![2, 1]);
+        assert_eq!(t.logic.guests.get(ann).unwrap().stars, vec![3]);
+        // A request sent again after that isn't applied twice.
+        t.send("c", r#"{"t":"queue","r":"q2","song":1}"#);
+        assert_eq!(t.songs_of("Ann"), vec![2, 1]);
+    }
+
+    #[test]
+    fn a_singer_added_by_hand_can_be_the_same_person_too() {
+        let mut t = T::new();
+        let sam = t.show.add_singer("Sam").unwrap();
+        t.join("x", "Sam");
+        t.send("x", r#"{"t":"queue","r":"1","song":1}"#);
+        assert_eq!(t.songs_of("Sam 2"), vec![1]);
+        let q = t.logic.questions(&t.show).remove(0);
+        assert_eq!(q.known, [(Known::Singer(sam), "Sam".into(), false)]);
+        t.logic
+            .same_person(q.guest, Known::Singer(sam), &mut t.show)
+            .unwrap();
+        assert_eq!(t.songs_of("Sam"), vec![1]);
+        assert_eq!(t.show.singers().len(), 1);
+        assert!(t.logic.questions(&t.show).is_empty());
+        // The question goes with the singer it's about.
+        t.show.add_singer("Kit").unwrap();
+        t.join("y", "Kit");
+        assert_eq!(t.logic.questions(&t.show).len(), 1);
+        t.show.remove_singer(t.singer("Kit")).unwrap();
+        assert!(t.logic.questions(&t.show).is_empty());
+    }
+
+    /// Everyone scans a new code: one click gives them all their places
+    /// back, but not where it isn't clear who's who.
+    #[test]
+    fn everyone_back_on_a_new_code_is_matched_at_once() {
+        let mut t = T::new();
+        for n in ["Ann", "Bo", "Cy", "Di"] {
+            t.join(n, n);
+        }
+        for n in ["Ann", "Bo", "Cy"] {
+            t.logic.left(n);
+        }
+        for (c, n) in [
+            ("a", "Ann"),
+            ("b", "Bo"),
+            ("c", "Cy"),
+            ("c2", "Cy"),
+            ("d", "Di"),
+        ] {
+            t.join(c, n);
+        }
+        // Not Cy (two phones say so), nor Di (her phone is still here).
+        let sure = t.logic.clear_answers(&t.show);
+        assert_eq!(sure.len(), 2);
+        for (gid, who) in sure {
+            t.logic.same_person(gid, who, &mut t.show).unwrap();
+        }
+        let names: Vec<&str> = t.show.singers().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Ann", "Bo", "Cy", "Di", "Cy 2", "Cy 3", "Di 2"]);
+    }
+
+    #[test]
+    fn turning_approval_off_lets_in_everyone_waiting() {
+        let mut t = T::new();
+        t.rules.approve_new = true;
+        t.show.add_singer("Sam").unwrap();
+        for (c, n) in [("a", "Ann"), ("b", "Sam")] {
+            t.join(c, n);
+        }
+        assert_eq!(t.logic.guests.pending().count(), 2);
+        let out = t.logic.admit_waiting(&mut t.show);
+        assert_eq!(t.logic.guests.pending().count(), 0);
+        let told: Vec<&str> = out
+            .iter()
+            .filter_map(|o| match o {
+                Out::Send(
+                    _,
+                    ToPhone::Welcome {
+                        name,
+                        pending: false,
+                        ..
+                    },
+                ) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told, ["Ann", "Sam 2"]);
+        assert_eq!(t.logic.questions(&t.show).len(), 1);
+    }
+
+    #[test]
+    fn numbered_names() {
+        assert_eq!(numbered("Ann", |n| n == "Ann 2"), "Ann 3");
+        assert_eq!(numbered("Table 7", |_| false), "Table 7 (2)");
+        let long = numbered(&"x".repeat(40), |_| false);
+        assert_eq!(long.chars().count(), 40);
+        for (n, asked) in [
+            ("Ann", "ann"),
+            ("ann 12", "Ann"),
+            ("Table 7 (2)", "Table 7"),
+            (long.as_str(), &"x".repeat(40)),
+        ] {
+            assert!(same_name(n, asked), "{n}");
+        }
+        for (n, asked) in [
+            ("Anna", "Ann"),
+            ("Ann B", "Ann"),
+            ("Ann 1", "Ann"),
+            ("Bo 2", "Ann"),
+        ] {
+            assert!(!same_name(n, asked), "{n}");
+        }
     }
 
     #[test]
@@ -3499,6 +3959,7 @@ pub(crate) mod tests {
     #[test]
     fn a_name_the_host_already_added_needs_the_hosts_ok() {
         let mut t = T::new();
+        t.rules.approve_new = true;
         let sam = t.show.add_singer("Sam").unwrap();
         t.show
             .queue_song(
@@ -3510,7 +3971,7 @@ pub(crate) mod tests {
             .unwrap();
         t.logic.joined("x", t.now);
         let out = t.send("x", r#"{"t":"hello","v":1,"name":"Sam"}"#);
-        // Not let in by itself, even with approval off: anyone could type
+        // Not let in by itself, anyone could type
         // "Sam" and take over Sam's songs.
         assert!(matches!(
             &out[0],
@@ -3532,12 +3993,15 @@ pub(crate) mod tests {
     fn names_tokens_kicks_and_versions() {
         let mut t = T::new();
         let token = t.join("a", "Ann");
-        // Another phone can't take a guest's name (any case).
+        // With approval on, another phone can't take a guest's name (any
+        // case).
+        t.rules.approve_new = true;
         t.logic.joined("b", t.now);
         assert_eq!(
             refused(&t.send("b", r#"{"t":"hello","v":1,"name":"ANN"}"#)),
             Some(Why::NameTaken)
         );
+        t.rules.approve_new = false;
         assert_eq!(
             refused(&t.send("b", "{\"t\":\"hello\",\"v\":1,\"name\":\"\u{200b} \"}")),
             Some(Why::BadName)

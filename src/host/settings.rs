@@ -315,6 +315,8 @@ pub struct MusicPrefs {
     /// Where it comes from.
     pub source: MusicSource,
     pub folders: Vec<PathBuf>,
+    /// 1 = as loud as the karaoke songs, with volume leveling on (else the
+    /// files' own volume). Up to [`MAX_MUSIC_VOLUME`].
     pub volume: f32,
     /// Seconds to fade out when a karaoke song is about to start.
     pub fade_out_secs: f32,
@@ -331,13 +333,16 @@ impl Default for MusicPrefs {
             enabled: true,
             source: MusicSource::Folders,
             folders: Vec::new(),
-            volume: 0.6,
+            volume: 0.7,
             fade_out_secs: 3.0,
             fade_in_secs: 4.0,
             wait_secs: 8,
         }
     }
 }
+
+/// The most the music slider goes up to.
+pub const MAX_MUSIC_VOLUME: f32 = 1.5;
 
 /// Where background music comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

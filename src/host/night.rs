@@ -18,14 +18,14 @@ use super::rotation::{
     Celebrate, EntryId, JoinAt, NewcomerSlot, Show, ShowError, SingerId, SongRef, Style,
 };
 use super::screen_window::{OwnedCodes, ScreenShare, ScreenView};
-use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs};
+use super::settings::{MusicPrefs, MusicSource, PhonePrefs, PlayerPrefs, MAX_MUSIC_VOLUME};
 use super::shortcuts::{self, Shortcut, Shortcuts};
 use super::showfile;
 use super::tap_test::{Outcome, TapTest, TAPS};
 use super::ui::{filter_sort, SortCol};
 use super::worker::{LibraryIndex, Song};
 use egui::{Color32, RichText};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -121,6 +121,8 @@ pub struct Night {
     playing: Option<PathBuf>,
     screen_open: bool,
     fullscreen: bool,
+    /// When `fullscreen` was last changed from here.
+    fullscreen_set: Option<Instant>,
     /// Where the singer screen opened (the remembered spot, fixed for as
     /// long as it's open: the window builder must not change while the
     /// window is being dragged).
@@ -157,6 +159,8 @@ pub struct Night {
     pub music_prefs: MusicPrefs,
     music_lib: Option<MusicLibrary>,
     shuffle: Shuffle,
+    /// The track after the one playing, dealt early to measure it.
+    next_track: Option<PathBuf>,
     /// The music's fade level now (0-1) and where it's heading.
     music_gain: f32,
     music_target: f32,
@@ -202,12 +206,26 @@ pub struct Night {
 /// shouldn't cut the music dead).
 const MAX_FADE_STEP: f32 = 0.25;
 
+/// How many songs are on the reel. (All of a big library's would only go
+/// past in a blur.)
+const REEL_SONGS: usize = 24;
+
+/// A song as the reel shows it.
+fn song_name(s: &Song) -> String {
+    match s.artist.trim() {
+        "" => s.title.clone(),
+        artist => format!("{} - {artist}", s.title),
+    }
+}
+
 /// A spin on the singer screen.
 struct PickRun {
     spin: super::wheel::Spin,
     heading: String,
     /// Picked before this spin, shown under it.
     picked: Vec<String>,
+    /// What it says once it stops (empty: the winner's name).
+    result: String,
     started: Instant,
     /// Its ticks are playing (the picture follows their clock); without
     /// sound, it follows the wall clock.
@@ -236,14 +254,50 @@ const SKIP_WAIT: Duration = Duration::from_secs(3);
 
 /// What "My music app" can do on this system.
 #[cfg(target_os = "macos")]
-const OTHER_APP_NOTE: &str = "Works with Spotify and Apple Music. macOS asks once whether Abyssal \
-     may control them - choose Allow.";
+const OTHER_APP_NOTE: &str = "Works with the Spotify app and Apple Music, not a browser tab: for \
+     Spotify, use its Mac app. macOS asks once whether Abyssal may control them - choose Allow.";
 #[cfg(windows)]
 const OTHER_APP_NOTE: &str = "Works with any app that shows in Windows' media controls (Spotify, \
      browsers, Apple Music, VLC...).";
 #[cfg(not(any(target_os = "macos", windows)))]
 const OTHER_APP_NOTE: &str = "Works with any player that shows in your desktop's media controls \
      (Spotify, browsers, Rhythmbox, VLC, mpv with mpris...).";
+
+/// No music app is running, as far as we can tell.
+const NO_APP_NOTE: &str = if cfg!(target_os = "macos") {
+    "No music app found. Open the Spotify app or Apple Music (a browser tab doesn't work on a Mac)."
+} else {
+    "No music app found yet. Open your music app and press play."
+};
+
+/// Going in or out of fullscreen takes a moment (a Mac animates it). What
+/// the window says about it until then is old news.
+const FULLSCREEN_SETTLES: Duration = Duration::from_secs(2);
+
+/// Whether the singer screen is fullscreen: what we `asked` for (at `set`),
+/// unless the window has since said otherwise.
+fn really_full(asked: bool, set: Option<Instant>, window: Option<(bool, Instant)>) -> bool {
+    match window {
+        Some((full, at))
+            if set.is_none_or(|s| at.saturating_duration_since(s) > FULLSCREEN_SETTLES) =>
+        {
+            full
+        }
+        _ => asked,
+    }
+}
+
+/// What volume leveling did to this `what` (a song or a track).
+fn leveling_text(what: &str, db: f32) -> String {
+    match db.round() as i32 {
+        0 => format!("Volume leveling is on: this {what} needed no change."),
+        l if l < 0 => format!(
+            "Volume leveling is on: it turned this {what} down {} dB.",
+            -l
+        ),
+        l => format!("Volume leveling is on: it turned this {what} up {l} dB."),
+    }
+}
 
 impl Night {
     pub fn new(data_dir: Option<PathBuf>, prefs: PlayerPrefs, music_prefs: MusicPrefs) -> Night {
@@ -283,6 +337,7 @@ impl Night {
             playing: None,
             screen_open: false,
             fullscreen: false,
+            fullscreen_set: None,
             screen_opened_at: None,
             message: None,
             quick: QuickAdd::default(),
@@ -303,6 +358,7 @@ impl Night {
             music_prefs,
             music_lib: None,
             shuffle: Shuffle::default(),
+            next_track: None,
             music_gain: 0.0,
             music_target: 0.0,
             idle_since: Instant::now(),
@@ -584,7 +640,7 @@ impl Night {
         self.message = Some((msg.into(), false));
     }
 
-    fn warn(&mut self, msg: impl Into<String>) {
+    pub(super) fn warn(&mut self, msg: impl Into<String>) {
         self.message = Some((msg.into(), true));
     }
 
@@ -905,6 +961,77 @@ impl Night {
         }
         let spin = super::wheel::Spin::new(names);
         let winner = spin.names[spin.winner].clone();
+        self.spin(spin, heading, picked, String::new());
+        Some(winner)
+    }
+
+    /// The songs a spin can land on: every one guests can see and that
+    /// plays, but none that was sung tonight or is in line (nor another
+    /// copy of it).
+    fn songs_to_pick<'a>(&self, index: &'a LibraryIndex) -> Vec<&'a Song> {
+        let queued = self.show.singers().iter().flat_map(|s| &s.queue);
+        let used: HashSet<&Path> = queued
+            .map(|e| &e.song)
+            .chain(self.show.history().iter().map(|p| &p.song))
+            .chain(self.show.current().map(|c| &c.entry.song))
+            .map(|s| s.id.as_path())
+            .collect();
+        let name = |s: &'a Song| (s.sort_artist.as_str(), s.sort_title.as_str());
+        let used: HashSet<_> = index
+            .songs
+            .iter()
+            .filter(|s| used.contains(s.id.as_path()))
+            .map(name)
+            .collect();
+        index
+            .songs
+            .iter()
+            .filter(|s| s.listed() && s.files.playable() && !s.title.trim().is_empty())
+            .filter(|s| !used.contains(&name(s)))
+            .collect()
+    }
+
+    /// Spins a reel of songs on the singer screen for `who` to sing, and
+    /// returns the one it'll land on (decided now). It's one of the whole
+    /// library ([`Self::songs_to_pick`]), and not one they `passed` on
+    /// while there are others. `None` with no songs, or while a song plays.
+    pub fn start_song_pick(
+        &mut self,
+        index: &LibraryIndex,
+        who: &str,
+        passed: &[PathBuf],
+    ) -> Option<SongRef> {
+        if !self.can_pick() {
+            return None;
+        }
+        let mut songs = self.songs_to_pick(index);
+        if songs.iter().any(|s| !passed.contains(&s.id)) {
+            songs.retain(|s| !passed.contains(&s.id));
+        }
+        // A handful go past, drawn from all of them: any song can win.
+        for i in 0..songs.len().min(REEL_SONGS) {
+            let j = i + super::wheel::random_below(songs.len() - i);
+            songs.swap(i, j);
+        }
+        songs.truncate(REEL_SONGS);
+        if songs.is_empty() {
+            return None;
+        }
+        let spin = super::wheel::Spin::songs(songs.iter().map(|s| song_name(s)).collect());
+        let song = song_ref(songs[spin.winner]);
+        let result = format!("{who} sings {}!", spin.names[spin.winner]);
+        self.spin(spin, format!("What will {who} sing?"), Vec::new(), result);
+        Some(song)
+    }
+
+    /// Puts a spin on the singer screen, ticking.
+    fn spin(
+        &mut self,
+        spin: super::wheel::Spin,
+        heading: String,
+        picked: Vec<String>,
+        result: String,
+    ) {
         self.countdown = None;
         let sound = match self.player.effect_play(spin.ticks(), super::wheel::RATE) {
             Ok(()) => true,
@@ -917,10 +1044,10 @@ impl Night {
             spin,
             heading,
             picked,
+            result,
             started: Instant::now(),
             sound,
         });
-        Some(winner)
     }
 
     /// Seconds into the spin, as the screen shows it: the ticks' own clock
@@ -1145,8 +1272,24 @@ impl Night {
         } else if self.music_lib.is_some() {
             ctx.request_repaint_after(Duration::from_millis(500));
         }
-        // Fade towards the target.
-        if self.music_gain != self.music_target {
+        // The next track is measured while this one plays.
+        if self.next_track.is_none() && self.player.music_title().is_some() {
+            if let Some(lib) = &self.music_lib {
+                self.next_track = self.shuffle.next(&lib.index());
+                if let Some(t) = &self.next_track {
+                    self.player.music_prepare(t.clone());
+                }
+            }
+        }
+        // Nothing else may be drawing: wake up to see that a track has loaded,
+        // or ended.
+        if self.player.music_active() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        // Fade towards the target (in: once there's something to hear).
+        let loading = self.player.music_active() && self.player.music_title().is_none();
+        if self.music_gain != self.music_target && !(loading && self.music_target > self.music_gain)
+        {
             let secs = if self.music_target > self.music_gain {
                 p.fade_in_secs
             } else if self.music_skip {
@@ -1165,12 +1308,12 @@ impl Night {
         }
         // Equal-loudness-ish curve: a linear volume ramp sounds like it
         // drops off a cliff at the end.
-        let mut v = self.music_gain * self.music_gain * p.volume;
+        let mut fade = self.music_gain * self.music_gain;
         if self.tap_test_running() {
             // Only the clicks, or there's no beat to tap to.
-            v = 0.0;
+            fade = 0.0;
         }
-        self.player.music_set_volume(v);
+        self.player.music_set_volume(p.volume, fade);
         if self.music_gain <= 0.0 && self.music_target <= 0.0 && self.player.music_active() {
             self.player.music_stop();
             if self.music_skip {
@@ -1252,11 +1395,13 @@ impl Night {
             return false;
         };
         let ix = lib.index();
-        match self.shuffle.next(&ix) {
+        // (The one dealt early may have been deleted since.)
+        let early = self.next_track.take().filter(|t| ix.tracks.contains(t));
+        match early.or_else(|| self.shuffle.next(&ix)) {
             Some(path) => {
                 self.music_gain = gain;
                 self.player
-                    .music_play(path, gain * gain * self.music_prefs.volume);
+                    .music_play(path, self.music_prefs.volume, gain * gain);
                 true
             }
             None => {
@@ -1298,7 +1443,7 @@ impl Night {
                     if let Some(pr) = st.problem {
                         format!("⚠ Can't reach the system's media controls: {pr}")
                     } else if st.apps.is_empty() {
-                        "No music app found yet. Open your music app and press play.".into()
+                        NO_APP_NOTE.into()
                     } else {
                         let names: Vec<String> = st
                             .apps
@@ -1416,6 +1561,7 @@ impl Night {
                 t: self.pick_t(run),
                 heading: run.heading.clone(),
                 picked: run.picked.clone(),
+                result: run.result.clone(),
             };
         }
         if let Some(c) = self.card.as_ref().filter(|_| self.playing.is_none()) {
@@ -1505,6 +1651,13 @@ impl Night {
                 self.prefs.screen_pos = Some(p);
             }
         }
+        // The Mac's green button, or the system: go along with it, so the
+        // button, Esc and a double-click do the right thing next.
+        let full = really_full(self.fullscreen, self.fullscreen_set, events.is_full);
+        if full != self.fullscreen {
+            self.fullscreen = full;
+            self.screen.state().fullscreen = full;
+        }
         if events.close {
             self.screen_open = false;
             self.fullscreen = false;
@@ -1584,6 +1737,7 @@ impl Night {
 
     fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
         self.fullscreen = on;
+        self.fullscreen_set = Some(Instant::now());
         {
             let mut st = self.screen.state();
             st.hint_until = None;
@@ -1750,14 +1904,8 @@ impl Night {
                        it, tonight and after."
             .to_string();
         if let Some(l) = self.player.leveling().filter(|_| !self.karaoke_loading()) {
-            tip.push_str(&format!(
-                "\n\nVolume leveling is on: {}",
-                match l.round() as i32 {
-                    0 => "this song needed no change.".to_string(),
-                    l if l < 0 => format!("it turned this song down {} dB.", -l),
-                    l => format!("it turned this song up {l} dB."),
-                }
-            ));
+            tip.push_str("\n\n");
+            tip.push_str(&leveling_text("song", l));
         }
         ui.label("This song").on_hover_text(tip);
         let small = |ui: &mut egui::Ui, text: &str, enabled: bool| {
@@ -2050,7 +2198,11 @@ impl Night {
         };
         if ui
             .button(label)
-            .on_hover_text("The window for the TV or projector. Drag it onto the TV, then make it fullscreen (double-click it, or F11; Esc leaves fullscreen).")
+            .on_hover_text(format!(
+                "The window for the TV or projector. Drag it onto the TV, then make it fullscreen \
+                 (double-click it, or {}; Esc leaves fullscreen).",
+                super::shortcuts::FULLSCREEN_KEY
+            ))
             .clicked()
         {
             self.screen_open = !self.screen_open;
@@ -2077,6 +2229,7 @@ impl Night {
             } else {
                 self.screen_open = true;
                 self.fullscreen = true;
+                self.fullscreen_set = Some(Instant::now());
             }
         }
     }
@@ -2112,8 +2265,16 @@ impl Night {
         }
         let mut vol = p.volume;
         if ui
-            .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
-            .on_hover_text(format!("Music volume {:.0}%", vol * 100.0))
+            .add(egui::Slider::new(&mut vol, 0.0..=MAX_MUSIC_VOLUME).show_value(false))
+            .on_hover_text(format!(
+                "Music volume {:.0}%{}",
+                vol * 100.0,
+                if self.prefs.level_songs {
+                    " (100%: as loud as the karaoke songs)"
+                } else {
+                    ""
+                }
+            ))
             .changed()
         {
             p.volume = vol;
@@ -2128,7 +2289,10 @@ impl Night {
                 {
                     self.music_skip();
                 }
-                ui.add(egui::Label::new(RichText::new(t).weak()).truncate());
+                let r = ui.add(egui::Label::new(RichText::new(t).weak()).truncate());
+                if let Some(l) = self.player.music_leveling() {
+                    r.on_hover_text(leveling_text("track", l));
+                }
             }
             None if self.playing.is_some() => {
                 ui.label(RichText::new("Waits while someone sings").weak());
@@ -2172,6 +2336,8 @@ impl Night {
             ui.label(RichText::new(format!("{who} paused - {when}")).weak());
         } else if let Some(pr) = st.problem {
             ui.label(RichText::new(format!("⚠ Media controls unavailable: {pr}")).weak());
+        } else if cfg!(target_os = "macos") && st.apps.is_empty() {
+            ui.label(RichText::new(NO_APP_NOTE).weak());
         } else {
             ui.label(
                 RichText::new("Press play in your music app - it's paused for each singer").weak(),
@@ -2393,7 +2559,7 @@ impl Night {
         if ui
             .checkbox(
                 &mut self.prefs.level_songs,
-                "Play every song about equally loud",
+                "Play every song about equally loud, and background music to match",
             )
             .changed()
         {
@@ -2403,9 +2569,10 @@ impl Night {
         ui.label(
             RichText::new(
                 "Turns loud songs down, and quiet ones up as far as they go without distorting. \
-                 Most songs get quieter, so you may need to turn your speakers up once. Not for \
-                 background music. To change one song by ear, use \"This song\" next to the \
-                 volume while it plays.",
+                 If songs sound too quiet next to the microphones, turn up the computer's \
+                 channel on your mixer, not the main volume (that turns the microphones up too). \
+                 Background music here means your music folders, not Spotify or a browser. To \
+                 change one song by ear, use \"This song\" next to the volume while it plays.",
             )
             .weak(),
         );
@@ -2527,7 +2694,8 @@ impl Night {
             .show(ui, |ui| {
                 if volume {
                     ui.label("Volume");
-                    ui.add(egui::Slider::new(&mut p.volume, 0.0..=1.0).show_value(false));
+                    ui.add(egui::Slider::new(&mut p.volume, 0.0..=MAX_MUSIC_VOLUME).show_value(false))
+                        .on_hover_text("With volume leveling on (🔈 Playback), 100% is as loud as the karaoke songs.");
                     ui.end_row();
                 }
                 ui.label("Fade out before a song");
@@ -3241,6 +3409,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_screen_follows_the_macs_green_button() {
+        let now = Instant::now();
+        let at = |s: f32| now + Duration::from_secs_f32(s);
+        // Never touched by us: the window knows best.
+        assert!(really_full(false, None, Some((true, now))));
+        // Just asked for: still animating, or an old report.
+        assert!(really_full(true, Some(now), Some((false, at(0.5)))));
+        assert!(really_full(true, Some(at(1.0)), Some((false, now))));
+        assert!(really_full(true, Some(now), None));
+        // Left with the green button later.
+        assert!(!really_full(true, Some(now), Some((false, at(5.0)))));
+    }
+
+    #[test]
     fn the_note_icon_is_in_the_apps_fonts() {
         let ctx = egui::Context::default();
         let mut out = ctx.run_ui(Default::default(), |_| {});
@@ -3355,6 +3537,68 @@ mod tests {
             .start_pick(vec!["Alex".into()], String::new(), vec![])
             .is_none());
         assert!(n.start_pick(vec![], String::new(), vec![]).is_none());
+    }
+
+    /// The song spin: from the whole library, but nothing sung tonight or in
+    /// line, and it changes nothing by itself.
+    #[test]
+    fn the_wheel_picks_a_song_nobody_has_sung() {
+        let mut idx = index_with(&[
+            ("Toto", "Africa", Path::new("/nope/africa.mp4")),
+            ("Toto", "Africa", Path::new("/nope/africa-2.mp4")),
+            ("ABBA", "Waterloo", Path::new("/nope/waterloo.mp4")),
+            ("Queen", "Radio Ga Ga", Path::new("/nope/radio.mp4")),
+            ("Cher", "Believe", Path::new("/nope/believe.mp4")),
+            ("Cher", "No File", Path::new("/nope/none.mp4")),
+        ]);
+        let songs = &mut Arc::get_mut(&mut idx).unwrap().songs;
+        super::super::worker::mark_copies(songs);
+        songs[5].files = SongFiles::default();
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let a = n.show.add_singer("Alex").unwrap();
+        assert_eq!(n.songs_to_pick(&idx).len(), 4, "each once, and playable");
+        // The other copy of Africa was sung, and Waterloo is in line.
+        n.queue_by_id(a, Path::new("/nope/africa-2.mp4"), &idx);
+        n.show.start_next();
+        n.show.finish_current(true);
+        n.queue_by_id(a, Path::new("/nope/waterloo.mp4"), &idx);
+        let before = n.show.clone();
+
+        let first = n.start_song_pick(&idx, "Alex", &[]).unwrap();
+        assert!(["Radio Ga Ga", "Believe"].contains(&first.title.as_str()));
+        match n.screen_view() {
+            ScreenView::Pick {
+                spin,
+                heading,
+                result,
+                ..
+            } => {
+                assert_eq!(heading, "What will Alex sing?");
+                assert_eq!(spin.names.len(), 2);
+                let song = format!("{} - {}", first.title, first.artist);
+                assert_eq!(spin.names[spin.winner], song);
+                assert_eq!(result, format!("Alex sings {song}!"));
+            }
+            _ => panic!("the reel should be on the screen"),
+        }
+        // Again: the other one; and once both were passed on, either.
+        let second = n
+            .start_song_pick(&idx, "Alex", std::slice::from_ref(&first.id))
+            .unwrap();
+        assert_ne!(second.id, first.id);
+        let passed = [first.id, second.id];
+        assert!(n.start_song_pick(&idx, "Alex", &passed).is_some());
+        assert_eq!(n.show, before, "nothing queued");
+        n.end_pick();
+
+        assert!(n
+            .start_song_pick(&LibraryIndex::default(), "Alex", &[])
+            .is_none());
+        n.start_next(&idx);
+        assert!(
+            n.start_song_pick(&idx, "Alex", &[]).is_none(),
+            "a song's on"
+        );
     }
 
     #[test]

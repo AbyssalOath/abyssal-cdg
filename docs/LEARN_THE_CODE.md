@@ -3553,7 +3553,10 @@ the picture for the singer screen.
   starts at once.
 - **Background music** has its own track (`music_play`,
   `music_set_volume`...), played next to the karaoke song so the two
-  can cross-fade.
+  can cross-fade. It's streamed from the file, so its loudness is
+  measured in a pass of its own (`music_level`, the first five minutes)
+  before it starts. `night.rs` deals the next track early and has it
+  measured meanwhile (`music_prepare`), so there's no gap between tracks.
 - **Projects and lyrics files** play as the CD+G an export would write.
   `load_media` (on the loader thread) calls `render_for_host` in
   `main.rs`, which builds `ExportInputs` for the song (`from_project`,
@@ -3621,6 +3624,11 @@ one), `UpNext` (singer, their photo if they added one, song, countdown)
 or `Idle` (the next few singers and the music playing). The same function draws the small preview in the
 operator's window, so what the operator sees is what the room sees.
 
+Over the host's picture, words get a dark box (`panel_behind`), as dark as
+the host set it (`Look::box_pct`). As it fades, `outlines` goes through the
+text already drawn and puts dark copies of it, shifted a little in twelve
+directions, in a spot reserved behind it.
+
 `codes` is a `Codes`: the QR code `Card`s to show (each a texture and a
 caption: the Wi-Fi code, the phone room's, the host's own request
 page), plus their size, brightness and `Corner`. They're drawn on the
@@ -3656,9 +3664,11 @@ both sides hold: `Night::update_screen` (from `logic()`) writes what to
 show (`ScreenView`: `Picture`, `UpNext` or `Idle`), the QR codes
 (`OwnedCodes`) and fullscreen; the window's `window_ui` pumps the
 `PictureFeed` into its texture, draws with `display::draw`, and leaves
-what the operator did (double-click, F11, Esc, close, moved) in
+what the operator did (double-click, F11 or Ctrl+Cmd+F, Esc, close, moved)
+and whether the window is really fullscreen (`is_full`: a Mac's green
+button changes that without asking, see `really_full` in `night.rs`) in
 `events` for `update_screen` to act on. It hides the mouse pointer over
-the window, shows a short "double-click or F11" hint when the pointer
+the window, shows a short "double-click or F11" (on a Mac, Ctrl+Cmd+F) hint when the pointer
 moves (`draw_screen_hint`), and its position goes into
 `PlayerPrefs::screen_pos` while it isn't fullscreen, to open it there
 next time.
@@ -4015,11 +4025,14 @@ really..." (`RoomLogic::link`) joins the two.
 1. Rate limit: every connection has a token bucket (bursts of 20, then
    2 a second). Over the limit, a request gets `Ack` with `Why::Slow`.
 2. `Hello` - a returning guest proves who they are with their token; a
-   new one sends a name (`hello`). The name is cleaned and must not be
-   taken. If it matches a singer the host already added, the guest
-   waits as `Pending { claims: Some(..) }`: only the host can link a
-   phone to an existing singer, or anyone could take over someone
-   else's songs by typing their name.
+   new one sends a name (`hello`), which is cleaned. Only the host can
+   link a phone to an existing singer, or anyone could take over someone
+   else's songs by typing their name. So with approval off (the
+   default), `admit` lets the guest straight in, and a name in use gets a
+   number ("Ann 2", `numbered`). `Guest::asked` keeps the name they typed;
+   `questions` works out from it who they may be, and the host answers
+   with `same_person` or `someone_else`. With approval on, they wait, as
+   `Pending { claims: Some(..) }` if the name is a singer's.
 3. `Queue`, `Remove`, `Move`, `Away` go through `request`, which:
    - ignores a request ID longer than 64 characters;
    - answers a request ID it has seen before with the same answer, but
@@ -4157,9 +4170,11 @@ to see whether it changed.
 **Keep guests as regulars**) records each admitted guest's name, photo
 and starred songs (`Regulars::keep`, then `set_stars`). When someone
 joins with a regular's name, `hello` sets `Guest::regular`; if that
-regular has a photo or stars, the guest waits for the host even with
-approval off, because anyone can type a name and only the host should
-hand out someone's photo or song list. `approve` then gives them both.
+regular has a photo or stars, the host is asked whether it's them,
+because anyone can type a name and only the host should hand out
+someone's photo or song list. `give_regular` then gives them both. While
+there's no answer (or it was "someone else"), `keep_regulars` leaves that
+regular's own photo and stars alone.
 
 **Gotcha:** the phone page's Content-Security-Policy allows `data:`
 pictures but not `blob:` ones, so `phone.js` reads the chosen file with

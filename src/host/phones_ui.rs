@@ -7,7 +7,7 @@
 use super::cloudflare;
 use super::local::{self, LanAddress};
 use super::night::Night;
-use super::phones::{GuestId, GuestState, Out, SavedRoom, SHARED_RELAY};
+use super::phones::{GuestId, GuestState, Known, Out, RoomLogic, SavedRoom, SHARED_RELAY};
 use super::relay::{test_relay, LinkStatus};
 use super::settings::{CloudflareRelay, PhonePrefs, RelayChoice};
 use egui::{Color32, RichText};
@@ -162,6 +162,182 @@ fn room_differs(room: &SavedRoom, prefs: &PhonePrefs) -> bool {
     match room.local_port {
         Some(port) => prefs.relay != RelayChoice::Local || prefs.local_port != port,
         None => prefs.relay_url().as_deref() != Some(room.relay.as_str()),
+    }
+}
+
+/// How many guests need the host: waiting to be let in, or maybe someone
+/// already here.
+fn at_the_door(night: &Night) -> usize {
+    let logic = &night.phones.logic;
+    logic.guests.pending().count() + logic.questions(&night.show).len()
+}
+
+/// Guests at the door shown on the Host screen itself (the Phones window
+/// has them all).
+const DOOR_ROWS: usize = 3;
+
+/// On the Host screen, so they can't be missed: guests waiting to be let
+/// in, and guests who may be someone already here.
+pub fn door_banner(ui: &mut egui::Ui, night: &mut Night) {
+    let n = at_the_door(night);
+    if n == 0 || !night.phones.is_open() {
+        return;
+    }
+    egui::Panel::top("host_door").show(ui, |ui| {
+        ui.add_space(4.0);
+        let mut outs = Vec::new();
+        door_rows(ui, night, DOOR_ROWS, &mut outs);
+        night.phones.send_all(outs);
+        if n > DOOR_ROWS {
+            ui.label(format!("…and {} more in 📱 Phones.", n - DOOR_ROWS));
+        }
+        ui.add_space(4.0);
+    });
+}
+
+/// "Ann, Bo, Cy and 14 more": who a [`RoomLogic::clear_answers`] button is
+/// about.
+fn names_short(logic: &RoomLogic, who: &[(GuestId, Known)]) -> String {
+    let mut names: Vec<&str> = who
+        .iter()
+        .take(3)
+        .filter_map(|(g, _)| logic.guests.get(*g))
+        .map(|g| g.asked.as_deref().unwrap_or(&g.name))
+        .collect();
+    let more = match who.len().saturating_sub(3) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    if more.is_empty() && names.len() > 1 {
+        let last = names.pop().expect("two or more");
+        return format!("{} and {last}", names.join(", "));
+    }
+    names.join(", ") + &more
+}
+
+fn door_rows(ui: &mut egui::Ui, night: &mut Night, max: usize, outs: &mut Vec<Out>) {
+    let waiting: Vec<(GuestId, String, String)> = night
+        .phones
+        .logic
+        .guests
+        .pending()
+        .map(|g| {
+            let n = &g.name;
+            let what = match g.state {
+                GuestState::Pending {
+                    returning: Some(_), ..
+                } => format!("{n} is back on a phone that forgot them. Is it really them?"),
+                GuestState::Pending {
+                    claims: Some(_), ..
+                } => format!("You added a singer called {n}. Is this their phone?"),
+                _ if g.regular.is_some() => {
+                    format!("{n} is waiting, with a regular's name. Is it really them?")
+                }
+                _ => format!("{n} is waiting for you to let them in."),
+            };
+            (g.id, g.name.clone(), what)
+        })
+        .collect();
+    if waiting.len() >= 2 && ui.button("✔ Let everyone in").clicked() {
+        for (gid, ..) in &waiting {
+            match night.phones.logic.approve(*gid, &mut night.show) {
+                Ok(o) => outs.extend(o),
+                Err(e) => night.message = Some((e.to_string(), true)),
+            }
+        }
+        return;
+    }
+    let left = max.saturating_sub(waiting.len());
+    // Everyone scanned a new code (e.g. after switching to local mode).
+    let sure = night.phones.logic.clear_answers(&night.show);
+    if sure.len() >= 2
+        && ui
+            .button(format!("✔ Same people: {}", names_short(&night.phones.logic, &sure)))
+            .on_hover_text("For when everyone has just scanned a new code. Each gets their own place in line and songs back.")
+            .clicked()
+    {
+        for (gid, who) in sure {
+            match night.phones.logic.same_person(gid, who, &mut night.show) {
+                Ok(o) => outs.extend(o),
+                Err(e) => night.message = Some((e.to_string(), true)),
+            }
+        }
+        return;
+    }
+    for (gid, name, what) in waiting.into_iter().take(max) {
+        ui.push_id(("waiting", gid), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(what).strong().color(AMBER))
+                    .on_hover_text("Check it's really them: anyone can type a name. Letting them in gives this phone that person's place in line, songs, photo and favorites, if there are any.");
+                if ui.button("✔ Let in").clicked() {
+                    match night.phones.logic.approve(gid, &mut night.show) {
+                        Ok(o) => outs.extend(o),
+                        Err(e) => night.message = Some((e.to_string(), true)),
+                    }
+                }
+                if ui
+                    .button("✖ Turn away")
+                    .on_hover_text(format!("{name}'s phone can't join this room again."))
+                    .clicked()
+                {
+                    outs.extend(night.phones.logic.decline(gid));
+                }
+            });
+        });
+    }
+    for q in night
+        .phones
+        .logic
+        .questions(&night.show)
+        .into_iter()
+        .take(left)
+    {
+        ui.push_id(("who", q.guest), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let one = q.known.len() == 1;
+                ui.strong(match &q.known[0] {
+                    (Known::Regular, ..) => format!("{} joined. Is this your regular?", q.name),
+                    (_, n, _) if one => format!("{} joined. Same person as {n}?", q.name),
+                    _ => format!("{} joined. Same person as one of these?", q.name),
+                });
+                for (who, n, online) in &q.known {
+                    let label = if one {
+                        "✔ Same person".to_string()
+                    } else {
+                        format!("✔ {n}")
+                    };
+                    let mut tip = match who {
+                        Known::Regular => {
+                            format!("Gives them the photo and favorites kept for {n}.")
+                        }
+                        _ => format!(
+                            "Gives this phone {n}'s place in line, songs, photo and favorites."
+                        ),
+                    };
+                    tip.push_str(" Check it's really them: anyone can type a name.");
+                    if *online {
+                        tip.push_str(&format!(" {n}'s own phone was connected a moment ago."));
+                    }
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        match night
+                            .phones
+                            .logic
+                            .same_person(q.guest, *who, &mut night.show)
+                        {
+                            Ok(o) => outs.extend(o),
+                            Err(e) => night.message = Some((e.to_string(), true)),
+                        }
+                    }
+                }
+                if ui
+                    .button("✖ Someone else")
+                    .on_hover_text(format!("They stay as {}.", q.name))
+                    .clicked()
+                {
+                    night.phones.logic.someone_else(q.guest);
+                }
+            });
+        });
     }
 }
 
@@ -411,62 +587,17 @@ impl PhonesWindow {
         ui.checkbox(
             &mut prefs.approve_new,
             "New guests wait for me to let them in",
+        )
+        .on_hover_text(
+            "Unticked: everyone gets straight in. Someone whose name is already \
+             taken gets a number (Ann 2), and you're asked if they're the same person.",
         );
         ui.separator();
 
-        // Waiting to be let in.
-        let pending: Vec<(GuestId, String, Option<String>, bool, bool)> = night
-            .phones
-            .logic
-            .guests
-            .pending()
-            .map(|g| {
-                let (claims, returning) = match g.state {
-                    GuestState::Pending { claims, returning } => (
-                        claims.and_then(|s| night.show.singer(s).map(|s| s.name.clone())),
-                        returning.is_some(),
-                    ),
-                    _ => (None, false),
-                };
-                (g.id, g.name.clone(), claims, g.regular.is_some(), returning)
-            })
-            .collect();
+        // Waiting to be let in, and who's who.
         let mut outs: Vec<Out> = Vec::new();
-        if !pending.is_empty() {
-            ui.horizontal(|ui| {
-                ui.strong("Waiting to be let in");
-                if pending.len() >= 2 && ui.button("✔ Let everyone in").clicked() {
-                    for (gid, ..) in &pending {
-                        match night.phones.logic.approve(*gid, &mut night.show) {
-                            Ok(o) => outs.extend(o),
-                            Err(e) => night.message = Some((e.to_string(), true)),
-                        }
-                    }
-                }
-            });
-            for (gid, name, claims, regular, returning) in pending {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&name).strong());
-                    if returning {
-                        ui.label(RichText::new("(back on a phone that forgot them: letting them in gives this phone their place in line, songs and photo)").small().weak())
-                            .on_hover_text("Their old phone isn't connected. Check it's really them: anyone can type a name.");
-                    } else if claims.is_some() {
-                        ui.label(RichText::new("(a singer you added has this name: letting them in links this phone to them)").small().weak());
-                    } else if regular {
-                        ui.label(RichText::new("(a regular's name: letting them in gives them that regular's photo and favorite songs)").small().weak())
-                            .on_hover_text("Check it's really them: anyone can type a name.");
-                    }
-                    if ui.button("✔ Let in").clicked() {
-                        match night.phones.logic.approve(gid, &mut night.show) {
-                            Ok(o) => outs.extend(o),
-                            Err(e) => night.message = Some((e.to_string(), true)),
-                        }
-                    }
-                    if ui.button("✖ Turn away").clicked() {
-                        outs.extend(night.phones.logic.decline(gid));
-                    }
-                });
-            }
+        if at_the_door(night) > 0 {
+            door_rows(ui, night, usize::MAX, &mut outs);
             ui.separator();
         }
 
@@ -612,8 +743,8 @@ impl PhonesWindow {
                 ui.add_space(4.0);
                 ui.label(
                     "Keep tonight's guests as regulars? Next time, when someone joins with a \
-                     regular's name you'll see it, and letting them in gives them back their \
-                     photo. Regulars and their photos stay on this computer.",
+                     regular's name, you're asked if it's them, and they get their photo and \
+                     favorites back. Regulars and their photos stay on this computer.",
                 );
                 ui.horizontal(|ui| {
                     if ui

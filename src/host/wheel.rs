@@ -10,7 +10,8 @@
 //! with a tick at the moment each edge passes, and the screen follows that
 //! sound's own play position, so the two can't drift apart.
 //!
-//! Picking doesn't touch the rotation.
+//! A second spin can then pick a song for them, on a wider reel
+//! ([`Spin::songs`]). Picking doesn't touch the rotation.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Shape, Stroke};
 use std::f32::consts::{PI, TAU};
@@ -24,6 +25,8 @@ pub const RATE: u32 = 44_100;
 pub enum Kind {
     Wheel,
     Reel,
+    /// A reel of songs: wider, and always a reel.
+    Songs,
 }
 
 /// One spin: who's on it, who wins, and how it moves.
@@ -55,33 +58,42 @@ fn random_unit() -> f64 {
 impl Spin {
     /// A spin of `names` (at least one), with the winner drawn at random.
     pub fn new(names: Vec<String>) -> Spin {
-        let winner = random_below(names.len());
-        let from = random_below(names.len()) as f64 + random_unit();
-        // Inside the winner's slot, but not near its edges: 0.2-0.8 on a
-        // wheel (it looks natural); dead center on a reel (it lines up).
-        let land = if names.len() <= WHEEL_MAX {
-            0.2 + 0.6 * random_unit()
-        } else {
-            0.5
-        };
-        Spin::landing(names, winner, from, land)
-    }
-
-    /// A spin of `names` from `from` that lands `land` (0-1) of the way
-    /// into `winner`'s slot.
-    fn landing(names: Vec<String>, winner: usize, from: f64, land: f64) -> Spin {
-        let n = names.len().max(1) as f64;
         let kind = if names.len() <= WHEEL_MAX {
             Kind::Wheel
         } else {
             Kind::Reel
         };
+        Spin::random(names, kind)
+    }
+
+    /// A reel of `songs` (at least one), the winner drawn at random.
+    pub fn songs(songs: Vec<String>) -> Spin {
+        Spin::random(songs, Kind::Songs)
+    }
+
+    fn random(names: Vec<String>, kind: Kind) -> Spin {
+        let winner = random_below(names.len());
+        let from = random_below(names.len()) as f64 + random_unit();
+        // Inside the winner's slot, but not near its edges: 0.2-0.8 on a
+        // wheel (it looks natural); dead center on a reel (it lines up).
+        let land = if kind == Kind::Wheel {
+            0.2 + 0.6 * random_unit()
+        } else {
+            0.5
+        };
+        Spin::landing(names, kind, winner, from, land)
+    }
+
+    /// A spin of `names` from `from` that lands `land` (0-1) of the way
+    /// into `winner`'s slot.
+    fn landing(names: Vec<String>, kind: Kind, winner: usize, from: f64, land: f64) -> Spin {
+        let n = names.len().max(1) as f64;
         // A few turns of the wheel (at least 40 slots, so a small wheel
         // still goes round plenty); a reel runs past everyone at least
         // once, then a bit.
         let min = match kind {
             Kind::Wheel => (4.0 * n).max(40.0),
-            Kind::Reel => (n + 30.0).max(45.0),
+            Kind::Reel | Kind::Songs => (n + 30.0).max(45.0),
         };
         let target = winner as f64 + land;
         let mut end = target + (((from + min - target) / n).ceil()) * n;
@@ -91,6 +103,7 @@ impl Spin {
         let secs = match kind {
             Kind::Wheel => 7.0,
             Kind::Reel => 6.0,
+            Kind::Songs => 5.0,
         };
         Spin {
             names,
@@ -197,6 +210,8 @@ pub struct View<'a> {
     pub heading: &'a str,
     /// Picked earlier tonight (in order), when they're being left out.
     pub picked: &'a [String],
+    /// What it says once it stops (empty: the winner's name).
+    pub result: &'a str,
 }
 
 /// Draws a spin into `rect`. Returns where its text went.
@@ -217,10 +232,13 @@ pub fn draw(painter: &egui::Painter, rect: Rect, v: &View) -> Rect {
     );
     match v.spin.kind {
         Kind::Wheel => draw_wheel(painter, area, v.spin, pos, done),
-        Kind::Reel => draw_reel(painter, area, v.spin, pos, done),
+        Kind::Reel | Kind::Songs => draw_reel(painter, area, v.spin, pos, done),
     }
     if done {
-        let name = &v.spin.names[v.spin.winner];
+        let name = match v.result {
+            "" => &v.spin.names[v.spin.winner],
+            said => said,
+        };
         text |= super::display::text_to_fit(
             painter,
             rect,
@@ -324,7 +342,10 @@ fn draw_reel(painter: &egui::Painter, area: Rect, spin: &Spin, pos: f64, done: b
     let n = spin.names.len().max(1) as i64;
     let row = area.height() / 5.0;
     let c = area.center();
-    let w = area.width() * 0.6;
+    let w = match spin.kind {
+        Kind::Songs => area.width() * 0.8,
+        _ => area.width() * 0.6,
+    };
     let window = Rect::from_center_size(c, egui::vec2(w, area.height()));
     let painter = painter.with_clip_rect(window.intersect(painter.clip_rect()));
     painter.rect_filled(window, row * 0.15, Color32::from_gray(22));
@@ -402,9 +423,10 @@ mod tests {
     #[test]
     fn it_lands_inside_the_winners_slot() {
         for n in [1, 2, 3, 7, 16, 17, 40] {
+            let kind = Spin::new(names(n)).kind;
             for winner in 0..n {
                 for from in [0.0, 0.3, n as f64 - 0.1] {
-                    let s = Spin::landing(names(n), winner, from, 0.2);
+                    let s = Spin::landing(names(n), kind, winner, from, 0.2);
                     let end = s.at(s.secs).rem_euclid(n as f64);
                     assert_eq!(end.floor() as usize, winner, "n={n} winner={winner}");
                     let into = end.fract();
@@ -412,6 +434,13 @@ mod tests {
                     assert!(s.travel >= 40.0, "{}", s.travel);
                 }
             }
+        }
+        // Songs go on a reel, however few.
+        for n in [1, 5, 24] {
+            let s = Spin::songs(names(n));
+            assert_eq!(s.kind, Kind::Songs);
+            let end = s.at(s.secs).rem_euclid(n as f64);
+            assert!((end - s.winner as f64 - 0.5).abs() < 1e-6);
         }
         let s = Spin::new(names(9));
         let end = s.at(s.secs).rem_euclid(9.0);
@@ -431,7 +460,7 @@ mod tests {
     /// It only ever slows down, and stops still.
     #[test]
     fn it_slows_down_and_stops() {
-        let s = Spin::landing(names(8), 3, 1.5, 0.5);
+        let s = Spin::landing(names(8), Kind::Wheel, 3, 1.5, 0.5);
         let mut last = s.at(0.0);
         let mut last_step = f64::MAX;
         for i in 1..=700 {
@@ -448,7 +477,7 @@ mod tests {
     /// passes, coming further apart as it slows.
     #[test]
     fn a_tick_for_every_edge_as_it_passes() {
-        let s = Spin::landing(names(10), 4, 2.3, 0.5);
+        let s = Spin::landing(names(10), Kind::Wheel, 4, 2.3, 0.5);
         let times = s.tick_times();
         let crossings = (s.at(s.secs).floor() - s.at(0.0).floor()) as usize;
         assert_eq!(times.len(), crossings);
@@ -465,7 +494,7 @@ mod tests {
     /// stop.
     #[test]
     fn the_ticks_sound_where_the_edges_pass() {
-        let s = Spin::landing(names(6), 2, 0.5, 0.5);
+        let s = Spin::landing(names(6), Kind::Wheel, 2, 0.5, 0.5);
         let pcm = s.ticks();
         assert!(pcm.len() as f64 >= s.secs * RATE as f64);
         let last = *s.tick_times().last().unwrap();

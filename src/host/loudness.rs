@@ -5,7 +5,8 @@
 //!   audio is in memory by then, see `player.rs`), the way broadcasters do
 //!   it: ITU-R BS.1770, in LUFS. It's then played louder or quieter to land
 //!   on the same level as the others. Only the playback volume changes;
-//!   files are never touched.
+//!   files are never touched. Background music from folders is matched to
+//!   the songs the same way ([`music_volume`]).
 //! - **Song volumes**: what the host sets for a song by ear, on top of
 //!   that, kept by song number for every singer and night.
 
@@ -13,10 +14,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The level songs are brought to, in LUFS. The same as ReplayGain's: most
-/// songs are louder than this, so they're turned down, which is always
-/// safe. Turning a quiet one up only works as far as its peaks allow.
-const TARGET: f64 = -18.0;
+/// The level songs are brought to, in LUFS: the streaming services' level.
+/// Most songs are louder than this, so they're turned down, which is always
+/// safe. Turning a quiet one up only works as far as its peaks allow. (It
+/// was -18 until 0.5.0: songs came out so much quieter that hosts turned
+/// the whole mixer up, microphones included.)
+const TARGET: f64 = -14.0;
 /// The most a song is turned up or down, in dB.
 const MAX_UP: f64 = 12.0;
 const MAX_DOWN: f64 = 20.0;
@@ -131,20 +134,34 @@ fn measure(audio: &[i16], channels: u16, rate: u32) -> Option<f64> {
     mean_over((first - 10.0).max(-70.0))
 }
 
-/// How much to turn a song up (or down, negative) to match the others, in
-/// dB. 0 if it can't be told.
-pub fn leveling(audio: &[i16], channels: u16, rate: u32) -> f32 {
-    let Some(loud) = measure(audio, channels, rate) else {
-        return 0.0;
-    };
-    let wanted = (TARGET - loud).clamp(-MAX_DOWN, MAX_UP);
-    if wanted <= 0.0 {
-        return wanted as f32;
-    }
-    // Any louder than this and its peaks would distort.
+/// What [`level`] finds out about a recording.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Level {
+    /// How much to turn it up (or down, negative) to match the others, in
+    /// dB. 0 if it can't be told.
+    pub db: f32,
+    /// How far it can be turned up before its peaks distort, in dB.
+    pub room: f32,
+}
+
+/// Measures a recording to play it as loud as the others.
+pub fn level(audio: &[i16], channels: u16, rate: u32) -> Level {
     let peak = audio.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-    let room = PEAK - 20.0 * (peak.max(1) as f64 / 32768.0).log10();
-    wanted.min(room.max(0.0)) as f32
+    let room = (PEAK - 20.0 * (peak.max(1) as f64 / 32768.0).log10()).max(0.0);
+    let db = measure(audio, channels, rate).map_or(0.0, |loud| {
+        (TARGET - loud).clamp(-MAX_DOWN, MAX_UP).min(room)
+    });
+    Level {
+        db: db as f32,
+        room: room as f32,
+    }
+}
+
+/// How loud to play a background track: the music slider (1 = as loud as
+/// the songs, if `on`), but never so loud that its peaks distort.
+pub fn music_volume(slider: f32, level: Level, on: bool) -> f32 {
+    let db = if on { level.db } else { 0.0 };
+    (slider * factor(db)).min(factor(level.room))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -259,15 +276,39 @@ mod tests {
 
     #[test]
     fn songs_land_on_the_same_level_without_distorting() {
-        let level = |db| leveling(&tone(44_100, 2, 2, 2.0, db), 2, 44_100);
-        assert!((level(-6.0) + 12.0).abs() < 0.1, "loud: down to -18");
-        assert!((level(-24.0) - 6.0).abs() < 0.1, "quiet: up to -18");
+        let level = |db| super::level(&tone(44_100, 2, 2, 2.0, db), 2, 44_100).db;
+        assert!((level(-6.0) + 8.0).abs() < 0.1, "loud: down to -14");
+        assert!((level(-24.0) - 10.0).abs() < 0.1, "quiet: up to -14");
         assert_eq!(level(-50.0), MAX_UP as f32, "only so far");
         // Quiet with one loud peak: there's no room to turn it up.
         let mut spiky = tone(44_100, 2, 2, 2.0, -30.0);
         spiky[1000] = i16::MIN;
-        assert_eq!(leveling(&spiky, 2, 44_100), 0.0);
-        assert_eq!(leveling(&[0; 88_200], 2, 44_100), 0.0, "silence");
+        assert_eq!(super::level(&spiky, 2, 44_100), Level::default());
+        assert_eq!(super::level(&[0; 88_200], 2, 44_100).db, 0.0, "silence");
+    }
+
+    #[test]
+    fn background_music_matches_the_songs() {
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.02, "{a} {b}");
+        // A loud and a quiet track, with the slider at 100%: both come out
+        // at the songs' level (a tone at -14 dB reads -14 LUFS).
+        for db in [-4.0, -24.0] {
+            let l = level(&tone(44_100, 2, 2, 2.0, db), 2, 44_100);
+            let out = db as f32 + 20.0 * music_volume(1.0, l, true).log10();
+            assert!((out + 14.0).abs() < 0.1, "{db}: {out}");
+            near(music_volume(0.5, l, true), factor(l.db) / 2.0);
+        }
+        // Not leveled: the file's own volume.
+        let loud = Level {
+            db: -8.0,
+            room: 0.0,
+        };
+        near(music_volume(0.6, loud, false), 0.6);
+        // Over 100%, up to where it would distort.
+        near(music_volume(1.5, loud, true), 1.5 * factor(-8.0));
+        near(music_volume(1.5, loud, false), 1.0);
+        let quiet = Level { db: 6.0, room: 7.0 };
+        near(music_volume(1.5, quiet, true), factor(7.0));
     }
 
     #[test]

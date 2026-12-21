@@ -15,10 +15,11 @@
 
 use super::keyshift::{self, Adjust};
 use super::library::SongFiles;
-use super::loudness;
+use super::loudness::{self, Level};
 use super::zipread;
 use crate::cdg_decode::{self, CdgPlayback};
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -57,7 +58,7 @@ pub enum MediaVisual {
 impl Media {
     fn new(audio: Vec<i16>, channels: u16, rate: u32, visual: MediaVisual) -> Media {
         Media {
-            leveling: loudness::leveling(&audio, channels, rate),
+            leveling: loudness::level(&audio, channels, rate).db,
             audio: Arc::new(audio),
             channels,
             rate,
@@ -502,7 +503,38 @@ enum MusicSource {
     Pcm(Vec<i16>, u16, u32),
 }
 
-type MusicLoad = Result<(MusicSource, String), String>;
+type MusicLoad = Result<(MusicSource, String, Level), String>;
+
+/// How loud tracks are, measured so far.
+type MusicLevels = Arc<Mutex<HashMap<PathBuf, Level>>>;
+
+/// Tracks are measured by their first minutes: enough to tell, and an
+/// hour-long mix doesn't take ages (or a gigabyte).
+const MEASURE_SECS: usize = 5 * 60;
+
+/// How loud the track at `path` is, from `levels` if it's there. `None` if
+/// only ffmpeg can read it.
+fn music_level(path: &Path, levels: &MusicLevels) -> Option<Level> {
+    let known = |l: &MusicLevels| {
+        l.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(path)
+            .copied()
+    };
+    if let Some(l) = known(levels) {
+        return Some(l);
+    }
+    let d = crate::audio::open_decoder(path).ok()?;
+    let (ch, rate) = (d.channels(), d.sample_rate());
+    let most = MEASURE_SECS * ch as usize * rate as usize;
+    let audio: Vec<i16> = d.take(most).collect();
+    let l = loudness::level(&audio, ch, rate);
+    levels
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf(), l);
+    Some(l)
+}
 
 /// The background-music track playing (or loading).
 struct MusicTrack {
@@ -510,20 +542,27 @@ struct MusicTrack {
     title: String,
     sink: Option<Sink>,
     loading: Option<Receiver<MusicLoad>>,
+    /// The music slider, and how far it's faded in (0..=1).
     volume: f32,
+    fade: f32,
+    level: Level,
 }
 
-fn spawn_music_load(path: PathBuf) -> Receiver<MusicLoad> {
+fn spawn_music_load(path: PathBuf, levels: MusicLevels) -> Receiver<MusicLoad> {
     let (tx, rx) = sync_channel(1);
     let _ = std::thread::Builder::new()
         .name("host-music-load".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(|| {
                 let title = super::music::track_title(&path);
+                let level = music_level(&path, &levels);
                 match crate::audio::open_decoder(&path) {
-                    Ok(d) => Ok((MusicSource::Stream(d), title)),
+                    Ok(d) => Ok((MusicSource::Stream(d), title, level.unwrap_or_default())),
                     Err(e) => decode_with_ffmpeg(&path)
-                        .map(|(pcm, ch, rate)| (MusicSource::Pcm(pcm, ch, rate), title))
+                        .map(|(pcm, ch, rate)| {
+                            let level = loudness::level(&pcm, ch, rate);
+                            (MusicSource::Pcm(pcm, ch, rate), title, level)
+                        })
                         .map_err(|_| e.to_string()),
                 }
             })
@@ -598,6 +637,7 @@ pub struct Player {
     preloaded: Option<(PathBuf, Result<Media, String>)>,
     ended_sent: bool,
     music: Option<MusicTrack>,
+    music_levels: MusicLevels,
     fading: Option<Fading>,
     /// The tap-along test's clicks (`tap_test.rs`).
     clicks: Option<Sink>,
@@ -630,6 +670,7 @@ impl Default for Player {
             preloaded: None,
             ended_sent: false,
             music: None,
+            music_levels: MusicLevels::default(),
             fading: None,
             clicks: None,
             effect: None,
@@ -809,10 +850,12 @@ impl Player {
         self.level.then_some(self.leveling)
     }
 
-    /// Evens out songs' volumes, or not. Applies straight away.
+    /// Evens out songs' volumes (and matches background music to them), or
+    /// not. Applies straight away.
     pub fn set_leveling(&mut self, on: bool) {
         self.level = on;
         self.apply_volume();
+        self.apply_music_volume();
     }
 
     pub fn song_db(&self) -> i8 {
@@ -1080,16 +1123,33 @@ impl Player {
 
     // ---- background music ----------------------------------------------
 
-    /// Starts loading a background-music track; it plays at `volume` as
-    /// soon as it's ready (see [`Self::music_poll`]).
-    pub fn music_play(&mut self, path: PathBuf, volume: f32) {
+    /// Starts loading a background-music track; it plays at `volume`,
+    /// faded in as far as `fade`, as soon as it's ready (see
+    /// [`Self::music_poll`]).
+    pub fn music_play(&mut self, path: PathBuf, volume: f32, fade: f32) {
         self.music = Some(MusicTrack {
-            loading: Some(spawn_music_load(path.clone())),
+            loading: Some(spawn_music_load(path.clone(), self.music_levels.clone())),
             path,
             title: String::new(),
             sink: None,
             volume,
+            fade,
+            level: Level::default(),
         });
+    }
+
+    /// Measures a track that plays later, so it starts without a wait.
+    pub fn music_prepare(&self, path: PathBuf) {
+        let levels = self.music_levels.clone();
+        let _ = std::thread::Builder::new()
+            .name("host-music-level".into())
+            .spawn(move || {
+                // (A file that crashes the decoder is dealt with when it
+                // loads.)
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    music_level(&path, &levels)
+                }));
+            });
     }
 
     /// Finishes loading the music track. Returns why it can't play, if it
@@ -1104,7 +1164,7 @@ impl Player {
         };
         let m = self.music.as_mut().expect("checked");
         m.loading = None;
-        let (src, title) = match result {
+        let (src, title, level) = match result {
             Ok(x) => x,
             Err(e) => {
                 let name = m.path.display().to_string();
@@ -1113,7 +1173,7 @@ impl Player {
             }
         };
         m.title = title;
-        let volume = m.volume;
+        m.level = level;
         if let Err(e) = self.open_output() {
             self.music = None;
             return Some(e);
@@ -1126,24 +1186,44 @@ impl Player {
                 return Some(format!("No sound output: {e}"));
             }
         };
-        sink.set_volume(volume);
-        match src {
-            MusicSource::Stream(d) => sink.append(d),
-            MusicSource::Pcm(pcm, ch, rate) => sink.append(SamplesBuffer::new(ch, rate, pcm)),
-        }
         if let Some(m) = self.music.as_mut() {
             m.sink = Some(sink);
+        }
+        // Set before there's anything to hear.
+        self.apply_music_volume();
+        if let Some(sink) = self.music.as_ref().and_then(|m| m.sink.as_ref()) {
+            match src {
+                MusicSource::Stream(d) => sink.append(d),
+                MusicSource::Pcm(pcm, ch, rate) => sink.append(SamplesBuffer::new(ch, rate, pcm)),
+            }
         }
         None
     }
 
-    pub fn music_set_volume(&mut self, v: f32) {
+    /// The music slider (0..=1.5), and how far the music is faded in
+    /// (0..=1).
+    pub fn music_set_volume(&mut self, volume: f32, fade: f32) {
         if let Some(m) = &mut self.music {
-            m.volume = v;
-            if let Some(s) = &m.sink {
-                s.set_volume(v);
-            }
+            (m.volume, m.fade) = (volume, fade);
         }
+        self.apply_music_volume();
+    }
+
+    fn apply_music_volume(&self) {
+        if let Some((m, s)) = self
+            .music
+            .as_ref()
+            .and_then(|m| Some((m, m.sink.as_ref()?)))
+        {
+            s.set_volume(m.fade * loudness::music_volume(m.volume, m.level, self.level));
+        }
+    }
+
+    /// How much leveling turns the music track up or down, in dB (`None`:
+    /// it's off).
+    pub fn music_leveling(&self) -> Option<f32> {
+        let m = self.music.as_ref().filter(|_| self.level)?;
+        Some(m.level.db)
     }
 
     pub fn music_stop(&mut self) {
@@ -1322,6 +1402,45 @@ mod tests {
         p.set_song_db(-12);
         p.poll();
         near(p.fading.as_ref().unwrap().sink.volume(), 1.0);
+    }
+
+    #[test]
+    fn music_is_measured_once_and_follows_the_leveling_switch() {
+        let levels = MusicLevels::default();
+        let tone = fixture("tone-440hz-1s.mp3");
+        let l = music_level(&tone, &levels).unwrap();
+        assert_ne!(l.db, 0.0);
+        assert_eq!(levels.lock().unwrap().get(&tone), Some(&l));
+        assert_eq!(music_level(Path::new("/nope/missing.mp3"), &levels), None);
+
+        let (sink, _out) = Sink::new_idle();
+        let mut p = Player {
+            music: Some(MusicTrack {
+                path: tone,
+                title: String::new(),
+                sink: Some(sink),
+                loading: None,
+                volume: 0.0,
+                fade: 0.0,
+                level: Level {
+                    db: -6.0,
+                    room: 0.0,
+                },
+            }),
+            ..Default::default()
+        };
+        let vol = |p: &Player| p.music.as_ref().unwrap().sink.as_ref().unwrap().volume();
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 0.01, "{a} {b}");
+        p.music_set_volume(1.0, 1.0);
+        near(vol(&p), 0.5);
+        p.music_set_volume(1.0, 0.5);
+        near(vol(&p), 0.25);
+        p.set_leveling(false);
+        near(vol(&p), 0.5);
+        assert_eq!(p.music_leveling(), None);
+        // The karaoke volume is separate.
+        p.set_volume(0.1);
+        near(vol(&p), 0.5);
     }
 
     #[test]
@@ -1727,7 +1846,7 @@ mod tests {
             return;
         };
         let mut p = Player::default();
-        p.music_play(fixture("tone-440hz-1s.mp3"), 0.0);
+        p.music_play(fixture("tone-440hz-1s.mp3"), 0.0, 0.0);
         assert!(p.music_active() && p.music_title().is_none());
         let until = std::time::Instant::now() + Duration::from_secs(10);
         let mut err = None;
@@ -1741,7 +1860,7 @@ mod tests {
             Some(e) => assert!(e.contains("No sound output"), "{e}"),
             None => assert!(p.music_title().is_some()),
         }
-        p.music_play(PathBuf::from("/nope/missing.mp3"), 0.0);
+        p.music_play(PathBuf::from("/nope/missing.mp3"), 0.0, 0.0);
         let until = std::time::Instant::now() + Duration::from_secs(10);
         let mut err = None;
         while err.is_none() && std::time::Instant::now() < until {

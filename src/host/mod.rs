@@ -379,7 +379,7 @@ impl HostState {
                     self.pick_win.button(ui);
                 }
                 ui.label(egui::RichText::new("⌨ Shortcuts").weak())
-                    .on_hover_text(shortcuts::HELP);
+                    .on_hover_text(shortcuts::help());
             });
             ui.add_space(4.0);
         });
@@ -395,6 +395,7 @@ impl HostState {
                 n.transport_ui(ui, &index);
                 ui.add_space(4.0);
             });
+            phones_ui::door_banner(ui, n);
             egui::Panel::right("host_rotation")
                 .resizable(true)
                 .default_size(340.0)
@@ -424,7 +425,7 @@ impl HostState {
             self.requests_win.ui(ui.ctx(), &mut n.asks, asks_on);
             let room = &self.settings.songbook.title;
             self.recap_win.ui(ui.ctx(), n, room);
-            self.pick_win.ui(ui.ctx(), n);
+            self.pick_win.ui(ui.ctx(), n, &index);
             if self.phones_win.ui(ui.ctx(), n, &mut self.settings.phones)
                 && !ui.ctx().input(|i| i.pointer.any_down())
             {

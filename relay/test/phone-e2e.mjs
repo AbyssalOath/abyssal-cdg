@@ -281,6 +281,48 @@ try {
   assert.equal(await zoe.text("cheer-who"), "Cheer for Walk Up!");
   for (const k of ["clap", "clap", "heart", "clap"]) await zoe.click(`[data-cheer=${k}]`);
   await zoe.shot("5-line.png");
+  await sleep(1200); // (the cheers go out within a second)
+
+  // The phone sleeps, and its connection dies without the page being told:
+  // it still looks open, but nothing gets through either way.
+  const goSilent = `(() => { const w = state.ws; w.send = () => {}; w.onmessage = null; w.onclose = null; window.deadWs = w; })()`;
+  const screen = (on) => zoe.eval(`(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => ${on ? '"visible"' : '"hidden"'} });
+    document.dispatchEvent(new Event("visibilitychange"));
+  })()`);
+  const working = async () => (await zoe.eval(`state.ws !== deadWs && canRequest()`)) && (await zoe.text("cheer-who")) === "Cheer for Walk Up!";
+  await screen(false);
+  await zoe.eval(goSilent);
+  await zoe.eval(`state.rotation.react = null; hiddenAt -= 60000`); // slept a minute, before anyone sang
+  await screen(true);
+  await waitFor(working, "the cheers after sleeping, without a reload", 2500);
+  assert.equal(await zoe.visible("cheer"), true);
+  assert.equal(await zoe.visible("banner"), false);
+  // Away for only a moment: checked, and replaced when there's no answer.
+  // Meanwhile the cheers stay where they were, greyed out.
+  await waitFor(() => zoe.eval(`state.pongs`), "an answer to a ping");
+  await screen(false);
+  await zoe.eval(goSilent);
+  await screen(true);
+  await waitFor(working, "the cheers after a moment away", 5500);
+  // A working connection is kept.
+  await zoe.eval(`window.deadWs = state.ws`);
+  await screen(false);
+  await screen(true);
+  await sleep(3500);
+  assert.equal(await zoe.eval(`state.ws === deadWs && canRequest()`), true);
+  // Dead while the page is open: the regular check notices.
+  await zoe.eval(goSilent);
+  await zoe.eval(`ping(PONG_LIMIT)`);
+  await waitFor(working, "the cheers after the regular check", 13000);
+  // Reconnecting: the cheers are greyed out, not gone.
+  await zoe.eval(`dropSocket(); renderStatus()`);
+  assert.equal(await zoe.visible("cheer"), true);
+  assert.equal(await zoe.text("cheer-who"), "Reconnecting…");
+  assert.equal(await zoe.eval(`document.querySelector("[data-cheer=clap]").disabled`), true);
+  await zoe.shot("5b-reconnecting.png");
+  await zoe.eval(`reconnect()`);
+  await waitFor(working, "the cheers back");
   // Scrolled to the bottom, the last singer clears the tab bar (until
   // 0.4.3 a page longer than the screen lost its end under it).
   await zoe.eval(`document.getElementById('line').append(...Array.from({ length: 30 }, (_, i) => { const li = document.createElement('li'); li.textContent = 'Filler ' + i; return li; }))`);
@@ -424,7 +466,7 @@ try {
   assert.match(await zoe.text("done-status"), /Not connected/);
   await zoe.click("#done-line");
   await waitFor(async () => (await zoe.text("mine")).includes("Waiting to send"), "the outbox");
-  assert.ok(await zoe.visible("banner"));
+  await waitFor(() => zoe.visible("banner"), "the banner", 6000);
   await zoe.shot("7-offline.png");
   await zoe.offline(false);
   await zoe.eval(`state.backoff = 100`);
@@ -525,14 +567,22 @@ try {
   await waitFor(async () => (await bo.text("mine")).match(/With Zoë/g)?.length === 1, "a solo again (and still in Hey Jude)");
   current = zoe;
 
-  // Another phone can't take Zoë's name.
+  // Another phone with Zoë's name gets in, as someone else.
   const other = await phone("other");
   await other.go(link);
   await waitFor(() => other.visible("view-join"), "the second phone's join form");
   await other.eval(`document.getElementById('join-name').value = 'zoë'`);
   await other.click("#join-form button");
-  await waitFor(() => other.visible("join-error"), "the name-taken message");
-  assert.match(await other.text("join-error"), /already has that name/);
+  await waitFor(() => other.visible("view-app"), "the second phone joining");
+  assert.equal(await other.eval(`state.name`), "zoë 2");
+  assert.match(await other.text("toast"), /zoë is taken, so you're zoë 2 tonight/);
+  assert.equal(await other.text("mine-count"), "");
+  await other.shot("9-numbered.png");
+  // What a phone shows while it waits for the KJ (with approval on).
+  await other.eval(`state.pending = true; showView("app"); renderStatus()`);
+  assert.equal(await other.text("status-text"), "Waiting for the KJ");
+  assert.ok(await other.visible("pending"));
+  await other.shot("9b-waiting.png");
   if (link.includes("#k=")) {
     // A relay link without the key is refused before anything is sent.
     await other.go(link.replace(/#.*/, "#"));
@@ -559,7 +609,7 @@ try {
   assert.deepEqual(z.with, ["Bo", null, null]);
   const b = result.singers.find((s) => s.name === "Bo");
   assert.deepEqual([b.songs, b.with], [[2], [null]]);
-  assert.deepEqual(result.guests, ["Zoë", "Bo"]);
+  assert.deepEqual(result.guests, ["Zoë", "Bo", "zoë 2"]);
   assert.deepEqual(result.photos, ["Zoë"]);
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);

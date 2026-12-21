@@ -113,6 +113,9 @@ pub struct Look<'a> {
     /// How far everything stays from the edges, in percent of the screen,
     /// for a TV that cuts them off.
     pub margin_pct: u8,
+    /// How dark the box behind words over a picture is, in percent. Lighter
+    /// than [`BOX_PCT`], the letters get a dark outline as it fades.
+    pub box_pct: u8,
 }
 
 impl Look<'_> {
@@ -138,9 +141,13 @@ impl Look<'_> {
             line: false,
             between_singers: false,
             margin_pct: 0,
+            box_pct: BOX_PCT,
         }
     }
 }
+
+/// The box's darkness to begin with: words read on any picture.
+pub const BOX_PCT: u8 = 73;
 
 /// The part of the screen the TV really shows.
 fn visible(rect: Rect, look: &Look) -> Rect {
@@ -242,7 +249,7 @@ pub fn draw(
     }
     let rect = inside(rect, screen, look);
     // Over a picture, the text gets a dark panel behind it, as big as it
-    // turns out to be, so it reads on any picture.
+    // turns out to be, or an outline, so it reads on any picture.
     let panel = backdrop.map(|_| painter.add(egui::Shape::Noop));
     let mut text = Rect::NOTHING;
     let dim = if backdrop.is_some() {
@@ -282,7 +289,7 @@ pub fn draw(
                     Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
-                let labels = draw_labels(painter, rect, r, labels, &taken);
+                let labels = draw_labels(painter, rect, r, labels, &taken, look.box_pct);
                 taken.extend(labels);
             }
             if let Some(e) = error {
@@ -434,13 +441,17 @@ pub fn draw(
                     dim,
                 );
                 if let Some(own) = own {
-                    painter.set(own, panel_behind(r, h * 0.015));
+                    painter.set(own, panel_behind(r, h * 0.015, look.box_pct));
                 }
             }
         }
     }
-    if let Some(panel) = panel.filter(|_| text.is_positive()) {
-        painter.set(panel, panel_behind(text, h * 0.04));
+    if let Some(panel) = panel {
+        let mut behind = outlines(painter, panel, look.box_pct);
+        if text.is_positive() {
+            behind.insert(0, panel_behind(text, h * 0.04, look.box_pct));
+        }
+        painter.set(panel, egui::Shape::Vec(behind));
     }
     if !codes.cards.is_empty() && cards_show {
         // A photo sits at the top in the middle: codes in a top corner
@@ -473,6 +484,7 @@ fn draw_labels(
     pic: Rect,
     labels: &Labels,
     cards: &[Rect],
+    box_pct: u8,
 ) -> Vec<Rect> {
     let h = rect.height();
     let mid = rect.center();
@@ -524,21 +536,58 @@ fn draw_labels(
         if r.bottom() > mid.y || cards.iter().any(|c| c.intersects(r)) {
             continue;
         }
-        if !in_bar {
-            painter.add(panel_behind(r, 0.0));
-        }
+        let behind = (!in_bar).then(|| painter.add(egui::Shape::Noop));
         let at = r.min + egui::vec2(pad, pad);
         let below = at + egui::vec2(0.0, caption.size().y);
         painter.galley(at, caption, Color32::WHITE);
         painter.galley(below, name, Color32::WHITE);
+        if let Some(behind) = behind {
+            let mut shapes = outlines(painter, behind, box_pct);
+            shapes.insert(0, panel_behind(r, 0.0, box_pct));
+            painter.set(behind, egui::Shape::Vec(shapes));
+        }
         out.push(r);
     }
     out
 }
 
-fn panel_behind(text: Rect, pad: f32) -> egui::Shape {
+fn panel_behind(text: Rect, pad: f32, box_pct: u8) -> egui::Shape {
+    let dark = Color32::from_black_alpha((box_pct.min(100) as f32 * 2.55).round() as u8);
     let round = (text.height() * 0.1).min(pad.max(6.0));
-    egui::epaint::RectShape::filled(text.expand(pad), round, Color32::from_black_alpha(185)).into()
+    egui::epaint::RectShape::filled(text.expand(pad), round, dark).into()
+}
+
+/// How thick the letters' outline is, as a share of their size.
+const OUTLINE: f32 = 0.06;
+
+/// Dark outlines for all the text drawn since `from`, to go behind it: the
+/// fainter the box, the stronger they are. None with the usual box.
+fn outlines(
+    painter: &egui::Painter,
+    from: egui::layers::ShapeIdx,
+    box_pct: u8,
+) -> Vec<egui::Shape> {
+    let strength = 1.0 - box_pct as f32 / BOX_PCT as f32;
+    if strength <= 0.0 {
+        return Vec::new();
+    }
+    let dark = Color32::from_black_alpha((strength * 255.0).round() as u8);
+    let mut out = Vec::new();
+    let mut i = 0;
+    painter.for_each_shape(|s| {
+        i += 1;
+        if let (true, egui::Shape::Text(t)) = (i > from.0, &s.shape) {
+            let size = t.galley.job.sections.first();
+            let thick = size.map_or(0.0, |s| s.format.font_id.size) * OUTLINE;
+            for turn in 0..12 {
+                let mut t = t.clone();
+                t.pos += egui::Vec2::angled(turn as f32 * std::f32::consts::TAU / 12.0) * thick;
+                t.override_text_color = Some(dark);
+                out.push(egui::Shape::Text(t));
+            }
+        }
+    });
+    out
 }
 
 /// The host's picture, covering the screen or all of it inside.
@@ -723,6 +772,7 @@ mod tests {
                 t,
                 heading: "Who?",
                 picked: &picked,
+                result: "",
             };
             let moving = shapes_for(&Screen::Pick(view(1.0)));
             let stopped = shapes_for(&Screen::Pick(view(spin.secs + 1.0)));
@@ -1080,6 +1130,63 @@ mod tests {
         out.textures_delta.clear();
         let text = |s: &egui::epaint::ClippedShape| matches!(s.shape, egui::Shape::Text(_));
         assert!(!out.shapes.iter().any(text));
+    }
+
+    /// The box fades to nothing, and every word over the picture gets an
+    /// outline (behind it) as it does.
+    #[test]
+    fn without_the_box_the_letters_get_an_outline() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture(
+            "t",
+            egui::ColorImage::filled([320, 180], Color32::WHITE),
+            Default::default(),
+        );
+        let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let idle = Screen::Idle {
+            next: &[],
+            music: Some("Band - Song"),
+        };
+        let song = Screen::Picture {
+            tex: Some(&tex),
+            error: None,
+            labels: Labels {
+                singing: Some("Ann"),
+                next: Some("Bo"),
+                intro: true,
+            },
+        };
+        // (Title, invitation and music; two labels of two lines.)
+        for (screen, words) in [(&idle, 3), (&song, 4)] {
+            for (box_pct, outlined) in [(BOX_PCT, false), (100, false), (30, true), (0, true)] {
+                let look = Look {
+                    backdrop: Some(&tex),
+                    box_pct,
+                    ..Look::plain()
+                };
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    draw(ui.painter(), rect, screen, &Codes::none(), &look);
+                });
+                out.textures_delta.clear();
+                let (mut real, mut edges, mut boxes) = (0, 0, Vec::new());
+                let mut look_at = |s: &egui::Shape| match s {
+                    egui::Shape::Text(t) if t.override_text_color.is_some() => edges += 1,
+                    egui::Shape::Text(_) => real += 1,
+                    egui::Shape::Rect(r) if r.rect.width() < 1900.0 => boxes.push(r.fill.a()),
+                    _ => {}
+                };
+                for s in &out.shapes {
+                    match &s.shape {
+                        egui::Shape::Vec(v) => v.iter().for_each(&mut look_at),
+                        s => look_at(s),
+                    }
+                }
+                assert_eq!(real, words);
+                assert_eq!(edges, if outlined { words * 12 } else { 0 });
+                let want = (box_pct as f32 * 2.55).round() as u8;
+                assert_eq!(boxes, [want; 2]);
+            }
+        }
     }
 
     #[test]

@@ -18,13 +18,40 @@ pub enum Shortcut {
 /// How far ← and → jump, in seconds.
 pub const JUMP_SECS: f64 = 10.0;
 
+/// Makes the singer screen fullscreen (or not), as shown to the host. On a
+/// Mac, F11 is taken (macOS shows the desktop, or it's a volume key), so
+/// it's the Mac's own shortcut there.
+pub const FULLSCREEN_KEY: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Cmd+F"
+} else {
+    "F11"
+};
+
 /// The list, for the top bar.
-pub const HELP: &str = "Space: pause or resume\n\
-     N: start the next singer (during a song, press it twice)\n\
-     Left / right arrow: back or ahead 10 seconds\n\
-     − / +: key down or up\n\
-     F11 / Esc on the singer screen: fullscreen on or off\n\n\
-     They wait while you're typing in a box: click outside it first.";
+pub fn help() -> String {
+    format!(
+        "Space: pause or resume\n\
+         N: start the next singer (during a song, press it twice)\n\
+         Left / right arrow: back or ahead 10 seconds\n\
+         − / +: key down or up\n\
+         {FULLSCREEN_KEY} on the singer screen: fullscreen on or off (Esc: off)\n\n\
+         They wait while you're typing in a box: click outside it first."
+    )
+}
+
+/// The fullscreen key is in these events: F11, and Ctrl+Cmd+F on a Mac.
+pub fn fullscreen_pressed(events: &[Event], mac: bool) -> bool {
+    events.iter().any(|e| match e {
+        Event::Key {
+            key,
+            pressed: true,
+            repeat: false,
+            modifiers: m,
+            ..
+        } => *key == Key::F11 || (mac && *key == Key::F && m.ctrl && m.mac_cmd),
+        _ => false,
+    })
+}
 
 /// Shortcuts stay off this long after a letter that isn't one.
 const TYPING: Duration = Duration::from_secs(1);
@@ -142,6 +169,31 @@ mod tests {
         assert_eq!(typed("nina", 10.0), [Shortcut::NextSinger]);
         // Real presses, once the typing is over.
         assert_eq!(typed("nn", 20.0), [Shortcut::NextSinger; 2]);
+    }
+
+    #[test]
+    fn the_fullscreen_key_is_the_macs_own_on_a_mac() {
+        let ctrl_cmd = Modifiers {
+            ctrl: true,
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let f = |m, repeat| [key(Key::F, true, repeat, m)];
+        assert!(fullscreen_pressed(&f(ctrl_cmd, false), true));
+        assert!(!fullscreen_pressed(&f(ctrl_cmd, true), true), "held");
+        assert!(!fullscreen_pressed(&f(Modifiers::NONE, false), true));
+        assert!(!fullscreen_pressed(&f(Modifiers::MAC_CMD, false), true));
+        // Ctrl+F elsewhere (egui calls Ctrl "command" there).
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        assert!(!fullscreen_pressed(&f(ctrl, false), false));
+        for mac in [true, false] {
+            let f11 = [key(Key::F11, true, false, Modifiers::NONE)];
+            assert!(fullscreen_pressed(&f11, mac));
+        }
+        // It isn't one of the show's shortcuts too.
+        let mut s = Shortcuts::default();
+        assert_eq!(s.pressed(&f(ctrl_cmd, false), Instant::now()), []);
     }
 
     #[test]

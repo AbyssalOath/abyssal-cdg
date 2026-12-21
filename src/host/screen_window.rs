@@ -18,7 +18,7 @@ use super::display::{self, Screen};
 use super::look::Scroller;
 use super::player::PictureFeed;
 use super::reactions::{Floats, Tally};
-use super::shortcuts::{Shortcut, Shortcuts};
+use super::shortcuts::{fullscreen_pressed, Shortcut, Shortcuts, FULLSCREEN_KEY};
 use egui::{Color32, TextureHandle};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -41,6 +41,8 @@ pub struct ScreenState {
     pub fullscreen: bool,
     /// Show "double-click for fullscreen" until then.
     pub hint_until: Option<Instant>,
+    /// When it was last clicked (egui's clock), for [`second_click`].
+    clicked_at: Option<f64>,
     /// From the window, for the night to act on (then cleared).
     pub events: ScreenEvents,
     keys: Shortcuts,
@@ -53,6 +55,9 @@ pub struct ScreenEvents {
     pub toggle_full: bool,
     pub exit_full: bool,
     pub close: bool,
+    /// Whether the window is really fullscreen, and when it said so: a
+    /// Mac's green button changes that without asking us.
+    pub is_full: Option<(bool, Instant)>,
     /// Where the window is now (not while fullscreen).
     pub moved_to: Option<[f32; 2]>,
     pub shortcuts: Vec<Shortcut>,
@@ -96,6 +101,8 @@ pub enum ScreenView {
         t: f64,
         heading: String,
         picked: Vec<String>,
+        /// What it says once it stops (empty: the winner's name).
+        result: String,
     },
 }
 
@@ -139,6 +146,7 @@ pub struct OwnedLook {
     pub invite: bool,
     pub between_singers: bool,
     pub margin_pct: u8,
+    pub box_pct: u8,
 }
 
 impl OwnedLook {
@@ -153,6 +161,7 @@ impl OwnedLook {
             line,
             between_singers: self.between_singers,
             margin_pct: self.margin_pct,
+            box_pct: self.box_pct,
         }
     }
 }
@@ -191,6 +200,7 @@ impl ScreenShare {
             scroller: Scroller::default(),
             fullscreen: false,
             hint_until: None,
+            clicked_at: None,
             events: ScreenEvents::default(),
             keys: Shortcuts::default(),
             floats: Floats::default(),
@@ -218,8 +228,12 @@ impl ScreenShare {
                 let rect = ui.max_rect();
                 let r = ui.allocate_rect(rect, egui::Sense::click());
                 st.draw(&ctx, ui.painter(), rect);
-                if r.double_clicked() {
-                    st.events.toggle_full = true;
+                if r.clicked() {
+                    // Both clicks can land in one (slow) frame.
+                    let (now, clicks) = ctx.input(|i| (i.time, releases(&i.events)));
+                    for _ in 0..clicks {
+                        st.events.toggle_full |= second_click(&mut st.clicked_at, now);
+                    }
                 }
                 if r.hovered() {
                     ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -240,7 +254,14 @@ impl ScreenShare {
             });
         // Remember where the window is (not while fullscreen, where it's
         // the whole monitor), to open there next time.
-        if !st.fullscreen {
+        let is_full = ctx.input(|i| i.viewport().fullscreen);
+        if let Some(full) = is_full {
+            st.events.is_full = Some((full, Instant::now()));
+            if full != st.fullscreen {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
+        if !st.fullscreen && is_full != Some(true) {
             if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
                 st.events.moved_to = Some([r.min.x, r.min.y]);
             }
@@ -248,15 +269,16 @@ impl ScreenShare {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             st.events.exit_full = true;
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+        if ctx.input(|i| fullscreen_pressed(&i.events, cfg!(target_os = "macos"))) {
             st.events.toggle_full = true;
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             st.events.close = true;
         }
         let keys = ctx.input(|i| st.keys.pressed(&i.events, Instant::now()));
-        if !keys.is_empty() {
-            st.events.shortcuts.extend(keys);
+        st.events.shortcuts.extend(keys);
+        let e = &st.events;
+        if e.toggle_full || e.exit_full || e.close || !e.shortcuts.is_empty() {
             // The night acts on them: wake it, if nothing is playing.
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
@@ -355,11 +377,13 @@ impl ScreenState {
                 t,
                 heading,
                 picked,
+                result,
             } => Screen::Pick(super::wheel::View {
                 spin,
                 t: *t,
                 heading,
                 picked,
+                result,
             }),
         };
         let codes = self.codes.borrowed();
@@ -404,17 +428,44 @@ pub fn upscale_pixels(size: [usize; 2], rgba: &[u8], k: usize) -> ([usize; 2], V
     ([w * k, h * k], out)
 }
 
+/// How far apart a double-click's clicks can be, in seconds: what Macs and
+/// Windows allow. (egui wants them within 0.3, which many people miss.)
+const DOUBLE_CLICK: f64 = 0.5;
+
+/// How often the main mouse button was let go in these events.
+fn releases(events: &[egui::Event]) -> usize {
+    let release = |e: &&egui::Event| {
+        matches!(
+            e,
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }
+        )
+    };
+    events.iter().filter(release).count()
+}
+
+/// Whether a click at `now` makes a double-click with the `last` one.
+fn second_click(last: &mut Option<f64>, now: f64) -> bool {
+    let double = last.is_some_and(|at| now - at <= DOUBLE_CLICK);
+    // A third click starts over.
+    *last = (!double).then_some(now);
+    double
+}
+
 /// "Double-click for fullscreen" (or how to leave it), along the bottom of
 /// the singer screen.
 fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool, alpha: f32) {
     let text = if fullscreen {
-        "Double-click or Esc to leave fullscreen"
+        "Double-click or Esc to leave fullscreen".to_string()
     } else {
-        "Double-click or F11 for fullscreen"
+        format!("Double-click or {FULLSCREEN_KEY} for fullscreen")
     };
     let size = (rect.height() * 0.035).clamp(12.0, 28.0);
     let galley = painter.layout_no_wrap(
-        text.to_string(),
+        text,
         egui::FontId::proportional(size),
         Color32::from_white_alpha((230.0 * alpha) as u8),
     );
@@ -429,4 +480,18 @@ fn draw_screen_hint(painter: &egui::Painter, rect: egui::Rect, fullscreen: bool,
         Color32::from_black_alpha((180.0 * alpha) as u8),
     );
     painter.galley(pos, galley, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_double_click_counts() {
+        let mut last = None;
+        assert!(!second_click(&mut last, 10.0));
+        assert!(second_click(&mut last, 10.45));
+        assert!(!second_click(&mut last, 10.6), "a third click");
+        assert!(!second_click(&mut last, 12.0), "too late");
+    }
 }

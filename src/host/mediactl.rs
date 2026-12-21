@@ -419,6 +419,12 @@ pub fn parse_pactl(json: &str) -> Vec<SinkInput> {
         .collect()
 }
 
+/// macOS said no: the user chose Don't Allow when it asked.
+#[cfg(any(target_os = "macos", test))]
+fn osa_refused(error: &str) -> bool {
+    error.contains("-1743")
+}
+
 /// AppleScript's answer to `player state as string`.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn osa_is_playing(answer: &str) -> bool {
@@ -815,7 +821,7 @@ mod platform {
     //! macOS has no public way to control other apps' playback in general;
     //! Spotify and Apple Music both take AppleScript, volume included. The
     //! first use asks the user to allow Abyssal to control them.
-    use super::{osa_is_playing, AppRef, Backend};
+    use super::{osa_is_playing, osa_refused, AppRef, Backend};
     use std::process::Command;
 
     const APPS: [(&str, &str); 2] = [
@@ -829,14 +835,22 @@ mod platform {
         Ok(Box::new(Mac))
     }
 
-    fn osa(script: &str) -> Option<String> {
+    /// What the script says, or its error.
+    fn run(script: &str) -> Result<String, String> {
         let out = Command::new("osascript")
             .args(["-e", script])
             .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .map_err(|e| e.to_string())?;
+        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+        if out.status.success() {
+            Ok(text(&out.stdout))
+        } else {
+            Err(text(&out.stderr))
+        }
+    }
+
+    fn osa(script: &str) -> Option<String> {
+        run(script).ok()
     }
 
     fn tell(id: &str, what: &str) -> Option<String> {
@@ -846,21 +860,33 @@ mod platform {
     impl Backend for Mac {
         fn apps(&mut self) -> Result<Vec<AppRef>, String> {
             let mut out = Vec::new();
+            let mut refused = None;
             for (id, name) in APPS {
                 // "is running" doesn't launch the app (a plain "tell" would).
                 if osa(&format!("application id \"{id}\" is running")).as_deref() != Some("true") {
                     continue;
                 }
-                let playing = tell(id, "player state as string")
-                    .map(|s| osa_is_playing(&s))
-                    .unwrap_or(false);
+                let state = run(&format!(
+                    "tell application id \"{id}\" to player state as string"
+                ));
+                if state.as_ref().is_err_and(|e| osa_refused(e)) {
+                    refused = Some(name);
+                    continue;
+                }
+                let playing = state.is_ok_and(|s| osa_is_playing(&s));
                 out.push(AppRef {
                     id: id.to_string(),
                     name: name.to_string(),
                     playing,
                 });
             }
-            Ok(out)
+            match refused {
+                Some(name) if out.is_empty() => Err(format!(
+                    "macOS isn't letting Abyssal control {name}. Allow it in System Settings → \
+                     Privacy & Security → Automation."
+                )),
+                _ => Ok(out),
+            }
         }
 
         fn pause(&mut self, id: &str) {
@@ -937,6 +963,12 @@ mod tests {
         assert!(osa_is_playing("playing\n"));
         assert!(!osa_is_playing("paused"));
         assert!(!osa_is_playing("stopped"));
+        assert!(osa_refused(
+            "execution error: Not authorized to send Apple events to Spotify. (-1743)"
+        ));
+        assert!(!osa_refused(
+            "execution error: Application isn’t running. (-600)"
+        ));
     }
 
     /// A fake backend: checks the fade / pause / resume sequence without

@@ -244,8 +244,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   rotation.rs  The singer rotation (pure): five styles, turns, away, history,
                duets (a partner on someone else's entry).
   showfile.rs  Saves tonight's show (`show.json`) after every change.
-  loudness.rs  Even volumes: measures each song as it loads (BS.1770), and
-               keeps what the host set for single songs, by song number.
+  loudness.rs  Even volumes: measures each song and background track as it
+               loads (BS.1770), and keeps what the host set for single songs, by song number.
   player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
                video through the bundled ffmpeg, audio through rodio; key and
                tempo changes swapped in mid-song. A stopped song's sound
@@ -268,7 +268,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   wheel.rs     Pick someone at random: the spin (winner decided first, then
                eased onto it), the wheel or the reel, and the tick sound made
                to match it.
-  pick_ui.rs   The Pick window and its top-bar button.
+  pick_ui.rs   The Pick window and its top-bar button; the second spin, for a
+               song (chosen in night.rs), and adding it to their queue.
   night.rs     The operator's controls tying rotation, player and display
                together: auto-advance and the hold, the singer screen's
                settings (fullscreen, remembered position); background-music
