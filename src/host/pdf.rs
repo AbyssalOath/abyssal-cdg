@@ -6,6 +6,10 @@
 //! any character DejaVu has prints right (accents, Cyrillic, Greek...); a
 //! `ToUnicode` map keeps it searchable and copyable in PDF viewers. Fonts
 //! are embedded whole (not subset): ~0.8 MB compressed for both.
+//!
+//! What DejaVu hasn't got is written with the app's Chinese, Japanese and
+//! Korean font. That one is huge, so only the characters used go in, and
+//! nothing at all if there are none.
 
 use ab_glyph::{Font as _, FontRef};
 use flate2::write::ZlibEncoder;
@@ -13,9 +17,13 @@ use flate2::Compression;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
+use subsetter::GlyphRemapper;
 
 static REGULAR: &[u8] = include_bytes!("../../assets/fonts/dejavu/DejaVuSans.ttf");
 static BOLD: &[u8] = include_bytes!("../../assets/fonts/dejavu/DejaVuSans-Bold.ttf");
+
+/// The place of the font for Chinese, Japanese and Korean in `Doc::fonts`.
+const CJK: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
@@ -60,6 +68,10 @@ impl Font {
         self.face.units_per_em().unwrap_or(2048.0)
     }
 
+    fn has(&self, c: char) -> bool {
+        self.face.glyph_id(c).0 != 0
+    }
+
     /// The glyph for `c` ('?' if the font hasn't got it).
     fn glyph(&self, c: char) -> u16 {
         match self.face.glyph_id(c).0 {
@@ -84,7 +96,10 @@ pub struct Pen {
 }
 
 pub struct Doc {
-    fonts: [Font; 2],
+    /// Regular, bold, and [`CJK`].
+    fonts: [Font; 3],
+    /// The CJK font's glyphs as numbered in the part that's embedded.
+    cjk: GlyphRemapper,
     pages: Vec<String>,
     pub width: f32,
     pub height: f32,
@@ -108,7 +123,9 @@ impl Doc {
             fonts: [
                 Font::new(REGULAR, "DejaVuSans"),
                 Font::new(BOLD, "DejaVuSans-Bold"),
+                Font::new(crate::ui_fonts::CJK, "ABYSSL+NotoSansCJKsc-Regular"),
             ],
+            cjk: GlyphRemapper::new(),
             pages: Vec::new(),
             width,
             height,
@@ -116,8 +133,19 @@ impl Doc {
         }
     }
 
-    fn font(&self, w: Weight) -> &Font {
-        &self.fonts[w as usize]
+    /// Which font has `c`.
+    fn font_for(&self, w: Weight, c: char) -> usize {
+        // (Nearly always: DejaVu has all of these.)
+        if c < '\u{1100}' || self.fonts[w as usize].has(c) || !self.fonts[CJK].has(c) {
+            w as usize
+        } else {
+            CJK
+        }
+    }
+
+    /// The width of `c`, in 1/1000 of the font size.
+    fn advance(&self, w: Weight, c: char) -> f32 {
+        self.fonts[self.font_for(w, c)].metrics(c).1
     }
 
     pub fn page_count(&self) -> usize {
@@ -137,8 +165,7 @@ impl Doc {
 
     /// Width of `text` in points.
     pub fn width_of(&self, w: Weight, size: f32, text: &str) -> f32 {
-        let f = self.font(w);
-        text.chars().map(|c| f.metrics(c).1).sum::<f32>() * size / 1000.0
+        text.chars().map(|c| self.advance(w, c)).sum::<f32>() * size / 1000.0
     }
 
     /// `text`, shortened with "…" to fit `max` points.
@@ -147,12 +174,11 @@ impl Doc {
             return text.to_string();
         }
         // The longest start of the text that fits with "…" after it.
-        let f = self.font(w);
-        let room = max * 1000.0 / size - f.metrics('…').1;
+        let room = max * 1000.0 / size - self.advance(w, '…');
         let mut used = 0.0;
         let mut end = 0;
         for (i, c) in text.char_indices() {
-            used += f.metrics(c).1;
+            used += self.advance(w, c);
             if used > room {
                 break;
             }
@@ -172,18 +198,48 @@ impl Doc {
         if text.is_empty() {
             return;
         }
-        let f = &mut self.fonts[w as usize];
+        let mut x = x;
+        let mut rest = text;
+        while let Some(first) = rest.chars().next() {
+            // As far as one font goes.
+            let font = self.font_for(w, first);
+            let end = rest
+                .char_indices()
+                .find(|&(_, c)| self.font_for(w, c) != font)
+                .map_or(rest.len(), |(i, _)| i);
+            let (run, after) = rest.split_at(end);
+            self.run(w, font, size, x, y, gray, run);
+            x += self.width_of(w, size, run);
+            rest = after;
+        }
+    }
+
+    /// Writes text that's all in one font.
+    #[allow(clippy::too_many_arguments)]
+    fn run(&mut self, w: Weight, font: usize, size: f32, x: f32, y: f32, gray: f32, text: &str) {
+        let f = &mut self.fonts[font];
         let mut hex = String::with_capacity(text.len() * 4);
         for c in text.chars() {
-            let g = f.metrics(c).0;
+            let mut g = f.metrics(c).0;
             f.used.entry(g).or_insert(c);
+            if font == CJK {
+                g = self.cjk.remap(g);
+            }
             let _ = write!(hex, "{g:04X}");
         }
+        // There's no bold CJK font: its characters get an outline instead.
+        let bold = font == CJK && w == Weight::Bold;
+        let (before, after) = if bold {
+            let thick = format!("q {} G {} w [] 0 d 2 Tr ", n(gray), n(size * 0.03));
+            (thick, " Q")
+        } else {
+            (String::new(), "")
+        };
         let y = self.height - y;
         let op = format!(
-            "{} g BT /F{} {} Tf 1 0 0 1 {} {} Tm <{hex}> Tj ET\n",
+            "{before}{} g BT /F{} {} Tf 1 0 0 1 {} {} Tm <{hex}> Tj ET{after}\n",
             n(gray),
-            w as usize + 1,
+            font + 1,
             n(size),
             n(x),
             n(y)
@@ -212,7 +268,8 @@ impl Doc {
         if self.pages.is_empty() {
             self.new_page();
         }
-        let nfonts = self.fonts.len();
+        // The CJK font is the last one: left out if it isn't needed.
+        let nfonts = self.fonts.len() - usize::from(self.fonts[CJK].used.is_empty());
         let first_page = 4 + 5 * nfonts;
         let page_ids: Vec<usize> = (0..self.pages.len()).map(|k| first_page + 2 * k).collect();
         let mut objs: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -237,10 +294,11 @@ impl Doc {
             .into_bytes(),
         ));
         let mut font_refs = String::new();
-        for (i, f) in self.fonts.iter().enumerate() {
+        for (i, f) in self.fonts[..nfonts].iter().enumerate() {
             let base = 4 + 5 * i;
             let _ = write!(font_refs, "/F{} {base} 0 R ", i + 1);
-            objs.extend(font_objects(f, base));
+            let part = (i == CJK).then_some(&self.cjk);
+            objs.extend(font_objects(f, part, base));
         }
         for (k, content) in self.pages.iter().enumerate() {
             let id = page_ids[k];
@@ -309,14 +367,23 @@ fn stream(extra: &str, data: &[u8]) -> Vec<u8> {
 
 /// The five objects of one embedded font, numbered from `base`: the
 /// Type0 font, its CID font, descriptor, font file and ToUnicode map.
-fn font_objects(f: &Font, base: usize) -> Vec<(usize, Vec<u8>)> {
+/// `part`: embed only the glyphs in it, under its numbers.
+fn font_objects(f: &Font, part: Option<&GlyphRemapper>, base: usize) -> Vec<(usize, Vec<u8>)> {
     let scale = 1000.0 / f.upm();
     let ascent = f.face.ascent_unscaled() * scale;
     let descent = f.face.descent_unscaled() * scale;
     let mut widths = String::new();
-    for &g in f.used.keys() {
-        let _ = write!(widths, "{g} [{}] ", n(f.advance(g)));
+    let mut used = BTreeMap::new();
+    for (&g, &c) in &f.used {
+        let id = part.and_then(|p| p.get(g)).unwrap_or(g);
+        let _ = write!(widths, "{id} [{}] ", n(f.advance(g)));
+        used.insert(id, c);
     }
+    // (Noto's outlines are PostScript's, DejaVu's are TrueType's.)
+    let (kind, map, key) = match part {
+        Some(_) => ("CIDFontType0", "", "FontFile3"),
+        None => ("CIDFontType2", "/CIDToGIDMap /Identity ", "FontFile2"),
+    };
     let type0 = format!(
         "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H \
          /DescendantFonts [{} 0 R] /ToUnicode {} 0 R >>",
@@ -325,30 +392,52 @@ fn font_objects(f: &Font, base: usize) -> Vec<(usize, Vec<u8>)> {
         name = f.name
     );
     let cid = format!(
-        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} \
+        "<< /Type /Font /Subtype /{kind} /BaseFont /{name} \
          /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
-         /FontDescriptor {} 0 R /CIDToGIDMap /Identity /DW 1000 /W [{widths}] >>",
+         /FontDescriptor {} 0 R {map}/DW 1000 /W [{widths}] >>",
         base + 2,
         name = f.name
     );
     let desc = format!(
         "<< /Type /FontDescriptor /FontName /{name} /Flags 32 \
          /FontBBox [-1100 {d} 2000 {a}] /ItalicAngle 0 /Ascent {a} /Descent {d} \
-         /CapHeight {cap} /StemV 80 /FontFile2 {} 0 R >>",
+         /CapHeight {cap} /StemV 80 /{key} {} 0 R >>",
         base + 3,
         name = f.name,
         a = n(ascent),
         d = n(descent),
         cap = n(ascent * 0.73)
     );
-    let file = stream(&format!("/Length1 {} ", f.data.len()), f.data);
+    let file = match part {
+        Some(p) => stream("/Subtype /CIDFontType0C ", &cff_part(f.data, p)),
+        None => stream(&format!("/Length1 {} ", f.data.len()), f.data),
+    };
     vec![
         (base, type0.into_bytes()),
         (base + 1, cid.into_bytes()),
         (base + 2, desc.into_bytes()),
         (base + 3, file),
-        (base + 4, stream("", to_unicode(&f.used).as_bytes())),
+        (base + 4, stream("", to_unicode(&used).as_bytes())),
     ]
+}
+
+/// The outlines of `part`'s glyphs, as PDF wants them: the font's `CFF `
+/// table on its own. Empty if that fails, and then viewers show a font of
+/// their own.
+fn cff_part(font: &[u8], part: &GlyphRemapper) -> Vec<u8> {
+    let small = subsetter::subset(font, 0, part).unwrap_or_default();
+    let num = |at: usize, len: usize| {
+        let b = small.get(at..at + len)?;
+        Some(b.iter().fold(0usize, |v, &b| v << 8 | b as usize))
+    };
+    let table = (0..num(4, 2).unwrap_or(0))
+        .map(|i| 12 + 16 * i)
+        .find(|&at| small.get(at..at + 4) == Some(b"CFF "));
+    let place = table.and_then(|at| Some((num(at + 8, 4)?, num(at + 12, 4)?)));
+    place
+        .and_then(|(start, len)| small.get(start..start + len))
+        .unwrap_or_default()
+        .to_vec()
 }
 
 fn to_unicode(used: &BTreeMap<u16, char>) -> String {
@@ -445,6 +534,46 @@ mod tests {
         assert!(cmap.contains(&format!("<{e:04X}> <00E9>")));
         // A character DejaVu hasn't got prints as '?', not a blank box.
         assert_eq!(d.fonts[0].glyph('漢'), d.fonts[0].glyph('?'));
+    }
+
+    #[test]
+    fn chinese_japanese_and_korean_are_embedded_as_far_as_used() {
+        let plain = |text: &str| {
+            let mut d = Doc::new(612.0, 792.0, "t");
+            d.text(Weight::Bold, 9.0, 0.0, 10.0, 0.0, text);
+            d
+        };
+        let without = plain("Teresa Teng").finish();
+        assert!(!String::from_utf8_lossy(&without).contains("Noto"));
+        let mut d = plain("Teresa Teng 鄧麗君 (live)");
+        d.text(
+            Weight::Regular,
+            9.0,
+            0.0,
+            30.0,
+            0.0,
+            "月亮代表我的心 / 사랑 / さくら",
+        );
+        assert_eq!(d.fonts[CJK].used.len(), 15);
+        // Three runs, one after the other.
+        let runs: Vec<&str> = d.pages[0].lines().take(3).collect();
+        assert!(runs[0].contains("/F2 ") && runs[1].contains("/F3 ") && runs[2].contains("/F2 "));
+        assert!(runs[1].starts_with("q ") && runs[1].ends_with(" Q"));
+        // Characters it knows aren't question marks, and are as wide as tall.
+        assert_eq!(d.width_of(Weight::Regular, 10.0, "月亮"), 20.0);
+        let part = cff_part(d.fonts[CJK].data, &d.cjk);
+        assert!(!part.is_empty() && part.len() < 20_000, "{}", part.len());
+        let with = d.finish();
+        assert!(with.len() < without.len() + 30_000);
+        let text = String::from_utf8_lossy(&with);
+        assert!(text.contains("/CIDFontType0C") && text.contains("/FontFile3"));
+        if let Ok(to) = std::env::var("ABYSSAL_TEST_PDF") {
+            std::fs::write(to, &with).unwrap();
+        }
+        // Too long: cut to fit, as ever.
+        let d = plain("t");
+        let fit = d.fit(Weight::Regular, 9.0, "月亮代表我的心", 40.0);
+        assert_eq!(fit, "月亮代…");
     }
 
     #[test]

@@ -35,6 +35,8 @@ mod stft;
 #[cfg(test)]
 mod test_support;
 mod timeline;
+mod ui_fonts;
+mod update;
 mod video;
 mod vocals;
 mod waveform;
@@ -1149,6 +1151,7 @@ struct KaraokeApp {
     /// Per-machine preferences (see `prefs.rs`) - currently the tap
     /// latency compensation applied by [`compensate_tap`].
     prefs: prefs::Prefs,
+    updates: update::Updates,
     /// How far the "Shift selection" buttons move the selected lines, in
     /// seconds. Session-only.
     shift_amount_secs: f64,
@@ -1315,7 +1318,7 @@ struct KaraokeApp {
     /// load isn't retried every frame.
     font_load_error: Option<String>,
     /// Whichever font is currently registered with the egui context under
-    /// [`LYRIC_FONT_FAMILY`] - `None` if none is (yet), so
+    /// [`ui_fonts::LYRICS`] - `None` if none is (yet), so
     /// `ensure_egui_font_installed` only calls `Context::set_fonts` (not
     /// free - it rebuilds the font atlas) on an actual change, not every
     /// frame.
@@ -2726,11 +2729,6 @@ const PREVIEW_BASE_HEIGHT: f32 = 270.0;
 /// is more than any realistic preview panel/window needs.
 const PREVIEW_BG_WIDTHS: [usize; 4] = [480, 960, 1440, 1920];
 
-/// Key the custom lyric font is registered under in egui's font system -
-/// both the `font_data` entry and the `FontFamily::Name` that references
-/// it. Arbitrary but must be consistent between the two.
-const LYRIC_FONT_KEY: &str = "lyric_custom_font";
-
 /// Shared state for a background `waveform::build_waveform` call, kicked
 /// off whenever a new audio file is loaded - decoding a whole song can take
 /// a noticeable fraction of a second, so it happens off the UI thread the
@@ -2831,6 +2829,7 @@ impl KaraokeApp {
             timing_table_scrolled_to: None,
             timing_table_scroll_request: None,
             prefs: prefs::load(APP_ID),
+            updates: Default::default(),
             shift_amount_secs: 0.1,
             loop_mode: None,
             loop_last_pos: None,
@@ -4239,11 +4238,11 @@ impl KaraokeApp {
     }
 
     /// Registers (or un-registers) the custom lyric font with egui's own
-    /// font system under [`LYRIC_FONT_FAMILY`], only when the effective
+    /// font system under [`ui_fonts::LYRICS`], only when the effective
     /// selection has actually changed since the last call - `Context::
     /// set_fonts` rebuilds the font atlas, not something to do every frame.
     /// The rest of the UI (buttons, labels, ...) is untouched either way;
-    /// only widgets that explicitly ask for `LYRIC_FONT_FAMILY` (the live
+    /// only widgets that explicitly ask for `ui_fonts::LYRICS` (the live
     /// preview's lyric text) are affected.
     fn ensure_egui_font_installed(&mut self, ctx: &egui::Context) {
         let target_name = if self.font_bytes.is_some() {
@@ -4254,18 +4253,7 @@ impl KaraokeApp {
         if self.installed_egui_font == target_name {
             return;
         }
-        let mut defs = egui::FontDefinitions::default();
-        if let Some(bytes) = &self.font_bytes {
-            defs.font_data.insert(
-                LYRIC_FONT_KEY.to_string(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes.clone())),
-            );
-            defs.families.insert(
-                egui::FontFamily::Name(LYRIC_FONT_KEY.into()),
-                vec![LYRIC_FONT_KEY.to_string()],
-            );
-        }
-        ctx.set_fonts(defs);
+        ctx.set_fonts(ui_fonts::definitions(self.font_bytes.as_deref()));
         self.installed_egui_font = target_name;
     }
 
@@ -4273,11 +4261,7 @@ impl KaraokeApp {
     /// the custom font if one's active and actually loaded, otherwise
     /// egui's normal default (matches every other label in the app).
     fn lyric_font_family(&self) -> egui::FontFamily {
-        if self.installed_egui_font.is_some() {
-            egui::FontFamily::Name(LYRIC_FONT_KEY.into())
-        } else {
-            egui::FontFamily::Proportional
-        }
+        egui::FontFamily::Name(ui_fonts::LYRICS.into())
     }
 
     /// Kicks off a background "auto-align words" run: one `align::align_line`
@@ -5668,6 +5652,30 @@ impl KaraokeApp {
             return None;
         }
         missing_timing(&self.lines)
+    }
+
+    /// The "a new version is out" line and window (see `update.rs`). It
+    /// waits for a quiet moment: no first-launch window up, no song playing
+    /// and no karaoke night going on.
+    fn draw_updates(&mut self, ui: &mut egui::Ui, playing: bool) {
+        let calm = !self.show_disclaimer_modal && !playing;
+        #[cfg(feature = "host")]
+        let calm = calm && !self.host.prompting();
+        // During a night the line goes away too, not only waits.
+        #[cfg(feature = "host")]
+        let night = self.host.night_on();
+        #[cfg(not(feature = "host"))]
+        let night = false;
+        let ctx = &ui.ctx().clone();
+        let prefs = &mut self.prefs.updates;
+        let mut changed = self.updates.tick(ctx, prefs, calm && !night);
+        if !night {
+            changed |= self.updates.bar(ui, prefs, calm);
+        }
+        changed |= self.updates.window(ctx, prefs);
+        if changed {
+            prefs::save(APP_ID, &self.prefs);
+        }
     }
 
     /// Draws the in-app documentation ("Codex") window, if open - a
@@ -7931,6 +7939,10 @@ impl KaraokeApp {
         // very long lines that wrap to extra rows, ...).
         content_ui.set_clip_rect(rect);
         let ui = &mut content_ui;
+        // The cards are in the lyric font too, as in the video.
+        let family = self.lyric_font_family();
+        let preview_font = |size| egui::FontId::new(size, family.clone());
+        ui.style_mut().override_font_id = Some(preview_font(14.0));
         {
             let legend_singers = singer_legend(&timed, &backing);
             let has_title_card = !self.title.trim().is_empty()
@@ -8017,7 +8029,7 @@ impl KaraokeApp {
                                 0.0,
                                 egui::TextFormat {
                                     color: unsung,
-                                    font_id: egui::FontId::proportional(unit * 0.04),
+                                    font_id: preview_font(unit * 0.04),
                                     ..Default::default()
                                 },
                             );
@@ -8414,6 +8426,7 @@ impl KaraokeApp {
                     None => {
                         ui.label(
                             egui::RichText::new("♪")
+                                .family(egui::FontFamily::Proportional)
                                 .size(28.0 * s)
                                 .color(self.color_preview),
                         );
@@ -9549,6 +9562,10 @@ impl eframe::App for KaraokeApp {
         {
             self.host.draw_prompt(ctx, self.show_disclaimer_modal);
             self.host.singer_screen(ctx);
+        }
+        self.draw_updates(ui, playing);
+        #[cfg(feature = "host")]
+        {
             if self.host.is_active() {
                 if let Some(audio) = self.audio.as_mut() {
                     if audio.is_playing() {
@@ -9558,6 +9575,7 @@ impl eframe::App for KaraokeApp {
                 for request in self.host.ui(ui) {
                     match request {
                         host::HostRequest::OpenCodex => self.codex_open = true,
+                        host::HostRequest::Updates => self.updates.open = true,
                         host::HostRequest::OpenInEditor(source) => self.open_from_library(source),
                     }
                 }
@@ -9979,6 +9997,13 @@ impl eframe::App for KaraokeApp {
                     .clicked()
                 {
                     self.show_shortcuts = !self.show_shortcuts;
+                }
+                if ui
+                    .button("⬆ Updates")
+                    .on_hover_text("Which version you have, and whether there's a newer one.")
+                    .clicked()
+                {
+                    self.updates.open = true;
                 }
                 ui.separator();
                 ui.label("UI size:");
@@ -11945,7 +11970,11 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_ID,
         options,
-        Box::new(|_cc| Ok(Box::new(KaraokeApp::new()))),
+        Box::new(|cc| {
+            // (`ensure_egui_font_installed` adds a chosen lyric font later.)
+            cc.egui_ctx.set_fonts(ui_fonts::definitions(None));
+            Ok(Box::new(KaraokeApp::new()))
+        }),
     )
 }
 
@@ -12965,6 +12994,7 @@ mod icon_coverage {
             ("timeline.rs", include_str!("timeline.rs")),
             ("onboarding.rs", include_str!("onboarding.rs")),
             ("checks.rs", include_str!("checks.rs")),
+            ("update.rs", include_str!("update.rs")),
             ("cdg_import.rs", include_str!("cdg_import.rs")),
             ("host/mod.rs", include_str!("host/mod.rs")),
             ("host/ui.rs", include_str!("host/ui.rs")),

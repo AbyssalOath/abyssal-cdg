@@ -7,6 +7,30 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-21
+
+### Added
+- Abyssal can tell you when a new version is out. It asks once whether you
+  want that, and it's off unless you say yes. When it's on, it asks GitHub
+  about once a day which version is the latest, and sends nothing about you
+  or your songs. You get a line at the top with **Download**, **What's
+  new**, **Later** and **Skip this version**; nothing is downloaded or
+  installed by itself. It never shows during a karaoke night. **⬆ Updates**
+  (also under Host settings → 🎤 Host mode) switches it on or off and has
+  **Check now**.
+
+### Fixed
+- Chinese, Japanese and Korean show properly instead of as empty boxes: in
+  the song library, singers' names, the singer screen, the recap and its
+  picture, song requests, and the editor's own boxes and lists. The PDF
+  songbook prints them too, instead of question marks. Abyssal now comes
+  with a font for them, which makes the download about 11 MB bigger.
+  The songs you make are a different matter: `.cdg` files still can't show
+  these languages, and `.mp4` videos only show them if you choose a lyric
+  font from your computer that has them. Better support is planned.
+- The preview's title card is in the lyric font you chose, as it always was
+  in the exported video.
+
 ## [0.5.3] - 2026-12-21
 
 ### Added

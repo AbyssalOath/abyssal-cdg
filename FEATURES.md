@@ -116,6 +116,25 @@ The folder you pick in the export
 dialog is filled in automatically next time - even after restarting the
 app - as long as it still exists, and **Choose folder…** opens there.
 
+### New versions
+
+Abyssal asks you once whether it should tell you when a new version is
+out. If you say yes, it asks GitHub about once a day which version is the
+latest. It sends nothing about you or your songs, though like any website,
+GitHub sees your internet address. When there's a newer one, a line at the
+top of the window says so:
+
+- **Download** gets the file for your computer in your browser. Close
+  Abyssal, then install it. Your projects and settings stay.
+- **What's new** opens the version's page.
+- **Later** tells you again the next time you start Abyssal, and **Skip
+  this version** waits for a newer one.
+
+Nothing is ever downloaded or installed by itself, and the line doesn't show
+while a song plays or a karaoke night is going on. **⬆ Updates** in the top
+panel (in Host mode: **⚙ Host settings → 🎤 Host mode**) shows which version
+you have, switches this on or off, and has **Check now**.
+
 ## What it does
 
 1. **Load an audio file** (mp3, wav, flac, ogg, m4a, aac) - via **"Load
@@ -1033,8 +1052,10 @@ it and moves playback to just before it.
   your lyric text itself is never changed. Anything else (non-Latin
   scripts, emoji) still renders blank in the `.cdg`; the export dialog
   lists any such characters before you export. The smooth font draws
-  Latin, Greek and Cyrillic, but not Chinese, Japanese, Korean or emoji. The video export uses a
-  real font and isn't affected - and if your chosen lyric font is missing
+  Latin, Greek and Cyrillic, but not Chinese, Japanese, Korean or emoji. The
+  video export's own font is the same there. For songs in Chinese, Japanese
+  or Korean, choose a lyric font from your computer that has them. The preview
+  shows what you'll get. If your chosen lyric font is missing
   a curly quote or accented letter, the same plain stand-in is drawn
   instead of leaving a gap.
 - Tapping sets both the start and end of each line (two taps), but the

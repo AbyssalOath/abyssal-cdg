@@ -26,9 +26,11 @@ stay anonymous.
 
 ## Scope and threat model
 
-Abyssal CDG Creator is a local, single-user desktop application. It has no network
-client of its own, no telemetry, no accounts, and no server component - everything it
-does happens on the machine it's running on, on files the user explicitly chooses (via
+Abyssal CDG Creator is a local, single-user desktop application. It has no telemetry
+and no accounts, and it goes online only for the few things listed under "Network
+access" in the design notes below, each of them something the user asked for or
+switched on. Everything else
+it does happens on the machine it's running on, on files the user explicitly chooses (via
 a file-open/save dialog, dragging a file onto the window, or picking one from the
 "Recent" list), plus a small, fixed-location autosave/recent-files/preferences store in the app's
 own per-user data directory (see "Design notes" below). That significantly limits
@@ -215,7 +217,7 @@ security issue):**
 ## Design notes relevant to security
 
 - **Network access in this app's own code**: this project's own dependency tree
-  includes an HTTP client (`ureq`), used from two places in the app's own code -
+  includes an HTTP client (`ureq`), used in the app's own code by
   `model_assets.rs`'s `download_to_file` (the shared downloader, also used by
   `ffmpeg_path.rs` for openh264 - see below) - always to a fixed, hardcoded URL, never
   a user-supplied one. For `MdxModel::InstHq3` (the model `vocals.rs`'s
@@ -240,8 +242,14 @@ security issue):**
   connection" request to that relay's `/health`, and, for the one-click relay, HTTPS
   calls to `api.cloudflare.com` with the host's token. In local-only mode the app
   instead accepts connections on the local network (the only time it listens for
-  any), and makes none to the internet. If a future change adds
-  network access anywhere else (e.g. an update checker), it should be called out
+  any), and makes none to the internet. Separately, there is the **update notice**
+  (`update.rs`), off until the user says yes: about once a day, or on "Check now",
+  one HTTPS `GET` to `api.github.com` for this project's latest release. It sends no
+  version, ID or other data. Only the version number (digits only) and
+  whether the expected file name is there are used from the answer; the links it opens
+  in the browser are built in the app, never taken from the answer, and nothing is
+  downloaded or run by the app. If a future change adds
+  network access anywhere else, it should be called out
   explicitly in the changelog and this file updated accordingly.
 - The ONNX Runtime shared library itself (distinct from either ML model file) is
   loaded via `ort`'s `load-dynamic` feature (`onnxrt.rs`), not linked in at build

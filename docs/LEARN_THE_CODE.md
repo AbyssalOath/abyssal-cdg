@@ -185,7 +185,7 @@ abyssal-cdg/
 │   ├── fonts/            Bundled fonts: DejaVu Sans (video text), font8x8
 │   │                     (.cdg's bitmap font comes from the font8x8 crate,
 │   │                     not a file here), Creepster/Nosifer (selectable
-│   │                     lyric fonts)
+│   │                     lyric fonts), Noto Sans CJK (the app's windows)
 │   ├── icons/            App icon source images (.ico/.png)
 │   ├── align_vocab/      Per-language vocab.json for forced alignment -
 │   │                     see the Audio/DSP/ML chapter
@@ -236,6 +236,8 @@ abyssal-cdg/
 | `recent.rs` | The list of recently opened files (the Recent menu) |
 | `onboarding.rs` | Remembers that you've accepted the first-run disclaimer |
 | `prefs.rs` | Settings that belong to your computer rather than a song, such as tap latency, the Tips toggle, the last export folder and UI size |
+| `ui_fonts.rs` | The fonts of the app's own windows, with one for Chinese, Japanese and Korean |
+| `update.rs` | The optional notice that a new version is out: one question to GitHub a day, if you said yes |
 | `audio.rs` | Loading and playing audio, and the playback clock that taps are measured against |
 | `waveform.rs` | The sound wave drawn behind the timeline, and finding where sounds start (for drag snapping) |
 | `ffmpeg_path.rs` | Finds the bundled `ffmpeg` program (used to encode video and audio) and the `openh264` library it needs |
@@ -3776,7 +3778,9 @@ names come from file names, and file names come from anywhere.
 is all the songbook needs. The DejaVu fonts are compiled into the app
 with `include_bytes!` and embedded whole in each PDF. Text is written by
 glyph number (`Identity-H`), with a `ToUnicode` map so the PDF stays
-searchable and copyable.
+searchable and copyable. Characters DejaVu hasn't got come from the app's
+Chinese, Japanese and Korean font (`ui_fonts::CJK`). That one is 16 MB, so
+only the characters a songbook uses go into its PDF (`cff_part`).
 
 **`zipread.rs`** reads MP3+G zips: it lists entries from the zip's
 central directory and extracts one, stored or deflated. Entries are only

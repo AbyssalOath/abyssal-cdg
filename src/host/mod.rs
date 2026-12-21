@@ -98,6 +98,8 @@ enum SettingsTab {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostRequest {
     OpenCodex,
+    /// The app's Updates window.
+    Updates,
     /// Show the editor with this song in it (the Host screen has already
     /// stepped aside).
     OpenInEditor(to_editor::EditorSource),
@@ -166,6 +168,22 @@ impl HostState {
     #[cfg(test)]
     pub fn enabled(&self) -> bool {
         self.settings.enabled
+    }
+
+    /// The "turn on Host mode?" window is up.
+    pub fn prompting(&self) -> bool {
+        self.prompt_open
+    }
+
+    /// A karaoke night is going on: someone is singing or in line, or
+    /// guests' phones can join.
+    pub fn night_on(&self) -> bool {
+        self.settings.enabled
+            && self.night.as_ref().is_some_and(|n| {
+                n.phones.room.is_some()
+                    || n.show.current().is_some()
+                    || n.show.singers().iter().any(|s| !s.queue.is_empty())
+            })
     }
 
     /// The Host screen is showing instead of the editor.
@@ -571,6 +589,14 @@ impl HostState {
                             );
                             if ui.button("Turn off and remove Host data…").clicked() {
                                 self.confirm_remove = true;
+                            }
+                            ui.add_space(8.0);
+                            if ui
+                                .button("⬆ Updates…")
+                                .on_hover_text("Which version you have, and whether there's a newer one.")
+                                .clicked()
+                            {
+                                self.requests.push(HostRequest::Updates);
                             }
                         }
                     });

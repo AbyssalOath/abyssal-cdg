@@ -474,6 +474,7 @@ fn picture(r: &Recap, s: &Stats, heading: &str, names: bool) -> image::RgbImage 
     let [w, h] = PICTURE;
     let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
     let ctx = egui::Context::default();
+    ctx.set_fonts(crate::ui_fonts::definitions(None));
     let input = egui::RawInput {
         screen_rect: Some(rect),
         ..Default::default()
@@ -625,6 +626,22 @@ mod tests {
 
     /// Everything drawn stays on the picture, however big the night, and
     /// the saved pixels show it.
+    #[test]
+    fn the_picture_can_write_chinese_japanese_and_korean() {
+        let with = |title: &str| {
+            let mut r = night(1, false);
+            r.songs[0].title = title.into();
+            r.songs[0].artist = "鄧麗君".into();
+            r.songs[0].who[0].name = "小明".into();
+            picture(&r, &r.stats(), "卡拉OK 之夜", true)
+        };
+        // Boxes in place of the characters would look the same.
+        assert!(with("月亮") != with("心的"));
+        if let Ok(to) = std::env::var("ABYSSAL_TEST_PICTURE") {
+            with("月亮代表我的心").save(to).unwrap();
+        }
+    }
+
     #[test]
     fn the_picture_fits_any_night() {
         let [w, h] = PICTURE;

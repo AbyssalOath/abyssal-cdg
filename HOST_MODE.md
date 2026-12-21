@@ -1018,7 +1018,7 @@ editor's preferences:
 room and deletes a Cloudflare token from the password store. Nothing is
 ever written into your song or music folders. Host mode has no account
 and no tracking. Until you open a phone room, nothing leaves your
-computer. With one open, only the encrypted messages above go to the
+computer (except the daily look for a new version, if you said yes to it). With one open, only the encrypted messages above go to the
 relay you chose. In local-only mode, nothing goes to the internet: the
 app answers phones on your Wi-Fi itself.
 
@@ -1054,6 +1054,8 @@ app answers phones on your Wi-Fi itself.
 - **Key and tempo changes take a moment** (a second or two on a typical
   computer, longer on a slow one) and big changes sound less natural, as
   with any key changer.
+- **Chinese characters have their mainland Chinese shapes.** Some look a
+  little different in Japan, Korea or Taiwan; they're still readable there.
 - **Duplicates are matched by artist and title only.** Two different
   tracks with the same name (a live version, another maker's track) count
   as copies, and guests see only one of them. Tick **Duplicates** to

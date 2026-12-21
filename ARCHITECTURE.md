@@ -73,6 +73,11 @@ project.rs   Save/load for `.abyzl` project files (JSON, via serde) - everything
              needed to resume a session (lyrics, timing, colors, audio path, video
              resolution). Also owns the crash-recovery autosave slot (a fixed
              filename in the OS's per-user data directory, via `eframe::storage_dir`).
+ui_fonts.rs  The fonts of the app's own windows: egui's, then Noto Sans CJK for
+             Chinese, Japanese and Korean. The preview's lyrics don't use that
+             one, as exports can't either.
+update.rs    The optional "a new version is out" notice: asks GitHub once a day if
+             the user said yes, compares versions, builds the links itself.
 recent.rs    A small persisted "recently opened" list (separate for projects and
              audio), stored next to the autosave slot.
 onboarding.rs  A tiny persisted "already shown" flag for one-time prompts -
@@ -298,7 +303,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                through MPRIS + PulseAudio/PipeWire (Linux), SMTC + WASAPI
                (Windows), or AppleScript for Spotify/Music (macOS).
   songbook.rs  The songbook window, PDF and HTML output.
-  pdf.rs       A small PDF writer (embedded DejaVu, Type0/Identity-H, flate).
+  pdf.rs       A small PDF writer (embedded DejaVu, Type0/Identity-H, flate;
+               the characters used from Noto Sans CJK, cut out by `subsetter`).
   zipread.rs   A minimal zip reader for MP3+G zips.
   settings.rs  `host.json`, and "Turn off and remove Host data".
   Phone requests (guests' phones -> a relay on the internet -> the desktop;

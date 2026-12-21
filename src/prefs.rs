@@ -50,6 +50,9 @@ pub struct Prefs {
     /// (hold Alt to drag freely). On by default.
     #[serde(default = "default_true")]
     pub snap_to_onsets: bool,
+    /// The "a new version is out" notice (`update.rs`).
+    #[serde(default)]
+    pub updates: crate::update::UpdatePrefs,
 }
 
 fn default_zoom() -> f32 {
@@ -74,6 +77,7 @@ impl Default for Prefs {
             ui_zoom: 1.0,
             word_tap_mode: false,
             snap_to_onsets: true,
+            updates: Default::default(),
         }
     }
 }
@@ -142,6 +146,7 @@ mod tests {
                 ui_zoom: 1.5,
                 word_tap_mode: true,
                 snap_to_onsets: false,
+                ..Default::default()
             },
         );
         assert_eq!(load(&app_id).tap_latency_ms, 140.0);
@@ -168,6 +173,7 @@ mod tests {
         assert_eq!(p.ui_zoom, 1.0);
         assert!(!p.word_tap_mode);
         assert!(p.snap_to_onsets);
+        assert_eq!(p.updates.on, None, "asked, not assumed");
     }
 
     #[test]
@@ -182,6 +188,7 @@ mod tests {
                 ui_zoom: 99.0,
                 word_tap_mode: false,
                 snap_to_onsets: true,
+                ..Default::default()
             },
         );
         assert_eq!(load(&app_id).tap_latency_ms, MAX_TAP_LATENCY_MS);
