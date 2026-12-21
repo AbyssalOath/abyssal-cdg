@@ -351,3 +351,33 @@ body:has(.sheet:not([hidden])) .toast { top: calc(var(--head-h) + 12px); bottom:
   color: var(--accent); width: 1em; height: 1em; vertical-align: -0.14em; margin-right: .3em; }
 .what .key { color: var(--good); font-size: 15px; }
 #sheet-key { margin: 0; }
+
+/* The KJ's remote (remote.html). */
+.rm { display: flex; flex-direction: column; gap: 12px; padding-bottom: 24px; }
+.rm-now { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
+.rm-now p { margin: 2px 0; }
+.rm-label { color: var(--weak); margin: 0; }
+.rm-row { display: flex; gap: 12px; }
+.rm-row button { flex: 1; }
+.rm-row[hidden], .rm-level[hidden], .rm button[hidden] { display: none; }
+.rm-level { display: grid; grid-template-columns: 1fr 64px 84px 64px; align-items: center; gap: 8px; }
+.rm-value { text-align: center; font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rm-up { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.rm-up li { display: grid; grid-template-columns: 1fr 52px 52px; gap: 8px; align-items: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 8px 8px 12px; }
+.rm-up li .who { font-weight: 700; font-size: 18px; }
+.rm-up li .song { color: var(--weak); font-size: 15px; }
+.rm-up li.away { opacity: .55; }
+.rm-up button { padding: 0; font-size: 22px; }
+.rm-sheet { position: fixed; inset: 0; background: rgba(0, 0, 0, .7); display: flex; align-items: flex-end; z-index: 20; }
+.rm-sheet[hidden] { display: none; }
+.rm-sheet-box { background: var(--bg); border-top: 1px solid var(--line); border-radius: 18px 18px 0 0;
+  padding: 20px 16px calc(20px + env(safe-area-inset-bottom)); width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.rm-sheet-box p { margin: 0 0 6px; text-align: center; }
+#rm-confirm-yes { background: var(--bad); border-color: var(--bad); color: #1a0d0d; }
+/* Their icons, drawn here: not every phone's font has the symbols. */
+.rm button .ic, .rm-sheet button .ic { width: 22px; height: 22px; vertical-align: -4px; margin-right: 8px; }
+.ic-play { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4.5v15l12-7.5z'/%3E%3C/svg%3E"); }
+.ic-pause { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='6' y='4.5' width='4' height='15' rx='1'/%3E%3Crect x='14' y='4.5' width='4' height='15' rx='1'/%3E%3C/svg%3E"); }
+.ic-stop { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect x='5.5' y='5.5' width='13' height='13' rx='2'/%3E%3C/svg%3E"); }
+.ic-next { --ic: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4.5 5v14l10.5-7z'/%3E%3Crect x='16.5' y='5' width='3' height='14' rx='1'/%3E%3C/svg%3E"); }

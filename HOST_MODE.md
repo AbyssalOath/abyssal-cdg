@@ -859,6 +859,30 @@ If you use your own Cloudflare relay, update it after updating Abyssal
 (the **📱 Phones** window offers it), or phones keep the old page without
 the buttons.
 
+### Your phone as a remote
+
+Your own phone can be a remote for the show. In the **📱 Phones** window,
+press **📲 Use my phone as a remote…**: a code appears on the laptop, never
+on the TV. Scan it with your phone, and the laptop asks **A phone wants to
+control the show**: press **Allow**. That's it.
+
+The remote shows who's singing and what, with big buttons: **Pause** /
+**Resume**, **Stop**, **Next singer** (or **Start next singer** when
+nobody's on), the volume, this song's own volume, music between singers,
+and the line-up, where ↑ and ↓ move a singer. **Stop** and **Next singer**
+ask first while someone is singing. Singers with no song yet are listed
+last, without arrows (they're not in the rotation yet).
+
+- The code works once, for 5 minutes. If someone else scans it first,
+  you'll see the question too: say **Don't allow**, and scan the new code
+  that comes up.
+- One phone at a time. **Disconnect** stops that phone at once.
+- It lasts the night: a new night, or closing Abyssal, ends it, and you
+  scan again next time. Tick **Remember my phone** to keep it. If you
+  lose that phone, press **Disconnect**.
+- With your own Cloudflare relay, update it first (the window tells you).
+  Wi-Fi only mode needs nothing extra.
+
 ### With no internet: local-only mode
 
 Choose **Only this computer's Wi-Fi (no internet)** in **⚙ Host settings
@@ -884,12 +908,16 @@ scan the code as usual. Everything above works the same way.
     asks the first time: allow it on private networks. macOS asks too, if
     its firewall is on. On Linux, open the port: on Fedora, for example,
     `sudo firewall-cmd --add-port=8765/tcp` (add `--permanent` to keep it).
-- **It isn't encrypted.** Browsers only allow encryption on `https`
-  pages, and a computer on a home network has no certificate for one. So
-  a device on the same Wi-Fi that watches its traffic could see guests'
-  names and songs. The long code in the link keeps everyone else out.
-  It's fine on your own or a private Wi-Fi; on a big open one, prefer a
-  relay.
+- **It's encrypted, mostly.** Since 0.5.5, guests' names, songs and
+  photos are encrypted here too, so someone watching the Wi-Fi only sees
+  scrambled text. What it can't stop: someone on the same Wi-Fi who
+  deliberately tampers with its traffic could change the page itself
+  (it's `http`, because a home network has no certificate for `https`).
+  That takes skill and intent. On your own or a private Wi-Fi it's fine;
+  on a big open one, prefer a relay.
+- **Wi-Fi only QR codes printed before 0.5.5 stop working.** Phones that
+  scan one are told it's out of date, and the **📱 Phones** window says
+  so: print the new one.
 
 **When the internet goes down mid-night.** If a relay room can't reach
 its relay for 20 seconds, the **📱 Phones** window offers **📶 Switch to
@@ -1036,9 +1064,9 @@ app answers phones on your Wi-Fi itself.
 - **Phone requests over the internet need your own relay.** The app sets
   one up on your own (free) Cloudflare account, or you can run one
   yourself. There's no shared relay to use instead yet.
-- **Local-only mode isn't encrypted** (browsers only allow that on
-  `https` pages): a device on the same Wi-Fi watching its traffic could
-  see names and songs. Fine for a home or private Wi-Fi; see
+- **Local-only mode's page isn't `https`**: the messages are encrypted,
+  but someone on the same Wi-Fi who tampers with its traffic could change
+  the page. Fine for a home or private Wi-Fi; see
   [With no internet](#with-no-internet-local-only-mode).
 - **One phone room at a time**, with up to 150 phones in it.
 - **On macOS, a deleted folder can stay listed for a few minutes.** macOS

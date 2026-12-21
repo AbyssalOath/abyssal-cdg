@@ -91,6 +91,36 @@ pub fn guest_link(base: &str, room: &str, key: &str) -> String {
     format!("{}/r/{room}#k={key}", base.trim().trim_end_matches('/'))
 }
 
+/// The KJ's remote code: the remote page, with the one-time pairing key
+/// after `#` (`remote.rs`).
+pub fn remote_link(base: &str, room: &str, pairing: &str) -> String {
+    format!("{}/k/{room}#p={pairing}", base.trim().trim_end_matches('/'))
+}
+
+/// Which version of the remote page a relay serves (0: none, an older
+/// relay). Blocking: run it off the UI thread.
+pub fn remote_version(base: &str) -> Result<u64, String> {
+    let base = base.trim().trim_end_matches('/');
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut resp = agent
+        .get(format!("{base}/health"))
+        .call()
+        .map_err(|e| format!("Couldn't reach the relay ({e})"))?;
+    let body = resp
+        .body_mut()
+        .with_config()
+        .limit(64 * 1024)
+        .read_to_string()
+        .unwrap_or_default();
+    let health: serde_json::Value =
+        serde_json::from_str(&body).map_err(|_| "The relay didn't answer properly.".to_string())?;
+    Ok(health["remote"].as_u64().unwrap_or(0))
+}
+
 /// The biggest message accepted from the relay. Phones' messages are at
 /// most 16 KB; this only stops a misbehaving relay from wasting memory.
 const MAX_FROM_RELAY: usize = 1024 * 1024;

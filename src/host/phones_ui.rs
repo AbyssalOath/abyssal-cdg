@@ -97,6 +97,8 @@ pub struct PhonesWindow {
     offline_since: Option<Instant>,
     /// This computer's addresses, looked at now and then (not every frame).
     lan: Option<(Instant, Vec<LanAddress>, Option<Ipv4Addr>)>,
+    /// The KJ's remote (`remote_ui.rs`).
+    remote: super::remote_ui::RemoteWindow,
 }
 
 /// What the top bar shows: a light and how many guests are waiting.
@@ -382,6 +384,7 @@ impl PhonesWindow {
 
     /// The Phones window. Returns true if `prefs` changed.
     pub fn ui(&mut self, ctx: &egui::Context, night: &mut Night, prefs: &mut PhonePrefs) -> bool {
+        self.remote.ui(ctx, night);
         if !self.open {
             return false;
         }
@@ -424,8 +427,8 @@ impl PhonesWindow {
                 ui.label(
                     RichText::new(
                         "Local-only mode: phones on the same Wi-Fi as this computer can join, with \
-                         no internet needed. Messages aren't encrypted in this mode (Host settings \
-                         > Phones explains). To let phones join from any network, choose a relay \
+                         no internet needed. Messages are encrypted, but the page isn't https \
+                         (Host settings > Phones explains). To let phones join from any network, choose a relay \
                          there instead.",
                     )
                     .small()
@@ -502,6 +505,16 @@ impl PhonesWindow {
                     });
                 }
             }
+            if night.phones.old_code_seen() {
+                ui.label(
+                    RichText::new(
+                        "⚠ A phone scanned an old QR code. Since 0.5.5 Wi-Fi only codes \
+                         are different: print the new one and put it out instead.",
+                    )
+                    .small()
+                    .color(AMBER),
+                );
+            }
             if night.phones.relay_room_waiting() {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("🌐 Back to the relay").clicked() {
@@ -548,6 +561,8 @@ impl PhonesWindow {
                 });
             }
         }
+        ui.add_space(4.0);
+        self.remote.section(ui, night, prefs);
         ui.add_space(4.0);
 
         // The code.
@@ -1221,10 +1236,10 @@ impl PhonesWindow {
         ui.label(
             RichText::new(
                 "For parties with no internet. This app serves the phone page itself, and guests \
-                 join the same Wi-Fi as this computer. It isn't encrypted (browsers only allow \
-                 that on https sites, and a home network has no certificate), so a device on the \
-                 Wi-Fi watching its traffic could see names and songs. The long code in the link \
-                 keeps everyone else out. Fine for a home or private Wi-Fi.",
+                 join the same Wi-Fi as this computer. Messages are encrypted, so someone watching \
+                 the Wi-Fi sees only scrambled text. The page itself isn't https (a home network \
+                 has no certificate), so someone who tampers with the Wi-Fi's traffic could change \
+                 it. Fine for a home or private Wi-Fi; on a big open one, prefer a relay.",
             )
             .small()
             .weak(),

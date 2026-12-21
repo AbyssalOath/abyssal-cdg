@@ -7,6 +7,29 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-21
+
+### Added
+- **Your phone as a remote.** Pause and resume, stop, next singer (or
+  start the next one), the volume, this song's own volume, music between
+  singers on or off, and the line-up with singers moved up or down. Big
+  buttons; stopping or skipping a song asks first, so a tap in your pocket
+  can't end anyone's song. In **📱 Phones**, **📲 Use my phone as a
+  remote…** shows a code on the laptop only. Scan it with your own phone,
+  and the laptop asks whether to allow it. It works once, for 5 minutes; the remote gets a key of its
+  own, not the guests' one. One phone at a time, with **Disconnect**. It
+  lasts the night, unless you tick **Remember my phone**. With your own
+  Cloudflare relay, update it first.
+
+### Security
+- Wi-Fi only mode (phones with no internet) is now encrypted too: guests'
+  names, songs and photos can't be read by someone watching the Wi-Fi.
+  Wi-Fi only QR codes printed before this version stop working: phones
+  that scan one are told it's out of date, and the **📱 Phones** window
+  tells you to print the new one. The page still isn't `https`, so
+  someone who tampers with the Wi-Fi's traffic could change it; see
+  HOST_MODE.md.
+
 ## [0.5.4] - 2026-12-21
 
 ### Added

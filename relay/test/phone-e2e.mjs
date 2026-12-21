@@ -112,7 +112,7 @@ async function phone(name) {
 // ---- the test ---------------------------------------------------------------
 
 const link = await waitFor(() => existsSync(linkFile) && readFileSync(linkFile, "utf8").trim(), "the host's link");
-console.log("link:", link.replace(/#k=.*/, "#k=…"));
+console.log("link:", link.replace(/k=.*/, "k=…"));
 const zoe = await phone("Zoë");
 current = zoe;
 try {
@@ -637,23 +637,78 @@ try {
   assert.equal(await other.text("status-text"), "Waiting for the KJ");
   assert.ok(await other.visible("pending"));
   await other.shot("9b-waiting.png");
-  if (link.includes("#k=")) {
+  if (!link.includes("#local")) {
     // A relay link without the key is refused before anything is sent.
     await other.go(link.replace(/#.*/, "#"));
     await other.eval(`localStorage.clear()`);
     await other.reload();
     await waitFor(() => other.visible("view-end"), "the incomplete-link message");
     assert.match(await other.text("end-text"), /isn't complete/);
-    // ...even on a plain http relay (like this test's): only a "#local"
-    // link means no encryption.
-    assert.equal(await other.eval(`PLAIN`), false);
+    assert.equal(await other.eval(`SUBTLE`), true);
   } else {
-    // Local-only mode: really an insecure page, so no Web Crypto at all.
+    // Wi-Fi only mode: really an insecure page, so no Web Crypto. Everything
+    // above was sealed with gcm.js instead (the app opens nothing else).
     assert.equal(await other.eval(`window.isSecureContext`), false);
-    assert.equal(await other.eval(`PLAIN`), true);
+    assert.equal(await other.eval(`SUBTLE`), false);
+    assert.equal(await other.eval(`typeof window.AbyssalGcm`), "function");
+    // A code printed before 0.5.5 (no key) says it's out of date.
+    await other.go(link.replace(/#.*/, "#local"));
+    await other.eval(`localStorage.clear()`);
+    await other.reload();
+    await waitFor(() => other.visible("view-end"), "the old-code message");
+    assert.match(await other.text("end-text"), /out of date/);
   }
 
-  for (const p of [zoe, bo, other]) assert.deepEqual(p.errors, [], p.name + " had page errors");
+  // The KJ's remote: its own code, the laptop's OK (the host test gives
+  // it), then the remote's own key, kept for the next visit.
+  const kj = await phone("KJ");
+  await kj.go(readFileSync(linkFile + ".remote", "utf8").trim());
+  await waitFor(() => kj.visible("view-ready"), "the remote, allowed");
+  assert.equal(await kj.text("status-text"), "Connected");
+  await waitFor(async () => (await kj.text("rm-now-name")) === "Walk Up", "what's on, on the remote");
+  assert.equal(await kj.text("rm-vol"), "100%");
+  assert.match(await kj.text("rm-up"), /1\. Zoë\s*Halo/);
+  await kj.shot("20-remote.png");
+  // Louder: shown at once, and what the app sends back agrees.
+  await kj.click("#rm-vol-up");
+  assert.equal(await kj.text("rm-vol"), "105%");
+  await kj.click("#rm-pause");
+  await waitFor(async () => (await kj.text("rm-pause")).includes("Resume"), "paused, on the remote");
+  // Stop asks first; "No" sends nothing. Then yes.
+  await kj.click("#rm-stop");
+  assert.ok(await kj.visible("rm-confirm"));
+  assert.match(await kj.text("rm-confirm-text"), /Stop Walk Up's song\?/);
+  await kj.shot("21-remote-ask.png");
+  await kj.click("#rm-confirm-no");
+  assert.equal(await kj.visible("rm-confirm"), false);
+  await kj.click("#rm-next");
+  await kj.click("#rm-confirm-yes");
+  await kj.click("#rm-db-down");
+  // The last one can't go further down, nor the first up.
+  assert.equal(await kj.eval(`document.querySelector("#rm-up li:nth-child(2) button:last-child").disabled`), true);
+  assert.match(await kj.text("rm-up"), /2\. Bo \(on a break\)Africa/);
+  // Cy has no song yet: not in the rotation, so no arrows.
+  assert.match(await kj.text("rm-up"), /3\. CyNo song yet$/);
+  assert.equal(await kj.eval(`document.querySelectorAll("#rm-up li:nth-child(3) button").length`), 0);
+  await kj.click("#rm-up li:first-child button:last-child");
+  await sleep(500);
+  await waitFor(async () => (await kj.text("rm-vol")) === "105%", "the volume, from the app");
+  // The pairing key isn't left in the address.
+  assert.equal(await kj.eval(`location.hash`), "");
+  assert.equal(await kj.eval(`typeof JSON.parse(localStorage.getItem(STORE)).key`), "string");
+  await kj.eval(`window.beforeReload = true`);
+  await kj.reload();
+  await waitFor(() => kj.eval(`!window.beforeReload && document.readyState === "complete"`), "the remote reloaded");
+  await waitFor(() => kj.visible("view-ready"), "the remote, back on its own key");
+  // A guest's page can't read what the remote is sent, nor the reverse.
+  assert.equal(await kj.eval(`saved.key !== undefined && saved.key.length`), 43);
+  // Then the KJ presses Disconnect on the laptop: the phone is told, and
+  // forgets the key.
+  await waitFor(() => kj.visible("view-end"), "the remote, disconnected");
+  assert.equal(await kj.text("end-text"), "The laptop disconnected this phone.");
+  assert.equal(await kj.eval(`JSON.parse(localStorage.getItem(STORE)).key`), undefined);
+
+  for (const p of [zoe, bo, other, kj]) assert.deepEqual(p.errors, [], p.name + " had page errors");
   writeFileSync(resultFile + ".done", "");
   console.log("browser steps passed; waiting for the host's result…");
   const result = JSON.parse(await waitFor(() => existsSync(resultFile) && readFileSync(resultFile, "utf8"), "the host's result", 120000));
@@ -669,6 +724,15 @@ try {
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
   assert.equal(result.added, 0);
+  // The app noticed the old Wi-Fi only code (and only in that mode).
+  assert.equal(result.old_code, link.includes("#local"));
+  // The laptop was asked once, and the remote connected twice (the reload).
+  assert.match(result.remote_asked, /^(A phone|Android phone|iPhone)$/);
+  assert.equal(result.remote_ready, 2);
+  assert.deepEqual(result.remote_cmds, [
+    "Ready", "Volume { v: 105 }", "Pause", "Next", "SongDb { db: -1 }",
+    "Move { singer: 7, up: false }", "Ready",
+  ]);
   assert.deepEqual(result.cheers, [3, 0, 1, 0, 0]);
   console.log("PASS", JSON.stringify(result));
 } finally {

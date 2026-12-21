@@ -219,6 +219,12 @@ same license class as DejaVu's own Bitstream Vera above):
   `assets/fonts/nosifer/OFL.txt`. Used as the "Abyssal" color preset's own
   default font.
 
+**noble-ciphers** (its AES-GCM, `relay/src/phone/gcm.js`) encrypts on the
+phone page in Wi-Fi only mode, where browsers offer no Web Crypto. Version
+2.5.0, unchanged, bundled into one file. MIT License, Copyright (c) 2022
+Paul Miller (https://paulmillr.com) and (c) 2016 Thomas Pornin; the license
+is at the top of that file.
+
 **Noto Sans CJK SC** draws Chinese, Japanese and Korean in the app's own
 windows and in the songbook PDFs (where only the characters used are
 embedded). SIL Open Font License 1.1, Copyright 2014-2021 Adobe; Noto is a

@@ -50,6 +50,16 @@ pub const RELAY_MODULES: &[(&str, &str, &str)] = &[
         include_str!("../../relay/src/phone/phone.css"),
     ),
     (
+        "phone/remote.html",
+        "text/plain",
+        include_str!("../../relay/src/phone/remote.html"),
+    ),
+    (
+        "phone/remote.js",
+        "text/plain",
+        include_str!("../../relay/src/phone/remote.js"),
+    ),
+    (
         "phone/sw.js",
         "text/plain",
         include_str!("../../relay/src/phone/sw.js"),

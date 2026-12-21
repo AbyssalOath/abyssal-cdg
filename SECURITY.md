@@ -172,6 +172,24 @@ what a "vulnerability" can mean here.
     the relay could serve a modified page; that's why the default is a relay on the
     host's own Cloudflare account, deployed by the app from the code in this
     repository, and why the relay's code is public.
+  - *The KJ's remote* (`host/remote.rs`, `relay/src/phone/remote.js`, 0.5.5). The
+    KJ's own phone can control the show, so it never uses the guests' shared key.
+    The remote code (only on the laptop, never on the singer screen) carries a
+    one-time pairing key: the first phone to use it uses it up, and it stops
+    working after 5 minutes. The laptop then asks the KJ to allow that phone (it
+    shows what the phone says it is); only then is the phone sent the remote's own
+    random key, sealed with the pairing key. On each connection the phone says
+    hello and gets a random challenge; every command carries it and a rising
+    number, so a sealed message copied off the network and sent again, on that
+    connection or another, is refused. One remote at a time; **Disconnect** ends
+    its key, as do a new night and closing Abyssal, unless the KJ ticks **Remember
+    my phone** (then the key is saved in `host-phones.json`, like the room's key). A
+    way to control the show without the KJ's OK, to keep control after Disconnect,
+    or to turn a guest's phone or the relay into a remote is in scope. *Accepted by
+    design:* anyone who sees the remote code first can make the laptop ask (the KJ
+    says no, and makes a new one); the phone's own description ("iPhone") is only
+    what it says; a remembered phone that's lost stays the remote until the KJ
+    presses Disconnect.
   - *The Cloudflare token* (for the one-click relay) is kept only in the OS password
     store (`keyring`), sent only to `api.cloudflare.com`, and deleted by "Forget" or
     "Turn off and remove Host data". A way to make the app send it anywhere else, or
@@ -180,22 +198,27 @@ what a "vulnerability" can mean here.
     network address the host picked (only while a local room is open), and answers
     `GET` for a fixed set of paths: the phone page and its files (built into the app,
     never read from disk) and the WebSocket for the open room. Everything else is a
-    404. There's **no encryption** in this mode: the page is plain `http://`, where
-    browsers don't offer Web Crypto, so messages are only base64url-encoded
-    (`e2e::Codec::Plain`). The room ID in the link (22 characters derived from a
+    404. Messages are sealed with the room key as through a relay (the key is in the
+    link after `#`, which browsers never send). The page is plain `http://`, where
+    browsers don't offer Web Crypto, so there it seals with a bundled copy of
+    noble-ciphers' AES-GCM (`relay/src/phone/gcm.js`, served at `/p/gcm.js`). Until
+    0.5.5 this mode wasn't encrypted; a link from then (`#local` with no key) only
+    shows "out of date" and tells the app (`GET /r/<room>/old-code`). The room ID in the link (22 characters derived from a
     256-bit secret) is what admits a phone (compared in constant time), every request
     must name the server by its own address and port in `Host` (so a website that
     points its own name at the computer, DNS rebinding, gets nothing), and the
     WebSocket must come from the page's own origin. The automatic address choice
     prefers a private network address, and the settings warn if the address in use
-    is a public one. The phone page only drops encryption for a link marked
-    `#local` with no key, on an `http` page, and the desktop only accepts unencrypted
-    messages in a local room, never from a relay. A way to reach the room, the guests
-    or anything else on the computer without the link, to make a relay room (or its
-    phones) accept unencrypted messages, or to make the server read files or serve
-    anything beyond its fixed responses, is in scope. *Accepted by design:* anyone on
-    the same network who can watch its traffic can read names and songs and learn the
-    link; the app says so where local mode is chosen.
+    is a public one. The desktop accepts no unencrypted messages, in either mode. A way
+    to reach the room, the guests or anything else on the computer without the link,
+    to read or forge messages by watching the Wi-Fi, or to make the server read files
+    or serve anything beyond its fixed responses, is in scope. *Accepted by design:*
+    the page itself arrives over plain `http://`, so someone who can **change** the
+    Wi-Fi's traffic (not just watch it), for example by ARP spoofing, could serve a
+    changed page that reads the key. Only `https` prevents that, and a home network
+    address has no certificate that phones would accept without a warning. Someone
+    watching the traffic can also see the room ID and which phones connect; the app
+    says so where local mode is chosen.
 
 **Out of scope (please still file a normal bug report for these, just not as a
 security issue):**

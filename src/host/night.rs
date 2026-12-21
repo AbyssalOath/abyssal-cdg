@@ -528,7 +528,10 @@ impl Night {
             self.phones_know(index);
         }
         self.phones.logic.cheer_for = self.cheer_for();
+        self.phones
+            .set_remember_remote(self.phone_prefs.remember_remote);
         self.phones.tick(&mut self.show, index, rules);
+        self.remote_tick(index);
         for r in self.phones.logic.take_renamed() {
             if let Some(p) = &r.person {
                 self.people.rename(p, &r.to);
@@ -881,6 +884,101 @@ impl Night {
         self.data_dir.as_deref()
     }
 
+    /// The KJ's remote: what it asked for, then what it shows.
+    fn remote_tick(&mut self, index: &LibraryIndex) {
+        for c in self.phones.take_remote_commands() {
+            self.remote_command(c, index);
+        }
+        if self.phones.remote_connected() {
+            let st = self.remote_state();
+            self.phones.send_remote_state(&st);
+        }
+    }
+
+    /// Does what the remote asked, as its button on the laptop would. Its
+    /// values are checked here: it's another device's say-so.
+    fn remote_command(&mut self, c: super::remote::Command, index: &LibraryIndex) {
+        use super::loudness::MAX_SONG_DB;
+        use super::remote::Command;
+        let singing = self.show.current().is_some() && self.playing.is_some();
+        match c {
+            Command::Ready => {}
+            Command::Pause if singing && !self.player.is_paused() => self.player.pause(),
+            Command::Resume if singing && self.player.is_paused() => self.player.resume(),
+            Command::Stop if singing => self.stop(),
+            Command::Next if self.show.current().is_some() || self.show.next().is_some() => {
+                self.start_next(index)
+            }
+            Command::Volume { v } => {
+                let v = f32::from(v.min(150)) / 100.0;
+                self.player.set_volume(v);
+                self.prefs.volume = v;
+            }
+            Command::SongDb { db } if singing => {
+                self.set_song_db(db.clamp(-MAX_SONG_DB, MAX_SONG_DB))
+            }
+            Command::Music { on } => self.music_prefs.enabled = on,
+            Command::Move { singer, up } => {
+                let order = self.show.rotation_order();
+                if let Some(pos) = order.iter().position(|&s| s == singer) {
+                    let to = if up {
+                        pos.checked_sub(1)
+                    } else {
+                        Some(pos + 1)
+                    };
+                    if let Some(to) = to.filter(|&t| t < order.len()) {
+                        let _ = self.show.move_singer(singer, to);
+                    }
+                }
+            }
+            // Nothing to do it to (the song ended meanwhile...).
+            _ => {}
+        }
+    }
+
+    /// What the remote shows.
+    fn remote_state(&self) -> super::remote::State {
+        use super::remote::{Now, State, Up};
+        let singing = self.show.current().is_some() && self.playing.is_some();
+        let now = self.show.current().map(|c| Now {
+            name: self.show.current_names(),
+            artist: c.entry.song.artist.clone(),
+            title: c.entry.song.title.clone(),
+            paused: singing && self.player.is_paused(),
+        });
+        let up = self
+            .show
+            .rotation_order()
+            .into_iter()
+            .filter_map(|id| self.show.singer(id))
+            .take(20)
+            .map(|s| {
+                let song = s.queue.first().map(|e| &e.song);
+                Up {
+                    id: s.id,
+                    name: s.name.clone(),
+                    artist: song.map(|s| s.artist.clone()).unwrap_or_default(),
+                    title: song.map(|s| s.title.clone()).unwrap_or_default(),
+                    away: s.away,
+                }
+            })
+            .collect();
+        State {
+            now,
+            countdown: self.countdown.map(|at| {
+                at.saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .div_ceil(1000) as u32
+            }),
+            can_start: self.show.current().is_none() && self.show.next().is_some(),
+            volume: (self.player.volume() * 100.0).round() as u16,
+            song_db: singing.then(|| self.player.song_db()),
+            max_db: super::loudness::MAX_SONG_DB,
+            music: self.music_prefs.enabled,
+            up,
+        }
+    }
+
     /// Clears the night, keeping its recap.
     fn new_night(&mut self) {
         self.player.fade_out(self.prefs.stop_fade());
@@ -904,6 +1002,7 @@ impl Night {
         self.past_nights_changed();
         self.show.new_night();
         self.phones.logic.new_night();
+        self.phones.remote_new_night();
     }
 
     /// Everyone known by name, the latest here first: who has sung, then
@@ -3959,6 +4058,83 @@ pub(crate) mod tests {
             n.start_song_pick(&idx, "Alex", &[]).is_none(),
             "a song's on"
         );
+    }
+
+    #[test]
+    fn the_remote_moves_singers_and_sets_the_volume_within_limits() {
+        use crate::host::remote::Command;
+        let idx = index_with(&[
+            ("Toto", "Africa", Path::new("/nope/africa.mp4")),
+            ("ABBA", "Waterloo", Path::new("/nope/waterloo.mp4")),
+        ]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let ann = n.show.add_singer("Ann").unwrap();
+        let bo = n.show.add_singer("Bo").unwrap();
+        n.queue_by_id(ann, Path::new("/nope/africa.mp4"), &idx);
+        n.queue_by_id(bo, Path::new("/nope/waterloo.mp4"), &idx);
+        let names = |n: &Night| {
+            n.remote_state()
+                .up
+                .iter()
+                .map(|u| (u.name.clone(), u.title.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(&n),
+            [
+                ("Ann".into(), "Africa".into()),
+                ("Bo".into(), "Waterloo".into())
+            ]
+        );
+        let st = n.remote_state();
+        assert!(st.now.is_none() && st.can_start);
+        n.remote_command(Command::Music { on: false }, &idx);
+        assert!(!n.remote_state().music && !n.music_prefs.enabled);
+        n.remote_command(
+            Command::Move {
+                singer: bo,
+                up: true,
+            },
+            &idx,
+        );
+        assert_eq!(names(&n)[0].0, "Bo");
+        // Off either end: nothing happens.
+        n.remote_command(
+            Command::Move {
+                singer: bo,
+                up: true,
+            },
+            &idx,
+        );
+        n.remote_command(
+            Command::Move {
+                singer: ann,
+                up: false,
+            },
+            &idx,
+        );
+        n.remote_command(
+            Command::Move {
+                singer: 999,
+                up: false,
+            },
+            &idx,
+        );
+        assert_eq!(names(&n)[0].0, "Bo");
+        n.remote_command(Command::Volume { v: 60 }, &idx);
+        assert_eq!((n.remote_state().volume, n.prefs.volume), (60, 0.6));
+        n.remote_command(Command::Volume { v: 9999 }, &idx);
+        assert_eq!(n.remote_state().volume, 150);
+        n.remote_command(Command::Music { on: true }, &idx);
+        assert!(n.remote_state().music && n.music_prefs.enabled);
+        // Nothing on: pausing, stopping and this song's volume do nothing.
+        for c in [Command::Pause, Command::Stop, Command::SongDb { db: 5 }] {
+            n.remote_command(c, &idx);
+        }
+        assert!(n.show.current().is_none());
+        n.remote_command(Command::Next, &idx);
+        let now = n.remote_state().now.unwrap();
+        assert_eq!((now.name.as_str(), now.title.as_str()), ("Bo", "Waterloo"));
     }
 
     #[test]

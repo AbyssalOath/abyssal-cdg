@@ -7,7 +7,7 @@ The full walkthrough of what this app does and how to use it. See
 
 This page covers making karaoke files. The app can also **run a karaoke
 night** - song library, singer rotation, singer screen, background music,
-songbook and song requests from phones - in Host mode (beta, off until you turn it on with the
+songbook, song requests from phones and a remote on your own phone - in Host mode (beta, off until you turn it on with the
 🎤 Host button). That has its own guide: [HOST_MODE.md](HOST_MODE.md),
 also in the app's Codex.
 

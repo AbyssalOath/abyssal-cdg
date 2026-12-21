@@ -319,12 +319,18 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                `test_relay` for "Test connection".
   local.rs     Local-only mode: `LocalServer` is the relay, on the local
                network (the phone page plus phones' WebSockets, one thread
-               per connection, unencrypted); this computer's addresses and
+               per connection; the page seals with `gcm.js`, as it has no
+               Web Crypto there); this computer's addresses and
                the Wi-Fi QR code's text.
   phones.rs    `RoomLogic` (pure: guests, approval, rate limits, requests ->
                rotation changes, duet invitations and their answers, the song list for phones) and `Phones`
                (the open room over a relay or the local server,
                `host-phones.json`, switching to local mode and back).
+  remote.rs    The KJ's phone as a remote (pure): one-time pairing key, the
+               KJ's OK, the remote's own key, a challenge per connection and
+               rising numbers against copied messages.
+  remote_ui.rs Its line in the Phones window, the remote code's window and
+               the "Allow it?" question.
   names.rs     Names for guests whose name is taken: ideas, "(new phone)",
                and numbers for phone pages from before 0.5.3 (pure).
   phones_ui.rs The Phones window, its top-bar button and Host settings' Phones

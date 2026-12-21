@@ -19,11 +19,11 @@
 //! cryptography, only by the relay routing each message to one phone), and
 //! whoever runs the relay serves the phone page's code.
 //!
-//! Local-only mode ([`Codec::Plain`]) has no encryption: this app serves the
-//! phone page itself over plain `http://` on the Wi-Fi, and browsers only
-//! allow Web Crypto on `https` pages. There, messages are only base64url
-//! encoded (so the rest of the code handles them the same way), and the
-//! long random room ID in the link is what keeps strangers out.
+//! Wi-Fi only mode is sealed the same way. Its page is plain `http://`, where
+//! browsers offer no Web Crypto, so there the page uses the same AES-GCM from
+//! a bundled copy of noble-ciphers (`relay/src/phone/gcm.js`). That stops
+//! anyone listening on the Wi-Fi, but not someone who can change the traffic
+//! (they could change the page itself): see SECURITY.md.
 
 use aes_gcm::aead::{Aead, Generate, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Key, Nonce};
@@ -151,50 +151,9 @@ impl RoomCrypto {
     }
 }
 
-/// How a room's messages are wrapped.
-#[derive(Clone, Debug)]
-pub enum Codec {
-    /// Through a relay: sealed with the room key.
-    Sealed(Box<RoomCrypto>),
-    /// Local-only mode: base64url only (see the module docs). Never used
-    /// for a room that goes through a relay.
-    Plain,
-}
-
-impl Codec {
-    pub fn seal(&self, dir: Dir, plain: &[u8]) -> String {
-        match self {
-            Codec::Sealed(c) => c.seal(dir, plain),
-            Codec::Plain => B64.encode(plain),
-        }
-    }
-
-    pub fn open(&self, dir: Dir, sealed: &str) -> Result<Vec<u8>, OpenError> {
-        match self {
-            Codec::Sealed(c) => c.open(dir, sealed),
-            Codec::Plain => B64.decode(sealed).map_err(|_| OpenError::NotBase64),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_sealed_room_refuses_plain_messages() {
-        let key = new_key();
-        let sealed = Codec::Sealed(Box::new(
-            RoomCrypto::new("room-one-xxxxxxxxxxxxx", &key).unwrap(),
-        ));
-        let plain = Codec::Plain.seal(Dir::FromGuest, br#"{"t":"hello"}"#);
-        assert_eq!(
-            Codec::Plain.open(Dir::FromGuest, &plain).unwrap(),
-            br#"{"t":"hello"}"#
-        );
-        // A phone that skipped encryption can't talk to a relay room.
-        assert!(sealed.open(Dir::FromGuest, &plain).is_err());
-    }
 
     #[test]
     fn sealed_messages_open_only_with_the_same_key_room_and_direction() {

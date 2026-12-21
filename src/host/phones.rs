@@ -19,7 +19,7 @@
 //!   `local.rs`), sealing (`e2e.rs`), and saving the room and its guests
 //!   (`host-phones.json`) so a restart keeps the same QR code and guests.
 
-use super::e2e::{self, Codec, Dir, RoomCrypto};
+use super::e2e::{self, Dir, RoomCrypto};
 use super::keyshift::Adjust;
 use super::local::{self, LocalServer};
 use super::names;
@@ -29,7 +29,8 @@ use super::protocol::{
     NowSinging, PhotoState, SungBefore, ToPhone, ToRelay, Why, VERSION,
 };
 use super::reactions::Reaction;
-use super::relay::{guest_link, LinkEvent, LinkStatus, RelayLink};
+use super::relay::{self, guest_link, LinkEvent, LinkStatus, RelayLink};
+use super::remote::{self, Remote, SavedRemote};
 use super::rotation::{Entry, EntryId, Show, ShowError, SingerId};
 use super::worker::LibraryIndex;
 use serde::{Deserialize, Serialize};
@@ -2450,6 +2451,9 @@ struct PhonesFile {
     /// tables works again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay_room: Option<SavedRoom>,
+    /// The KJ's remote, with "Remember my phone" on (for `room`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<SavedRemote>,
 }
 
 /// How the desktop reaches the phones.
@@ -2492,7 +2496,7 @@ pub struct Phones {
     relay_room: Option<SavedRoom>,
     pub logic: RoomLogic,
     link: Option<Link>,
-    crypto: Option<Codec>,
+    crypto: Option<RoomCrypto>,
     /// Local mode: the address phones use (the host's pick, or automatic).
     lan_ip: Option<Ipv4Addr>,
     lan_choice: Option<String>,
@@ -2501,6 +2505,14 @@ pub struct Phones {
     library_generation: u64,
     /// The last problem worth showing the host (bad messages etc.).
     pub note: Option<String>,
+    /// The KJ's phone as a remote (`remote.rs`).
+    remote: Remote,
+    /// "Remember my phone"; `None` until the settings say.
+    remember_remote: Option<bool>,
+    /// The remote as loaded, kept until the settings say.
+    remote_loaded: Option<SavedRemote>,
+    /// What the remote asked for, for the show.
+    remote_commands: Vec<remote::Command>,
     repaint: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -2535,7 +2547,113 @@ impl Phones {
             room_id: String::new(),
             library_generation: 0,
             note: None,
+            remote: Remote::new(
+                &file
+                    .room
+                    .as_ref()
+                    .map(|r| e2e::room_id(&r.secret))
+                    .unwrap_or_default(),
+                file.remote.as_ref(),
+            ),
+            remember_remote: None,
+            remote_loaded: file.remote.clone(),
+            remote_commands: Vec::new(),
             repaint: None,
+        }
+    }
+
+    /// A new room has no remote.
+    fn reset_remote(&mut self) {
+        let id = self
+            .room
+            .as_ref()
+            .map(|r| e2e::room_id(&r.secret))
+            .unwrap_or_default();
+        self.remote = Remote::new(&id, None);
+        self.remote_loaded = None;
+    }
+
+    /// "Remember my phone", from the settings (every frame).
+    pub fn set_remember_remote(&mut self, on: bool) {
+        self.remember_remote = Some(on);
+    }
+
+    /// The remote's state, for the Phones window.
+    pub fn remote_status(&self) -> remote::Status {
+        self.remote.status(Instant::now())
+    }
+
+    /// A new remote code; returns its link (`None` with no room open, or
+    /// in local mode before the address is known).
+    pub fn remote_start(&mut self) -> Option<String> {
+        self.room.as_ref()?;
+        self.remote.start_pairing(Instant::now());
+        self.remote_link()
+    }
+
+    /// The remote code's link while it's up and unused.
+    pub fn remote_link(&self) -> Option<String> {
+        let r = self.room.as_ref()?;
+        let key = self.remote.pairing_key(Instant::now())?;
+        let room = e2e::room_id(&r.secret);
+        Some(match r.local_port {
+            Some(port) => local::remote_link(self.lan_ip?, port, &room, key),
+            None => relay::remote_link(&r.relay, &room, key),
+        })
+    }
+
+    /// The remote code is taken down (its window closed unused).
+    pub fn remote_stop(&mut self) {
+        self.remote.stop_pairing();
+    }
+
+    pub fn remote_allow(&mut self) {
+        let out = self.remote.allow();
+        self.send_remote(out);
+    }
+
+    pub fn remote_deny(&mut self) {
+        let out = self.remote.deny();
+        self.send_remote(out);
+    }
+
+    pub fn remote_disconnect(&mut self) {
+        let out = self.remote.disconnect();
+        self.send_remote(out);
+        self.save_if_changed();
+    }
+
+    /// A new night: a remote that isn't remembered stops working.
+    pub fn remote_new_night(&mut self) {
+        if self.remember_remote != Some(true) {
+            self.remote_disconnect();
+        }
+    }
+
+    /// Whether the remote is connected (so its state is worth making).
+    pub fn remote_connected(&self) -> bool {
+        self.remote.connected()
+    }
+
+    /// The show as the remote shows it; sent if it changed.
+    pub fn send_remote_state(&mut self, st: &remote::State) {
+        let out = self.remote.send_state(st);
+        self.send_remote(out);
+    }
+
+    /// What the remote asked for since the last call.
+    pub fn take_remote_commands(&mut self) -> Vec<remote::Command> {
+        std::mem::take(&mut self.remote_commands)
+    }
+
+    fn send_remote(&self, out: Vec<remote::Send>) {
+        let Some(link) = &self.link else { return };
+        for s in out {
+            link.send(ToRelay::To {
+                to: s.conn,
+                d: s.sealed,
+                part: None,
+            });
         }
     }
 
@@ -2562,7 +2680,7 @@ impl Phones {
         let r = self.room.as_ref()?;
         let room = e2e::room_id(&r.secret);
         match r.local_port {
-            Some(port) => Some(local::guest_link(self.lan_ip?, port, &room)),
+            Some(port) => Some(local::guest_link(self.lan_ip?, port, &room, &r.key)),
             None => Some(guest_link(&r.relay, &room, &r.key)),
         }
     }
@@ -2583,6 +2701,12 @@ impl Phones {
             Some(Link::Local(l)) => l.phone_reached(),
             _ => None,
         }
+    }
+
+    /// Local mode: a phone opened a QR code printed before 0.5.5, which has
+    /// no key, so the KJ should print the new one.
+    pub fn old_code_seen(&self) -> bool {
+        matches!(&self.link, Some(Link::Local(l)) if l.old_code_seen())
     }
 
     /// Local mode: which address to serve on. `choice` is the host's pick
@@ -2622,6 +2746,7 @@ impl Phones {
     pub fn open(&mut self, relay: &str) {
         self.close();
         self.room = Some(Self::new_room(relay, None));
+        self.reset_remote();
         self.save();
     }
 
@@ -2629,6 +2754,7 @@ impl Phones {
     pub fn open_local(&mut self, port: u16) {
         self.close();
         self.room = Some(Self::new_room("", Some(port)));
+        self.reset_remote();
         self.lan_checked = None;
         self.save();
     }
@@ -2647,6 +2773,7 @@ impl Phones {
         self.crypto = None;
         self.relay_room = self.room.take();
         self.room = Some(Self::new_room("", Some(port)));
+        self.reset_remote();
         self.forget_guests();
         self.lan_checked = None;
         self.save();
@@ -2661,6 +2788,7 @@ impl Phones {
         };
         self.close_link();
         self.room = Some(relay);
+        self.reset_remote();
         self.forget_guests();
         self.save();
     }
@@ -2707,9 +2835,12 @@ impl Phones {
     /// Closes the room: phones are disconnected and the QR code stops
     /// working. Singers and their songs stay in the show.
     pub fn close(&mut self) {
+        let out = self.remote.disconnect();
+        self.send_remote(out);
         self.close_link();
         self.room = None;
         self.relay_room = None;
+        self.reset_remote();
         self.forget_guests();
         self.save();
         self.save_photos();
@@ -2735,7 +2866,7 @@ impl Phones {
         if let Some(port) = room.local_port {
             // Waits for this computer to have a network address.
             let Some(ip) = self.lan_ip else { return };
-            self.crypto = Some(Codec::Plain);
+            self.crypto = RoomCrypto::new(&self.room_id, &room.key);
             self.link = Some(Link::Local(LocalServer::start(
                 ip,
                 port,
@@ -2743,8 +2874,7 @@ impl Phones {
                 repaint,
             )));
         } else {
-            self.crypto =
-                RoomCrypto::new(&self.room_id, &room.key).map(|c| Codec::Sealed(Box::new(c)));
+            self.crypto = RoomCrypto::new(&self.room_id, &room.key);
             self.link = Some(Link::Relay(RelayLink::start(
                 &room.relay,
                 &self.room_id,
@@ -2791,28 +2921,48 @@ impl Phones {
         let Some(link) = &self.link else { return };
         let now = Instant::now();
         let mut outs = Vec::new();
+        let mut remote_out = Vec::new();
+        self.remote.expire(now);
         for ev in link.poll() {
             match ev {
                 LinkEvent::Online { guests } => {
                     self.logic.reset_connections();
+                    self.remote.reset_connections();
                     for c in guests {
                         self.logic.joined(&c, now);
                     }
                 }
-                LinkEvent::Offline => self.logic.reset_connections(),
+                LinkEvent::Offline => {
+                    self.logic.reset_connections();
+                    self.remote.reset_connections();
+                }
                 LinkEvent::Join(c) => self.logic.joined(&c, now),
-                LinkEvent::Leave(c) => self.logic.left(&c),
+                LinkEvent::Leave(c) => {
+                    self.logic.left(&c);
+                    self.remote.left(&c);
+                }
                 LinkEvent::Msg { conn, sealed } => {
                     let Some(crypto) = &self.crypto else { continue };
                     let msg = crypto
                         .open(Dir::FromGuest, &sealed)
                         .ok()
                         .and_then(|plain| serde_json::from_slice::<FromPhone>(&plain).ok());
-                    match msg {
-                        Some(m) => {
+                    // Not the room key's: maybe the KJ's remote.
+                    let remote = match msg {
+                        Some(_) => remote::Event::Unreadable,
+                        None => {
+                            let (ev, out) = self.remote.handle(&conn, &sealed, now);
+                            remote_out.extend(out);
+                            ev
+                        }
+                    };
+                    match (msg, remote) {
+                        (Some(m), _) => {
                             outs.extend(self.logic.handle(&conn, m, show, index, rules, now))
                         }
-                        None => {
+                        (None, remote::Event::Command(c)) => self.remote_commands.push(c),
+                        (None, remote::Event::Asking | remote::Event::Handled) => {}
+                        (None, remote::Event::Unreadable) => {
                             // Wrong key, damaged, or not a message this
                             // version knows: ignored.
                             self.note = Some("A phone sent something this app couldn't read (an old page, or not from the QR code).".into());
@@ -2830,6 +2980,7 @@ impl Phones {
         }
         outs.extend(self.logic.refresh(show, rules));
         self.send_all(outs);
+        self.send_remote(remote_out);
         self.save_if_changed();
     }
 
@@ -2838,6 +2989,11 @@ impl Phones {
             room: self.room.clone(),
             guests: self.logic.guests.clone(),
             relay_room: self.relay_room.clone(),
+            remote: match self.remember_remote {
+                Some(true) => self.remote.saved(),
+                Some(false) => None,
+                None => self.remote_loaded.clone(),
+            },
         }
     }
 
@@ -4030,6 +4186,72 @@ pub(crate) mod tests {
         }
     }
 
+    /// Pairs a remote the way its page would; its connection is `c1`.
+    fn pair_remote(p: &mut Phones) {
+        let now = Instant::now();
+        let room = e2e::room_id(&p.room.as_ref().unwrap().secret);
+        p.remote_start().unwrap();
+        let key = p.remote.pairing_key(now).unwrap().to_string();
+        let pairing = RoomCrypto::new(&room, &key).unwrap();
+        let (ev, _) = p.remote.handle(
+            "c1",
+            &pairing.seal(Dir::FromGuest, br#"{"t":"pair","device":"iPhone"}"#),
+            now,
+        );
+        assert_eq!(ev, remote::Event::Asking);
+        p.remote_allow();
+        assert!(matches!(p.remote_status(), remote::Status::Away { .. }));
+    }
+
+    #[test]
+    fn the_remote_lasts_the_night_unless_remembered() {
+        let d = crate::host::library::tests::TempDir::new("phones-remote");
+        let mut p = Phones::load(Some(&d.0), "Night");
+        p.open("https://relay.example.com");
+        p.set_remember_remote(false);
+        pair_remote(&mut p);
+        // Once a night: never saved, gone after a restart or a new night.
+        p.save();
+        assert!(Phones::load(Some(&d.0), "Night").saved.remote.is_none());
+        p.remote_new_night();
+        assert_eq!(p.remote_status(), remote::Status::None);
+
+        // Remembered: saved, back after a restart, kept at a new night.
+        p.set_remember_remote(true);
+        pair_remote(&mut p);
+        p.save();
+        let mut p = Phones::load(Some(&d.0), "Night");
+        assert!(matches!(p.remote_status(), remote::Status::Away { .. }));
+        // Kept on disk until the settings are known.
+        p.save();
+        assert!(Phones::load(Some(&d.0), "Night").saved.remote.is_some());
+        p.set_remember_remote(true);
+        p.remote_new_night();
+        assert!(matches!(p.remote_status(), remote::Status::Away { .. }));
+        // Turning "Remember" off forgets it on disk, not for tonight.
+        p.set_remember_remote(false);
+        p.save();
+        assert!(Phones::load(Some(&d.0), "Night").saved.remote.is_none());
+        assert!(matches!(p.remote_status(), remote::Status::Away { .. }));
+        // Disconnect, or a closed room, ends it.
+        p.set_remember_remote(true);
+        p.remote_disconnect();
+        assert_eq!(p.remote_status(), remote::Status::None);
+        pair_remote(&mut p);
+        p.close();
+        assert_eq!(p.remote_status(), remote::Status::None);
+        assert!(Phones::load(Some(&d.0), "Night").saved.remote.is_none());
+        // A new room starts with none, and its code has the new room in it.
+        p.open("https://relay.example.com");
+        assert_eq!(p.remote_status(), remote::Status::None);
+        let link = p.remote_start().unwrap();
+        let room = e2e::room_id(&p.room.as_ref().unwrap().secret);
+        assert!(
+            link.starts_with(&format!("https://relay.example.com/k/{room}#p=")),
+            "{link}"
+        );
+    }
+
     #[test]
     fn closing_the_room_keeps_regulars_on_disk_and_deletes_guests_photos() {
         let d = crate::host::library::tests::TempDir::new("phones-photos");
@@ -4631,11 +4853,12 @@ pub(crate) mod tests {
         drop(p);
         let mut p = Phones::load(Some(&dir), "Room");
         assert!(p.is_local() && p.relay_room_waiting());
-        // The local link: plain http, and no key (there's no encryption).
+        // The local link: plain http, with its own key after `#`.
         p.lan_ip = Some(Ipv4Addr::new(192, 168, 1, 20));
         let l = p.guest_link().unwrap();
+        let key = &p.room.as_ref().unwrap().key;
         assert!(
-            l.starts_with("http://192.168.1.20:8765/r/") && l.ends_with("#local"),
+            l.starts_with("http://192.168.1.20:8765/r/") && l.ends_with(&format!("#local&k={key}")),
             "{l}"
         );
         assert_ne!(l, relay_link);
@@ -4715,6 +4938,14 @@ pub(crate) mod tests {
             p.open(&relay);
         }
         std::fs::write(env("ABYSSAL_TEST_LINK_FILE"), p.guest_link().unwrap()).unwrap();
+        // The KJ's remote code, for the browser's "KJ" phone.
+        std::fs::write(
+            format!("{}.remote", env("ABYSSAL_TEST_LINK_FILE")),
+            p.remote_start().unwrap(),
+        )
+        .unwrap();
+        let (mut remote_asked, mut remote_ready, mut remote_twice) = (None, 0, None);
+        let (mut remote_volume, mut remote_paused, mut remote_cmds) = (100, false, Vec::new());
         // A walk-up singer the host added by hand, with a song.
         let walk_up = show.add_singer("Walk Up").unwrap();
         let mut ix = index();
@@ -4762,6 +4993,68 @@ pub(crate) mod tests {
         while t.elapsed() < Duration::from_secs(secs) && !done.exists() {
             p.update_lan(&lan);
             p.tick(&mut show, &ix, rules);
+            // The KJ allows the remote (once), a moment after it asks.
+            if let remote::Status::Asking { device } = p.remote_status() {
+                if remote_asked.is_none() {
+                    remote_asked = Some(device);
+                    std::thread::sleep(Duration::from_millis(500));
+                    p.remote_allow();
+                }
+            }
+            // The remote's buttons, as the night would answer them: the
+            // volume it sets comes back in what it's shown.
+            for c in p.take_remote_commands() {
+                match c {
+                    remote::Command::Ready => remote_ready += 1,
+                    remote::Command::Volume { v } => remote_volume = v,
+                    remote::Command::Pause => remote_paused = true,
+                    _ => {}
+                }
+                remote_cmds.push(format!("{c:?}"));
+            }
+            if p.remote_connected() {
+                let st = remote::State {
+                    now: Some(remote::Now {
+                        name: "Walk Up".into(),
+                        artist: "The Beatles".into(),
+                        title: "Hey Jude".into(),
+                        paused: remote_paused,
+                    }),
+                    volume: remote_volume,
+                    song_db: Some(0),
+                    max_db: 12,
+                    up: vec![
+                        remote::Up {
+                            id: 7,
+                            name: "Zoë".into(),
+                            title: "Halo".into(),
+                            ..Default::default()
+                        },
+                        remote::Up {
+                            id: 8,
+                            name: "Bo".into(),
+                            title: "Africa".into(),
+                            away: true,
+                            ..Default::default()
+                        },
+                        remote::Up {
+                            id: 9,
+                            name: "Cy".into(),
+                            ..Default::default()
+                        },
+                    ],
+                    ..Default::default()
+                };
+                p.send_remote_state(&st);
+            }
+            // Two seconds after its second connection, the KJ presses
+            // Disconnect.
+            if remote_ready == 2 && p.remote_status() != remote::Status::None {
+                let at = *remote_twice.get_or_insert_with(Instant::now);
+                if at.elapsed() > Duration::from_secs(2) {
+                    p.remote_disconnect();
+                }
+            }
             p.logic.cheer_for = show.current().map(|c| c.singer).into_iter().collect();
             // As the night would: Bo sang Africa here before, two up. The
             // KJ says yes to that, and no to anyone who says they're Zoë.
@@ -4832,6 +5125,10 @@ pub(crate) mod tests {
                 "asks": asks,
                 "cheers": cheers.0,
                 "added": p.logic.guests.list.iter().map(|g| g.added.len()).sum::<usize>(),
+                "old_code": p.old_code_seen(),
+                "remote_asked": remote_asked,
+                "remote_ready": remote_ready,
+                "remote_cmds": remote_cmds,
             }))
             .unwrap(),
         )

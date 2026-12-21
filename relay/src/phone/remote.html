@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14121c">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>KJ remote</title>
+<link rel="icon" href="/p/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/p/phone.css">
+<script src="/p/remote.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="title"><img src="/p/icon.svg" alt="" width="28" height="28"><span>KJ remote</span></div>
+  <div id="status" class="status" role="status"><span class="dot"></span><span id="status-text">Connecting…</span></div>
+</header>
+<main id="main">
+  <section id="view-loading" class="view center">
+    <p class="big">Connecting…</p>
+  </section>
+  <section id="view-asking" class="view center" hidden>
+    <p class="big">Look at the laptop</p>
+    <p>It asks whether this phone may control the show. Click <b>Allow</b> there.</p>
+  </section>
+  <section id="view-ready" class="view rm" hidden>
+    <div class="rm-now">
+      <p id="rm-now-label" class="rm-label">Singing now</p>
+      <p id="rm-now-name" class="big"></p>
+      <p id="rm-now-song"></p>
+    </div>
+    <div class="rm-row">
+      <button id="rm-pause" class="big"></button>
+      <button id="rm-stop" class="big"></button>
+    </div>
+    <button id="rm-next" class="big primary wide"></button>
+    <div class="rm-level">
+      <span class="rm-label">Volume</span>
+      <button id="rm-vol-down" class="big" aria-label="Quieter">−</button>
+      <span id="rm-vol" class="rm-value"></span>
+      <button id="rm-vol-up" class="big" aria-label="Louder">+</button>
+    </div>
+    <div class="rm-level" id="rm-song-row">
+      <span class="rm-label">This song</span>
+      <button id="rm-db-down" class="big" aria-label="This song quieter">−</button>
+      <span id="rm-db" class="rm-value"></span>
+      <button id="rm-db-up" class="big" aria-label="This song louder">+</button>
+    </div>
+    <button id="rm-music" class="big wide"></button>
+    <h2>Line-up</h2>
+    <p id="rm-up-none" class="rm-label">Nobody's in line.</p>
+    <ol id="rm-up" class="rm-up"></ol>
+  </section>
+  <div id="rm-confirm" class="rm-sheet" hidden>
+    <div class="rm-sheet-box">
+      <p id="rm-confirm-text" class="big"></p>
+      <button id="rm-confirm-yes" class="big primary wide"></button>
+      <button id="rm-confirm-no" class="big wide">No, keep going</button>
+    </div>
+  </div>
+  <section id="view-end" class="view center" hidden>
+    <p class="big" id="end-text"></p>
+    <p id="end-sub"></p>
+  </section>
+</main>
+</body>
+</html>

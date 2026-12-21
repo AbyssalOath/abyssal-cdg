@@ -53,6 +53,10 @@ there too.
 | Messages from one phone | bursts of 20, then 2 a second (beyond that, a message is dropped and the phone is told to slow down) |
 | A room after its desktop leaves | closed after 15 minutes |
 
+`/k/<room>` serves the KJ's remote page (`phone/remote.html`, from 0.5.5;
+`/health` says `"remote": 1`). It uses its own key, never the guests', and
+the relay can't read it either.
+
 The desktop app adds its own limits per guest (how fast they can send
 anything, and how fast they can add songs) and cleans up names.
 

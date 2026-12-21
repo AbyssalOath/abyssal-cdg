@@ -9,11 +9,12 @@
 //! and hands the desktop the same [`LinkEvent`]s a [`super::relay::RelayLink`]
 //! does, so `phones.rs` treats the two the same way.
 //!
-//! The difference: no encryption. The page is plain `http://` (there's no
-//! certificate for a home network address), and browsers only allow Web
-//! Crypto on `https` pages. The room ID in the link (22 random-looking
-//! characters) is what keeps out anyone on the Wi-Fi who hasn't seen the
-//! code; SECURITY.md has the rest.
+//! The difference: the page is plain `http://` (there's no certificate for
+//! a home network address). Messages are still sealed with the room key, as
+//! through a relay, but browsers only offer Web Crypto on `https` pages, so
+//! the page does it with `gcm.js` (see `e2e.rs`). Anyone listening on the
+//! Wi-Fi sees only sealed text; someone able to change the Wi-Fi's traffic
+//! could change the page itself. SECURITY.md has the rest.
 //!
 //! The server is deliberately small: it answers `GET` for a handful of fixed
 //! paths and nothing else, one thread per connection (a room has at most
@@ -59,6 +60,9 @@ const BIND_RETRY: Duration = Duration::from_secs(2);
 const PAGE_HTML: &str = include_str!("../../relay/src/phone/index.html");
 const PHONE_JS: &str = include_str!("../../relay/src/phone/phone.js");
 const PHONE_CSS: &str = include_str!("../../relay/src/phone/phone.css");
+const GCM_JS: &str = include_str!("../../relay/src/phone/gcm.js");
+const REMOTE_HTML: &str = include_str!("../../relay/src/phone/remote.html");
+const REMOTE_JS: &str = include_str!("../../relay/src/phone/remote.js");
 const SW_JS: &str = include_str!("../../relay/src/phone/sw.js");
 const ICON_SVG: &str = include_str!("../../relay/src/phone/icon.svg");
 
@@ -220,10 +224,16 @@ pub fn wifi_qr_text(name: &str, password: &str) -> String {
     }
 }
 
-/// The link guests open in local mode: no key (see the module docs), and
-/// `#local` tells the page so.
-pub fn guest_link(ip: Ipv4Addr, port: u16, room: &str) -> String {
-    format!("http://{ip}:{port}/r/{room}#local")
+/// The link guests open in local mode: `#local` tells the page so, and the
+/// key follows as on a relay link.
+pub fn guest_link(ip: Ipv4Addr, port: u16, room: &str, key: &str) -> String {
+    format!("http://{ip}:{port}/r/{room}#local&k={key}")
+}
+
+/// The KJ's remote code in local mode: the remote page, with the one-time
+/// pairing key (`remote.rs`).
+pub fn remote_link(ip: Ipv4Addr, port: u16, room: &str, pairing: &str) -> String {
+    format!("http://{ip}:{port}/k/{room}#local&p={pairing}")
 }
 
 // ---- the server -------------------------------------------------------------
@@ -249,6 +259,8 @@ struct Shared {
     status: Mutex<LinkStatus>,
     /// The last phone (any other device) that loaded the page.
     reached: Mutex<Option<IpAddr>>,
+    /// A phone opened a QR code printed before 0.5.5 (no key in it).
+    old_code: AtomicBool,
     stop: AtomicBool,
     repaint: Repaint,
 }
@@ -304,6 +316,7 @@ impl LocalServer {
                 last_error: None,
             }),
             reached: Mutex::new(None),
+            old_code: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             repaint,
         });
@@ -369,6 +382,12 @@ impl LocalServer {
     /// and the firewall let phones through.
     pub fn phone_reached(&self) -> Option<IpAddr> {
         *lock(&self.sh.reached)
+    }
+
+    /// Whether a phone opened a QR code printed before 0.5.5 (the page
+    /// says so to the server, and tells the guest it's out of date).
+    pub fn old_code_seen(&self) -> bool {
+        self.sh.old_code.load(Ordering::Relaxed)
     }
 }
 
@@ -609,7 +628,7 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, sh: &Shared) {
     let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     match parts.as_slice() {
         [] => respond(&mut stream, 200, "text/html; charset=utf-8", LANDING, &[]),
-        ["r", room] if same_room(room, &sh.room) => {
+        [which @ ("r" | "k"), room] if same_room(room, &sh.room) => {
             if from_another_device(peer.ip(), sh.ip) {
                 *lock(&sh.reached) = Some(peer.ip());
                 sh.repaint();
@@ -624,9 +643,18 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, sh: &Shared) {
                 &mut stream,
                 200,
                 "text/html; charset=utf-8",
-                PAGE_HTML,
+                if *which == "k" {
+                    REMOTE_HTML
+                } else {
+                    PAGE_HTML
+                },
                 &[("Content-Security-Policy", csp)],
             );
+        }
+        ["r", room, "old-code"] if same_room(room, &sh.room) => {
+            sh.old_code.store(true, Ordering::Relaxed);
+            sh.repaint();
+            text(&mut stream, 200, "ok")
         }
         ["r", _] => text(
             &mut stream,
@@ -638,6 +666,20 @@ fn serve(mut stream: TcpStream, peer: SocketAddr, sh: &Shared) {
             200,
             "text/javascript; charset=utf-8",
             PHONE_JS,
+            &[],
+        ),
+        ["p", "remote.js"] => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            REMOTE_JS,
+            &[],
+        ),
+        ["p", "gcm.js"] => respond(
+            &mut stream,
+            200,
+            "text/javascript; charset=utf-8",
+            GCM_JS,
             &[],
         ),
         ["p", "phone.css"] => respond(&mut stream, 200, "text/css; charset=utf-8", PHONE_CSS, &[]),
@@ -902,6 +944,20 @@ mod tests {
         assert_eq!(get(port, "/").0, 200);
         // This computer loading its own page doesn't count as a phone.
         assert_eq!(s.phone_reached(), None);
+        // The encryption for plain http pages, and the old-code note.
+        let (status, gcm) = get(port, "/p/gcm.js");
+        assert!(status == 200 && gcm.contains("AbyssalGcm"));
+        assert!(!s.old_code_seen());
+        assert_eq!(get(port, "/r/zzzzzzzzzzzzzzzzzzzzzz/old-code").0, 404);
+        assert!(!s.old_code_seen());
+        assert_eq!(get(port, &format!("/r/{ROOM}/old-code")).0, 200);
+        assert!(s.old_code_seen());
+        // The KJ's remote page, for this room only.
+        let (status, page) = get(port, &format!("/k/{ROOM}"));
+        assert!(status == 200 && page.contains("/p/remote.js"), "{page}");
+        assert!(page.contains("Content-Security-Policy: default-src 'none'"));
+        assert_eq!(get(port, "/k/zzzzzzzzzzzzzzzzzzzzzz").0, 404);
+        assert_eq!(get(port, "/p/remote.js").0, 200);
     }
 
     #[test]

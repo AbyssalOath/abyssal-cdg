@@ -5,10 +5,9 @@
 // key from the QR link (after "#", which the browser never sends to the
 // server). The relay only passes the encrypted text along.
 //
-// Local-only mode is the exception: there the KJ's app serves this page
-// itself on the Wi-Fi, over plain http, where browsers don't allow Web
-// Crypto. Its link has no key, and messages go unencrypted (src/host/e2e.rs
-// in the app explains). The message
+// In Wi-Fi only mode the KJ's app serves this page itself, over plain http,
+// where browsers don't allow Web Crypto: there the same sealing is done by
+// gcm.js (src/host/e2e.rs in the app explains). The message
 // format is src/host/protocol.rs in Abyssal CDG Creator; keep the two in
 // step (PROTOCOL below is its VERSION).
 //
@@ -40,9 +39,10 @@ const hashKey = hashParams.get("k");
 if (hashKey) saved.key = hashKey;
 if (hashParams.has("local")) saved.local = true;
 saveSaved();
-// Local-only mode: the link says so ("#local", with no key), and the page
-// is plain http. A relay link missing its key is never treated as one.
-const PLAIN = !!saved.local && !saved.key && location.protocol === "http:";
+// Wi-Fi only mode (the link says "#local"): the KJ's app serves this page
+// itself, over plain http. Since 0.5.5 its link has the key too; a code
+// printed before that hasn't.
+const OLD_CODE = !!saved.local && !saved.key && location.protocol === "http:";
 
 function loadSaved() {
   try {
@@ -78,6 +78,22 @@ function unb64u(s) {
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+// Plain http pages (Wi-Fi only mode) have no Web Crypto. There the same
+// AES-GCM comes from gcm.js (noble-ciphers), loaded only then.
+const SUBTLE = !!(window.crypto && crypto.subtle);
+let gcmPromise = null;
+function gcm() {
+  if (!gcmPromise) {
+    gcmPromise = new Promise((ok, fail) => {
+      const s = document.createElement("script");
+      s.src = "/p/gcm.js";
+      s.onload = () => (window.AbyssalGcm ? ok(window.AbyssalGcm) : fail(new Error("gcm.js")));
+      s.onerror = () => { gcmPromise = null; fail(new Error("gcm.js")); };
+      document.head.appendChild(s);
+    });
+  }
+  return gcmPromise;
+}
 let keyPromise = null;
 function roomKey() {
   if (!keyPromise) {
@@ -86,26 +102,24 @@ function roomKey() {
   return keyPromise;
 }
 async function seal(obj) {
-  if (PLAIN) return b64u(enc.encode(JSON.stringify(obj)));
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: enc.encode(ROOM + "|g") },
-    await roomKey(),
-    enc.encode(JSON.stringify(obj))
-  );
-  const out = new Uint8Array(12 + ct.byteLength);
+  const aad = enc.encode(ROOM + "|g");
+  const data = enc.encode(JSON.stringify(obj));
+  const ct = SUBTLE
+    ? new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, await roomKey(), data))
+    : (await gcm())(unb64u(saved.key || ""), iv, aad).encrypt(data);
+  const out = new Uint8Array(12 + ct.length);
   out.set(iv);
-  out.set(new Uint8Array(ct), 12);
+  out.set(ct, 12);
   return b64u(out);
 }
 async function open(sealed) {
-  if (PLAIN) return JSON.parse(dec.decode(unb64u(sealed)));
   const raw = unb64u(sealed);
-  const pt = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: raw.subarray(0, 12), additionalData: enc.encode(ROOM + "|h") },
-    await roomKey(),
-    raw.subarray(12)
-  );
+  const iv = raw.subarray(0, 12);
+  const aad = enc.encode(ROOM + "|h");
+  const pt = SUBTLE
+    ? await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: aad }, await roomKey(), raw.subarray(12))
+    : (await gcm())(unb64u(saved.key || ""), iv, aad).decrypt(raw.subarray(12));
   return JSON.parse(dec.decode(pt));
 }
 
@@ -2089,11 +2103,17 @@ $("join-form").addEventListener("submit", (e) => {
 // ---- start ------------------------------------------------------------------
 
 function start() {
-  if (!ROOM || (!PLAIN && (!saved.key || !window.crypto || !crypto.subtle))) {
+  if (ROOM && OLD_CODE) {
+    // Lets the KJ's app say so too, so they print the new one.
+    fetch("/r/" + ROOM + "/old-code").catch(() => {});
+    return end("This QR code is out of date.", "Ask the KJ for the new one.");
+  }
+  if (!ROOM || !saved.key || !window.crypto || !crypto.getRandomValues || (!SUBTLE && !saved.local)) {
     return end("This link isn't complete.", "Scan the QR code again. (The page needs the whole link, including the part after #.)");
   }
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   if (saved.token || saved.name) { showView("app"); }
+  if (!SUBTLE) gcm().catch(() => {});
   loadLibrary().then(renderMine);
   renderStatus();
   connect();

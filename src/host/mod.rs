@@ -61,6 +61,8 @@ pub mod reactions;
 pub mod recap;
 pub mod recap_ui;
 pub mod relay;
+pub mod remote;
+pub mod remote_ui;
 pub mod rotation;
 pub mod screen_window;
 pub mod search;

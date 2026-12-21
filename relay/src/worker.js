@@ -15,6 +15,7 @@
 //   GET /                 a short page saying what this is
 //   GET /health           {"ok":true,"proto":PROTO} (the app's Test connection)
 //   GET /r/<room>         the phone page
+//   GET /k/<room>         the KJ's remote page (its own key, see the app's remote.rs)
 //   GET /p/<file>         the phone page's script, style and icon
 //   GET /sw.js            the phone page's service worker (offline reload)
 //   WS  /ws/<room>?role=host    the desktop (header X-Abyssal-Secret)
@@ -45,9 +46,14 @@ import PHONE_JS from "./phone/phone.js";
 import PHONE_CSS from "./phone/phone.css";
 import SW_JS from "./phone/sw.js";
 import ICON_SVG from "./phone/icon.svg";
+import REMOTE_HTML from "./phone/remote.html";
+import REMOTE_JS from "./phone/remote.js";
 
 /** Envelope protocol version. Bump on incompatible changes. */
 const PROTO = 1;
+/** Version of the KJ's remote page served here (0.5.5: 1). The app checks
+ * it before showing a remote code. */
+const REMOTE = 1;
 /** Biggest message from a phone (they only send small requests). */
 const MAX_GUEST_MSG = 16 * 1024;
 /** Biggest message from the desktop (Cloudflare's WebSocket limit is 1 MiB). */
@@ -86,14 +92,14 @@ export default {
       return page(LANDING, "text/html; charset=utf-8", { "cache-control": "public, max-age=3600" });
     }
     if (parts[0] === "health" && parts.length === 1) {
-      return page(JSON.stringify({ ok: true, proto: PROTO, app: "abyssal-relay" }), "application/json", {
+      return page(JSON.stringify({ ok: true, proto: PROTO, app: "abyssal-relay", remote: REMOTE }), "application/json", {
         "cache-control": "no-store",
         "access-control-allow-origin": "*",
       });
     }
-    if (parts[0] === "r" && parts.length === 2 && ROOM_RE.test(parts[1])) {
+    if ((parts[0] === "r" || parts[0] === "k") && parts.length === 2 && ROOM_RE.test(parts[1])) {
       const wsOrigin = (url.protocol === "https:" ? "wss://" : "ws://") + url.host;
-      return page(PHONE_HTML, "text/html; charset=utf-8", {
+      return page(parts[0] === "k" ? REMOTE_HTML : PHONE_HTML, "text/html; charset=utf-8", {
         "cache-control": "no-cache",
         "content-security-policy":
           `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; ` +
@@ -104,6 +110,7 @@ export default {
     if (parts[0] === "p" && parts.length === 2) {
       const cache = { "cache-control": "no-cache" };
       if (parts[1] === "phone.js") return page(PHONE_JS, "text/javascript; charset=utf-8", cache);
+      if (parts[1] === "remote.js") return page(REMOTE_JS, "text/javascript; charset=utf-8", cache);
       if (parts[1] === "phone.css") return page(PHONE_CSS, "text/css; charset=utf-8", cache);
       if (parts[1] === "icon.svg") return page(ICON_SVG, "image/svg+xml", cache);
     }

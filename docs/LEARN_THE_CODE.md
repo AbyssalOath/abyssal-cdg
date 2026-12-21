@@ -3894,11 +3894,11 @@ key**.
 implementations must agree byte for byte; the end-to-end browser test
 (`relay/test/phone-e2e.mjs`) is what checks that.
 
-`Codec` wraps the choice: `Codec::Sealed` (a `RoomCrypto`, for a relay
-room) or `Codec::Plain` (local-only mode, where messages are only
-base64url-encoded, because browsers don't offer Web Crypto on plain
-`http://` pages). Because a plain message isn't valid sealed text, a
-relay room can never accept one.
+Local-only mode is sealed the same way. Browsers don't offer Web Crypto
+on plain `http://` pages, so there `phone.js` loads `gcm.js`: the AES-GCM
+of noble-ciphers (an audited JavaScript library), bundled unchanged into
+one file. The browser test runs both ways, so it checks both against
+`e2e.rs`.
 
 ### `relay.rs` - the desktop's connection
 
@@ -3980,8 +3980,10 @@ change `phone.js` needed was to skip encryption for a `#local` link.
   is public.
 
 **The link is the key.** A local link is
-`http://<address>:<port>/r/<room>#local`. There's no encryption key in
-it, and `#local` tells the page to use `Codec::Plain`'s format. The
+`http://<address>:<port>/r/<room>#local&k=<key>`. `#local` tells the
+page it's served by the app, and the key works as on a relay link. A
+code printed before 0.5.5 has no key: the page says it's out of date
+and asks `/r/<room>/old-code`, so the Phones window can tell the KJ. The
 room ID (22 characters from a 256-bit secret) is what lets a phone in.
 
 **Switching during an outage.** `Phones::switch_to_local` keeps the relay
@@ -3996,6 +3998,34 @@ taking over those singers on their own.
 network the computer is on. If that address changes (a new Wi-Fi), the
 next `Phones::update_lan` notices within 10 seconds and starts the
 server again on the new one, and the QR code changes with it.
+
+### `remote.rs` and `remote_ui.rs` - the KJ's phone as a remote
+
+The guests' phones all share the room key, so the remote can't use it:
+then any guest could send what the remote sends. `remote.rs` gives it a
+key of its own, in three steps, with no network and no clock of its own
+(`now` is passed in), so its tests can play both sides:
+
+1. **Pairing.** `start_pairing` makes a one-time key for the remote code's
+   link (`/k/<room>#p=...`, the page `relay/src/phone/remote.js`). The
+   first phone to send `pair` sealed with it uses it up.
+2. **The OK.** The laptop asks (`remote_ui.rs`). `allow` sends that phone
+   a new random key, sealed with the pairing key.
+3. **Each connection proves itself.** The phone says `hello` and gets a
+   random challenge; every `cmd` carries it and a number that only goes
+   up. A copied message has an old number, or another connection's
+   challenge, so it's refused.
+
+`phones.rs` hands it every message the room key couldn't open (`handle`),
+and saves its key only with "Remember my phone".
+
+What the remote can do is `remote::Command` (pause, stop, next, the
+volumes, music, moving a singer). `night.rs`'s `remote_command` does each
+one the way the laptop's own button does, and checks the values first
+(another device sent them). `remote_state` is what the remote shows; it's
+sent only when it changes (`Remote::send_state`). The page asks "Are you
+sure?" before Stop and Next singer: the app doesn't, as the laptop's own
+buttons don't either.
 
 ### `phones.rs` - the room, the guests and the rules
 
@@ -4338,9 +4368,9 @@ relay/README.md describes it for people running their own.
 - **Room, key and what's saved** - reads the key from `location.hash`
   and keeps it, the guest's token and the outbox in `localStorage`, so
   a reload rejoins as the same guest.
-- **Encryption** - `seal`/`open` with Web Crypto, matching `e2e.rs`.
-  For a `#local` link with no key, on an `http` page, `PLAIN` is true and
-  they only base64url-encode (`Codec::Plain` on the desktop).
+- **Encryption** - `seal`/`open` with Web Crypto, matching `e2e.rs`. On
+  an `http` page (`SUBTLE` is false: Wi-Fi only mode) they use `gcm.js`
+  instead, loaded the first time it's needed.
 - **Search** - `normalize`, a copy of `search.rs`'s folding (including
   the look-alike letters), so the phone finds what the app would.
 - **The saved song list** - kept in IndexedDB, so search works

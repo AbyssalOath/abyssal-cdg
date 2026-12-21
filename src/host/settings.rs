@@ -93,6 +93,9 @@ pub struct PhonePrefs {
     pub popular_here: bool,
     /// Guests can change their own name.
     pub renames: bool,
+    /// The KJ's remote stays paired across nights and restarts (0.5.5).
+    /// Off: scanned once a night.
+    pub remember_remote: bool,
     /// Guests can ask each other to sing a song together.
     pub duets: bool,
     /// Guests can cheer from their phones: reactions float up the sides of
@@ -241,6 +244,7 @@ impl Default for PhonePrefs {
             popular: false,
             popular_here: false,
             renames: true,
+            remember_remote: false,
             duets: true,
             reactions: true,
             crowd_card: false,

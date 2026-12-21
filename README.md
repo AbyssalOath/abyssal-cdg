@@ -118,8 +118,8 @@ once you know your way around.
 - Song requests from guests' phones: they scan a QR code, search or
   browse your songs by artist and get in line, end-to-end encrypted, through a free relay on
   your own Cloudflare account that the app sets up for you. With no
-  internet, the app serves phones on its own Wi-Fi instead: unencrypted
-  there, but only phones with the room's link get in, other websites
+  internet, the app serves phones on its own Wi-Fi instead: still
+  encrypted (on a plain `http` page), only phones with the room's link get in, other websites
   can't reach it, and it prefers your home network's address. Guests can
   also ask for songs you don't have yet, kept in a list for you (or sent
   to your own request page), and their phone tells them when you've
@@ -129,6 +129,10 @@ once you know your way around.
   sung is remembered by name, so the next time it comes up as you type,
   with the songs they sang and their keys. A guest whose name is taken
   chooses another on their phone.
+- Your own phone as a remote for the show: pause, stop, next singer, the
+  volumes, music and the line-up, with big buttons. It's paired with a
+  code shown only on the laptop and your OK there, and has a key of its
+  own.
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
 **[HOST_MODE.md](HOST_MODE.md)**), and the newest
