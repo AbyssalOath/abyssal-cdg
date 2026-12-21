@@ -319,6 +319,8 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                rotation changes, duet invitations and their answers, the song list for phones) and `Phones`
                (the open room over a relay or the local server,
                `host-phones.json`, switching to local mode and back).
+  names.rs     Names for guests whose name is taken: ideas, "(new phone)",
+               and numbers for phone pages from before 0.5.3 (pure).
   phones_ui.rs The Phones window, its top-bar button and Host settings' Phones
                tab (relay choice, Cloudflare setup, local-only mode, the
                Wi-Fi code).
@@ -334,6 +336,12 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                recaps of past nights (`host-nights/`).
   recap_ui.rs  The Recap window, and its picture as a PNG (egui's own drawing,
                filled in off screen).
+  popular.rs   How often each song was sung, over all nights (counted from
+               the recaps; nothing of its own is saved).
+  people.rs    Singers remembered between nights (`host-people.json`), and
+               which known names fit what's typed.
+  people_ui.rs The singer's name box with those names under it, and the
+               Known singers window.
   photos.rs    Guests' photos (checked and re-encoded with size limits,
                saved in `host-photos/`) and regulars (`host-regulars.json`),
                kept when the host closes a room.

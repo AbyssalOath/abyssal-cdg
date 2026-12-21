@@ -42,15 +42,19 @@ pub mod loud_report;
 pub mod loudness;
 pub mod mediactl;
 pub mod music;
+pub mod names;
 pub mod naming;
 pub mod netfs;
 pub mod night;
 pub mod pdf;
+pub mod people;
+pub mod people_ui;
 pub mod phones;
 pub mod phones_ui;
 pub mod photos;
 pub mod pick_ui;
 pub mod player;
+pub mod popular;
 pub mod protocol;
 pub mod qr;
 pub mod reactions;
@@ -393,6 +397,7 @@ impl HostState {
             None => (Default::default(), Default::default()),
         };
         let mut singers = Vec::new();
+        let mut sung = std::sync::Arc::default();
         if let Some(n) = &mut self.night {
             n.keyboard(ui.ctx(), &index);
             egui::Panel::top("host_transport").show(ui, |ui| {
@@ -410,6 +415,7 @@ impl HostState {
                     n.rotation_ui(ui, &index);
                 });
             singers = n.singer_names();
+            sung = n.sung(&index);
         }
         let mut actions = Vec::new();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -420,6 +426,7 @@ impl HostState {
                 &self.settings.roots,
                 &singers,
                 &self.projects,
+                &sung,
             );
         });
         for a in actions {
@@ -847,7 +854,7 @@ mod tests {
         let mut frame = || {
             let t = Instant::now();
             let mut out = ctx.run_ui(Default::default(), |ui| {
-                let _ = view.show(ui, &ix, &status, &[], &[], &[]);
+                let _ = view.show(ui, &ix, &status, &[], &[], &[], &Default::default());
             });
             out.textures_delta.clear();
             t.elapsed()

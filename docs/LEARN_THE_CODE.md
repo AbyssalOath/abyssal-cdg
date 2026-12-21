@@ -4041,12 +4041,22 @@ really..." (`RoomLogic::link`) joins the two.
 2. `Hello` - a returning guest proves who they are with their token; a
    new one sends a name (`hello`), which is cleaned. Only the host can
    link a phone to an existing singer, or anyone could take over someone
-   else's songs by typing their name. So with approval off (the
-   default), `admit` lets the guest straight in, and a name in use gets a
-   number ("Ann 2", `numbered`). `Guest::asked` keeps the name they typed;
+   else's songs by typing their name. A name in use is answered with
+   `NameInUse`: nobody is added, and the page asks for another name
+   (ideas from `names.rs`) or sends the same one with `me` ("That's
+   me!"). Then, with approval off (the default), `admit` lets the guest
+   straight in as "Ann (new phone)". (A page from before 0.5.3 doesn't
+   say `pick`, so it can't ask: it still gets "Ann 2" from
+   `names::numbered`.) `Guest::asked` keeps the name they typed;
    `questions` works out from it who they may be, and the host answers
    with `same_person` or `someone_else`. With approval on, they wait, as
    `Pending { claims: Some(..) }` if the name is a singer's.
+   `Rename` changes a guest's own name later (`rename_self`). It may never
+   give them what belongs to someone else: a name in use is refused, and a
+   regular's name only makes the host be asked. `Before` asks the host
+   whether they're the singer from earlier nights with their name; the
+   host's yes sets `Guest::knows`, and `Night::phones_know` then fills in
+   that singer's songs (`RoomLogic::again`), which `You` carries.
 3. `Queue`, `Remove`, `Move`, `Away` go through `request`, which:
    - ignores a request ID longer than 64 characters;
    - answers a request ID it has seen before with the same answer, but
@@ -4146,6 +4156,66 @@ means "any free port") that answers from a closure and records every
 request. `deploy_checked` takes the final "does it answer?" check as a
 parameter (`check: &dyn Fn(&str) -> Result<String, String>`), so tests
 can pass one that doesn't need the real internet.
+
+### `popular.rs` - how often songs were sung
+
+**Purpose.** The library's **Sung** column and **🔥 Popular here**.
+
+`popular::count` goes over the kept recaps and the show's own nights and
+returns a `Sung`: a `Count` (times, nights, tonight) for each song, in the
+library's order. A recap's song is looked up by artist and title, then by
+number, for a song whose name was fixed since (numbers are never given to
+another song). Copies add up on the one guests see (`copy_of`).
+
+`Night::sung` keeps the answer until the library changes or a song ends, and
+the nights read from disk until `past_nights_changed` (a new night, or a
+deleted recap). `Sung::version` goes up each time, which tells
+`LibraryView` to sort again. `filter_sort` doesn't know the counts, so
+`LibraryView::show` sorts by them itself; that sort is stable, so equal
+songs stay by artist.
+
+### `people.rs` and `people_ui.rs` - singers from earlier nights
+
+**Purpose.** Knowing a singer the next time they come: their name, how many
+nights they've been, and their songs with the key and tempo.
+
+**By name.** `Show::new_night` clears the singers and never reuses an ID,
+so an ID means nothing on another night. `Person`s are matched by name,
+ignoring capitals.
+
+**Nothing is counted twice.** `host-people.json` holds only the nights that
+are over. `People::list(show)` copies it and adds the show's own nights
+(from `Night::recaps`) every time it's asked. `People::new_night` does the
+same addition for good, just before the history is cleared. A song counts
+if `RecapSong::sung` says so, and a night counts once per person, with the
+same 8-hour gap as the recap.
+
+**Forgetting during the night.** Tonight's history still has the songs of
+someone who was just forgotten, and would bring them back. So `forgotten`
+notes their singer ID and how long the history was: their songs before
+that don't count. It's an ID so that the forgotten name isn't written
+down. `skip` does the same for everyone (Forget everyone, or remembering
+switched off). `new_night` clears both.
+
+**The first time.** With no file yet, `People::load` fills it from
+`recap::kept`. Once there is a file, even an empty one, that never happens
+again, so forgotten people don't return. `Played::adjust` (the key and
+tempo a song was sung in) is new in 0.5.3; `Show::fill_in_adjusts` fills it
+in for a show saved by an older version.
+
+**Sing it again.** `people::again` turns a person's songs into ones that
+can be queued: the same file if the library still has it, otherwise the
+same artist and title. It goes through the whole library once, so
+`Night::sang_before` keeps the answer in `AgainCache` until the library,
+the show or the known people change. `Night::sing_again` queues the song and
+then sets the singer's key and tempo for it with `Show::set_adjust`, the
+same place the **Key** buttons write to. The right-click menu can't work
+out the list while it's being drawn (the singer is borrowed), so it notes
+who it's for in `again_menu` and shows the songs one frame later.
+
+**The name box.** `name_box` takes ↓, ↑ and Enter before the text box can
+see them, and only while names are listed. The names can be clicked but
+aren't in the Tab order, so Tab still goes from **Singer** to **Song**.
 
 ### `photos.rs` - guests' photos and regulars
 

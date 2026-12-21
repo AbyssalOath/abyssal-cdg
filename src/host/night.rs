@@ -10,8 +10,11 @@ use super::display;
 use super::library::SongFiles;
 use super::mediactl::OtherApps;
 use super::music::{MusicLibrary, Shuffle};
+use super::people::{Again, Finder, Known, People, Person};
+use super::people_ui::{about, adjust_text, again_list, name_box, PeopleWindow, Suggestions};
 use super::phones::{Phones, Rules};
 use super::player::{self, Player, PlayerEvent};
+use super::popular::{self, Sung};
 use super::reactions::Tally;
 use super::recap::{self, Recap};
 use super::rotation::{
@@ -61,13 +64,33 @@ pub fn fmt_time(t: f64) -> String {
     format!("{}:{:02}", t / 60, t % 60)
 }
 
+/// How many songs the phones' Popular here and Sing it again list.
+const MAX_POPULAR_HERE: usize = 20;
+const MAX_AGAIN: usize = 50;
+
 #[derive(Default)]
 struct QuickAdd {
     singer: String,
+    names: Suggestions,
     song: String,
+    /// Where the songs they sang before are listed, while they are.
+    again: Option<egui::Rect>,
     /// (generation, query) the results were found for.
     key: Option<(u64, String)>,
     results: Vec<usize>,
+}
+
+/// What singers sang before, worked out once for each until something
+/// changes.
+#[derive(Default)]
+struct AgainCache {
+    /// The library, the show, its last song's end and the people then.
+    key: (u64, u64, u64, u64),
+    lists: HashMap<String, Arc<Vec<Again>>>,
+    /// Everyone who sang on another night, in small letters.
+    earlier: Option<Arc<HashSet<String>>>,
+    /// Everyone who sang, tonight included.
+    people: Option<Vec<Person>>,
 }
 
 struct RenameDialog {
@@ -79,6 +102,7 @@ struct RenameDialog {
 struct NewSingerDialog {
     song: SongRef,
     name: String,
+    names: Suggestions,
     /// The name box has been given the keyboard (once: grabbing it every
     /// frame would stop Enter from ever registering).
     focused: bool,
@@ -142,6 +166,22 @@ pub struct Night {
     tally_for: Option<u64>,
     /// The kept recaps of past nights changed (or should be read again).
     pub nights_changed: bool,
+    /// Singers remembered between nights.
+    pub people: People,
+    people_win: PeopleWindow,
+    again: AgainCache,
+    /// The nights that are over, read when needed.
+    past: Option<Vec<Recap>>,
+    /// How often each song was sung, and what that was worked out for:
+    /// the library, how many songs were sung, when the last ended, and
+    /// whether that's tonight.
+    sung: ((u64, usize, u64, bool), Arc<Sung>),
+    /// For [`Night::sang_before`], and the library it's from.
+    finder: (Option<u64>, Finder),
+    /// The phones' Popular here, and the counts and library it's from.
+    top: ((u64, u64), Vec<u32>),
+    /// Whose "Sing it again" menu is open.
+    again_menu: Option<SingerId>,
     /// The crowd's card, for a few seconds after a song.
     card: Option<CheerCard>,
     /// Picking someone at random: the spin on the singer screen (see
@@ -308,6 +348,8 @@ impl Night {
         // The two files are saved separately: never let the show reuse a
         // singer ID a saved phone still points to.
         show.reserve_singer_ids(phones.logic.guests.max_singer_id());
+        show.fill_in_adjusts();
+        let people = People::load(data_dir.as_deref(), show.history().len());
         let up_next = show.next().map(|t| t.entry);
         let data_dir_for_asks = data_dir.clone();
         let mut player = Player::default();
@@ -352,6 +394,14 @@ impl Night {
             tally: Tally::default(),
             tally_for: None,
             nights_changed: false,
+            people,
+            people_win: PeopleWindow::default(),
+            again: AgainCache::default(),
+            past: None,
+            sung: Default::default(),
+            top: Default::default(),
+            finder: Default::default(),
+            again_menu: None,
             card: None,
             pick: None,
             skip_asked: None,
@@ -398,6 +448,7 @@ impl Night {
             lineup_songs: self.phone_prefs.lineup_songs,
             popular: self.phone_prefs.popular,
             duets: self.phone_prefs.duets,
+            renames: self.phone_prefs.renames,
         }
     }
 
@@ -474,9 +525,16 @@ impl Night {
         self.phones.logic.ask_link = self.phone_prefs.ask_link();
         if self.phones.is_open() {
             self.phones.logic.timing = self.line_timing(index);
+            self.phones_know(index);
         }
         self.phones.logic.cheer_for = self.cheer_for();
         self.phones.tick(&mut self.show, index, rules);
+        for r in self.phones.logic.take_renamed() {
+            if let Some(p) = &r.person {
+                self.people.rename(p, &r.to);
+            }
+            self.tell(format!("{} is called {} now.", r.from, r.to));
+        }
         let cheers = self.phones.logic.take_cheers();
         if !cheers.is_empty() {
             for &r in &cheers {
@@ -538,6 +596,38 @@ impl Night {
             self.qr = None;
             self.wifi_qr = None;
         }
+    }
+
+    /// What the phones need to know from earlier nights.
+    fn phones_know(&mut self, index: &LibraryIndex) {
+        self.phones.logic.earlier = self.earlier_names(index);
+        self.phones.logic.popular_here = if self.phone_prefs.popular_here {
+            let sung = self.sung(index);
+            if self.top.0 != (sung.version, index.generation) {
+                let top = sung.top(MAX_POPULAR_HERE, index);
+                self.top = ((sung.version, index.generation), top);
+            }
+            self.top.1.clone()
+        } else {
+            Vec::new()
+        };
+        let guests = &self.phones.logic.guests.list;
+        let who: Vec<_> = guests
+            .iter()
+            .filter_map(|g| Some((g.id, g.knows.clone()?)))
+            .collect();
+        let again = who.into_iter().map(|(gid, name)| {
+            let mut seen = HashSet::new();
+            let songs = self.sang_before(&name, index);
+            let songs = songs
+                .iter()
+                .filter(|a| a.song.is_some() && seen.insert(a.listed))
+                .take(MAX_AGAIN)
+                .map(|a| (a.listed, a.adjust))
+                .collect();
+            (gid, songs)
+        });
+        self.phones.logic.again = again.collect();
     }
 
     /// About how long until each singer is up, in minutes: until their own
@@ -801,16 +891,177 @@ impl Night {
         self.show.stamp(unix_now());
         self.keep_cheers();
         self.card = None;
+        let nights = self.recaps();
+        self.people.new_night(&nights);
         if let Some(dir) = self.data_dir.clone() {
-            for r in self.recaps() {
+            for r in nights {
                 if let Err(e) = recap::keep(&dir, &r, unix_now()) {
                     self.warn(format!("Couldn't keep the night's recap: {e}"));
                 }
             }
         }
         self.nights_changed = true;
+        self.past_nights_changed();
         self.show.new_night();
         self.phones.logic.new_night();
+    }
+
+    /// Everyone known by name, the latest here first: who has sung, then
+    /// regulars who haven't.
+    pub fn known_people(&self) -> Vec<Person> {
+        let mut people = self.people.list(&self.recaps());
+        let names: HashSet<String> = people.iter().map(|p| p.name.to_lowercase()).collect();
+        for r in self.phones.logic.regulars.list() {
+            if !names.contains(&r.name.to_lowercase()) {
+                people.push(Person {
+                    name: r.name.clone(),
+                    ..Default::default()
+                });
+            }
+        }
+        people
+    }
+
+    /// A night was kept, or its recap deleted.
+    pub fn past_nights_changed(&mut self) {
+        self.past = None;
+    }
+
+    /// How often each song has been sung here, over all nights.
+    pub fn sung(&mut self, index: &LibraryIndex) -> Arc<Sung> {
+        let last = self.show.history().last();
+        let ended = last.map_or(0, |p| p.ended);
+        let on = self.is_tonight();
+        // Singers and queues change all the time: only songs sung count.
+        let sung = self.show.history().len();
+        let key = (index.generation, sung, ended, on);
+        if self.past.is_some() && self.sung.0 == key {
+            return self.sung.1.clone();
+        }
+        let show = self.recaps();
+        let dir = self.data_dir.clone();
+        let past = self.past.get_or_insert_with(|| {
+            let kept = dir.as_deref().map(recap::kept).unwrap_or_default();
+            kept.into_iter().map(|(_, r)| r).collect()
+        });
+        let mut sung = popular::count(past, &show, on, index);
+        sung.version = self.sung.1.version + 1;
+        self.sung = (key, Arc::new(sung));
+        self.sung.1.clone()
+    }
+
+    /// Starts [`AgainCache`] over if something changed.
+    fn check_again(&mut self, index: &LibraryIndex) {
+        let ended = self.show.history().last().map_or(0, |p| p.ended);
+        let key = (
+            index.generation,
+            self.show.clock(),
+            ended,
+            self.people.changes(),
+        );
+        if self.again.key != key {
+            self.again = AgainCache {
+                key,
+                ..Default::default()
+            };
+        }
+    }
+
+    /// Is the show's last night tonight?
+    fn is_tonight(&self) -> bool {
+        self.show.history().last().is_some_and(|p| {
+            // A gap as long as between nights: tonight hasn't begun.
+            p.ended == 0 || unix_now() < p.ended.saturating_add(recap::GAP)
+        })
+    }
+
+    /// Everyone who sang on another night, in small letters.
+    fn earlier_names(&mut self, index: &LibraryIndex) -> Arc<HashSet<String>> {
+        self.check_again(index);
+        if self.again.earlier.is_none() {
+            let mut nights = self.recaps();
+            if self.is_tonight() {
+                nights.pop();
+            }
+            let people = self.people.list(&nights);
+            let names = people.iter().map(|p| p.name.to_lowercase()).collect();
+            self.again.earlier = Some(Arc::new(names));
+        }
+        self.again.earlier.clone().expect("just made")
+    }
+
+    /// The songs someone sang before, the latest first.
+    pub fn sang_before(&mut self, name: &str, index: &LibraryIndex) -> Arc<Vec<Again>> {
+        self.check_again(index);
+        let name = super::protocol::clean_name(name).to_lowercase();
+        if let Some(list) = self.again.lists.get(&name) {
+            return list.clone();
+        }
+        if self.again.people.is_none() {
+            self.again.people = Some(self.people.list(&self.recaps()));
+        }
+        if self.finder.0 != Some(index.generation) {
+            self.finder = (Some(index.generation), Finder::new(index));
+        }
+        let mut people = self.again.people.iter().flatten();
+        let person = people.find(|p| p.name.to_lowercase() == name);
+        let songs = person.map(|p| super::people::again(p, &self.finder.1, index));
+        let list = Arc::new(songs.unwrap_or_default());
+        self.again.lists.insert(name, list.clone());
+        list
+    }
+
+    /// Queues a song someone sang before, in the key and tempo they last
+    /// sang it in. They're added to the show if they aren't in it yet.
+    pub fn sing_again(&mut self, name: &str, again: &Again) {
+        let Some(song) = again.song.clone() else {
+            return;
+        };
+        match self.show.singer_or_add(name) {
+            Ok(id) => {
+                let id_of_song = song.id.clone();
+                self.queue(id, song);
+                self.show.set_adjust(id, &id_of_song, again.adjust);
+                let adjust = adjust_text(again.adjust);
+                if let Some((text, _)) = self.message.as_mut().filter(|_| !adjust.is_empty()) {
+                    text.push_str(&format!(" In their {adjust}."));
+                }
+            }
+            Err(e) => self.warn(e.to_string()),
+        }
+    }
+
+    /// The names to suggest while one is typed: tonight's singers first.
+    fn known_names(&self) -> Vec<Known> {
+        let tonight = self.show.singers().iter().map(|s| Known {
+            name: s.name.clone(),
+            hint: "here tonight".into(),
+        });
+        let before = self.known_people();
+        tonight
+            .chain(before.into_iter().map(|p| Known {
+                hint: about(&p),
+                name: p.name,
+            }))
+            .collect()
+    }
+
+    /// Forgets someone: what they sang, and the regular with their name.
+    pub fn forget_person(&mut self, name: &str) {
+        self.people.forget(name, &self.recaps());
+        let regulars = &mut self.phones.logic.regulars;
+        if let Some(id) = regulars.named(name).map(|r| r.id) {
+            regulars.forget(id);
+        }
+    }
+
+    pub fn forget_everyone(&mut self) {
+        self.people.forget_all(&self.recaps());
+        let regulars = &mut self.phones.logic.regulars;
+        let ids: Vec<u64> = regulars.list().iter().map(|r| r.id).collect();
+        for id in ids {
+            regulars.forget(id);
+        }
     }
 
     /// Puts up the crowd's card for the current song, which is ending.
@@ -928,6 +1179,7 @@ impl Night {
             self.new_singer = Some(NewSingerDialog {
                 song: song_ref(s),
                 name: String::new(),
+                names: Suggestions::default(),
                 focused: false,
             });
         }
@@ -1500,6 +1752,9 @@ impl Night {
     }
 
     fn save_if_changed(&mut self) {
+        if let Err(e) = self.people.save(self.data_dir.as_deref()) {
+            self.warn(format!("Couldn't save the known singers: {e}"));
+        }
         self.show.stamp(unix_now());
         if self.saved.as_ref() == Some(&self.show) {
             return;
@@ -2758,6 +3013,7 @@ impl Night {
                         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                 )
                 .ui(ui, |ui| self.rotation_menu(ui));
+            self.people_win.button(ui);
         });
         ui.label(RichText::new(self.show.style.label()).small().weak())
             .on_hover_text(self.show.style.help());
@@ -2767,7 +3023,7 @@ impl Night {
             .id_salt("host_rotation_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| self.singers_list(ui, index));
-        self.dialogs(ui.ctx());
+        self.dialogs(ui.ctx(), index);
     }
 
     fn rotation_menu(&mut self, ui: &mut egui::Ui) {
@@ -2886,22 +3142,41 @@ impl Night {
 
     fn quick_add_ui(&mut self, ui: &mut egui::Ui, index: &Arc<LibraryIndex>) {
         let mut add: Option<Option<usize>> = None;
+        let known = if self.quick.names.open {
+            self.known_names()
+        } else {
+            Vec::new()
+        };
+        let song_box = egui::Id::unique("host_quick_song");
+        let mut in_song_box = false;
         egui::Grid::new("host_quick_add")
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Singer");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.quick.singer)
-                        .hint_text("Name")
-                        .desired_width(200.0),
-                );
+                // At the top: the names under the box don't move it.
+                ui.vertical(|ui| {
+                    ui.add_space(3.0);
+                    ui.label("Singer");
+                });
+                ui.vertical(|ui| {
+                    let id = egui::Id::unique("host_quick_singer");
+                    let QuickAdd { singer, names, .. } = &mut self.quick;
+                    let (_, picked) = name_box(ui, id, singer, names, &known, 200.0);
+                    if picked {
+                        ui.memory_mut(|m| m.request_focus(song_box));
+                    }
+                });
                 ui.end_row();
                 ui.label("Song");
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.quick.song)
+                        .id(song_box)
                         .hint_text("Song number or search")
                         .desired_width(200.0),
                 );
+                in_song_box = r.has_focus();
+                if r.gained_focus() {
+                    self.quick.names = Suggestions::default();
+                }
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     add = Some(None);
                 }
@@ -2936,6 +3211,26 @@ impl Night {
         }
         if !q.is_empty() && self.quick.results.is_empty() {
             ui.label(RichText::new("No songs match.").small().weak());
+        }
+        // Nothing typed yet: what they sang before. It stays while the
+        // pointer is on it, as a click takes the keyboard from the box.
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        let on_list = matches!((self.quick.again, pointer), (Some(r), Some(p)) if r.contains(p));
+        self.quick.again = None;
+        if q.is_empty() && (in_song_box || on_list) {
+            let singer = self.quick.singer.clone();
+            let songs = self.sang_before(&singer, index);
+            if !songs.is_empty() {
+                let list = ui.vertical(|ui| {
+                    ui.label(RichText::new("Sang before:").small().weak());
+                    again_list(ui, &songs[..songs.len().min(8)])
+                });
+                self.quick.again = Some(list.response.rect);
+                if let Some(a) = list.inner {
+                    self.sing_again(&singer, a);
+                    self.quick.again = None;
+                }
+            }
         }
         let Some(pick) = add else { return };
         let Some(&si) = self.quick.results.get(pick.unwrap_or(0)) else {
@@ -2979,6 +3274,11 @@ impl Night {
             )
         });
         let mut action: Option<Deferred> = None;
+        // The open menu's songs: asked for by the menu a frame earlier.
+        let again: Option<(SingerId, Arc<Vec<Again>>)> = self.again_menu.take().and_then(|id| {
+            let name = self.show.singer(id)?.name.clone();
+            Some((id, self.sang_before(&name, index)))
+        });
         let photos: HashMap<SingerId, egui::TextureHandle> = sorted
             .iter()
             .filter_map(|&id| self.singer_photo(ui.ctx(), id).map(|t| (id, t)))
@@ -3099,6 +3399,31 @@ impl Night {
                         }));
                         ui.close();
                     }
+                    ui.menu_button("🔁 Sing it again", |ui| {
+                        let Some((_, songs)) = again.as_ref().filter(|a| a.0 == id) else {
+                            ui.ctx().request_repaint();
+                            self.again_menu = Some(id);
+                            ui.label("…");
+                            return;
+                        };
+                        self.again_menu = Some(id);
+                        if songs.is_empty() {
+                            ui.label("Nothing sung here yet.");
+                            return;
+                        }
+                        egui::ScrollArea::vertical().min_scrolled_height(360.0).max_height(360.0).show(ui, |ui| {
+                            ui.set_width(340.0);
+                            if let Some(a) = again_list(ui, songs) {
+                                let (a, name) = (a.clone(), s.name.clone());
+                                action = Some(Box::new(move |n: &mut Night| {
+                                    n.sing_again(&name, &a);
+                                }));
+                                ui.close();
+                            }
+                        });
+                    })
+                    .response
+                    .on_hover_text("The songs they've sung here, in the key they sang them in.");
                     ui.separator();
                     let now = s.celebrate;
                     for (c, label, hover) in [
@@ -3301,7 +3626,14 @@ impl Night {
         }
     }
 
-    fn dialogs(&mut self, ctx: &egui::Context) {
+    fn dialogs(&mut self, ctx: &egui::Context, index: &LibraryIndex) {
+        let mut win = std::mem::take(&mut self.people_win);
+        win.ui(ctx, self, index);
+        self.people_win = win;
+        let known = match &self.new_singer {
+            Some(d) if d.names.open => self.known_names(),
+            _ => Vec::new(),
+        };
         if let Some(d) = &mut self.rename {
             let mut close = false;
             let mut save = false;
@@ -3337,10 +3669,11 @@ impl Night {
                 .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
                 .show(ctx, |ui| {
                     ui.label(format!("{} - {}", d.song.title, d.song.artist));
-                    let r = ui.add_sized(
-                        [260.0, 22.0],
-                        egui::TextEdit::singleline(&mut d.name).hint_text("Singer's name"),
-                    );
+                    let id = egui::Id::unique("host_new_singer");
+                    let (r, picked) = name_box(ui, id, &mut d.name, &mut d.names, &known, 260.0);
+                    if picked {
+                        r.request_focus();
+                    }
                     if !d.focused {
                         r.request_focus();
                         d.focused = true;
@@ -3432,7 +3765,7 @@ fn note_label(ui: &mut egui::Ui, note: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -3461,7 +3794,7 @@ mod tests {
     use crate::host::library::tests::TempDir;
     use crate::host::library::SongFiles;
 
-    fn index_with(songs: &[(&str, &str, &Path)]) -> Arc<LibraryIndex> {
+    pub(crate) fn index_with(songs: &[(&str, &str, &Path)]) -> Arc<LibraryIndex> {
         Arc::new(LibraryIndex {
             songs: songs
                 .iter()
@@ -3904,6 +4237,8 @@ mod tests {
             n.queue_by_id(a, Path::new("/nope/a.mp4"), &idx);
         }
         n.start_next(&idx);
+        let up = crate::host::keyshift::Adjust { key: 2, tempo: 100 };
+        n.show.set_adjust(a, Path::new("/nope/a.mp4"), up);
         n.save_if_changed();
         n.tally.add(crate::host::reactions::Reaction::Fire);
         n.song_ended(&idx);
@@ -3924,6 +4259,70 @@ mod tests {
         // Nothing sung: nothing to keep.
         n.new_night();
         assert_eq!(recap::kept(&d.0).len(), 1);
+        // Tonight's song counts over all nights, until the recap goes.
+        assert_eq!(n.sung(&idx).get(0).times, 1);
+        std::fs::remove_dir_all(d.0.join("host-nights")).unwrap();
+        assert_eq!(n.sung(&idx).get(0).times, 1);
+        n.past_nights_changed();
+        assert_eq!(n.sung(&idx).get(0).times, 0);
+        // Ann is known from now on, also after a restart.
+        n.save_if_changed();
+        let mut n = Night::new(
+            Some(d.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        let known = n.known_people();
+        assert_eq!((known.len(), known[0].nights), (1, 1));
+        assert_eq!(
+            known[0].songs[0].id.as_deref(),
+            Some(Path::new("/nope/a.mp4"))
+        );
+        assert_eq!(n.known_names()[0].name, "Ann");
+        // Her song again, in her key, for the Ann of another night.
+        n.show.add_singer("ann").unwrap();
+        let songs = n.sang_before("ANN", &idx);
+        assert_eq!((songs.len(), songs[0].adjust.key), (1, 2));
+        n.sing_again("Ann", &songs[0]);
+        assert_eq!(n.show.singers().len(), 1);
+        let (ann, id) = (&n.show.singers()[0], Path::new("/nope/a.mp4"));
+        assert_eq!(ann.queue[0].song.id, id);
+        assert_eq!(n.show.adjust_for(ann.id, id).key, 2);
+        assert!(n.message.as_ref().unwrap().0.contains("key +2"));
+        // What her phone hears: she's from an earlier night. Popular here
+        // only if the host wants it.
+        n.phones_know(&idx);
+        assert!(n.phones.logic.earlier.contains("ann"));
+        assert!(n.phones.logic.popular_here.is_empty());
+        n.phone_prefs.popular_here = true;
+        n.phones_know(&idx);
+        assert_eq!(n.phones.logic.popular_here.len(), n.sung(&idx).songs);
+        // Somebody who only sings tonight isn't.
+        let zed = n.show.add_singer("Zed").unwrap();
+        n.queue_by_id(zed, Path::new("/nope/a.mp4"), &idx);
+        for _ in 0..2 {
+            n.start_next(&idx);
+            n.song_ended(&idx);
+        }
+        assert!(n.known_people().iter().any(|p| p.name == "Zed"));
+        n.phones_know(&idx);
+        assert!(!n.phones.logic.earlier.contains("zed"));
+        n.forget_person("Zed");
+        // Forgetting her takes the regular with that name too.
+        n.phones
+            .logic
+            .regulars
+            .keep("Ann", None, false, "2026-12-21");
+        n.phones
+            .logic
+            .regulars
+            .keep("Bo", None, false, "2026-12-21");
+        n.forget_person("Ann");
+        assert!(n.sang_before("Ann", &idx).is_empty());
+        let left: Vec<String> = n.known_people().into_iter().map(|p| p.name).collect();
+        assert_eq!(left, ["Bo"]);
+        n.forget_everyone();
+        assert!(n.known_people().is_empty());
     }
 
     #[test]

@@ -88,6 +88,11 @@ pub struct PhonePrefs {
     /// Phones show the songs popular tonight. Added in 0.4.4; off by
     /// default since 0.5.0.
     pub popular: bool,
+    /// Phones show the songs sung most here, over all nights. Added in
+    /// 0.5.3, like the next one.
+    pub popular_here: bool,
+    /// Guests can change their own name.
+    pub renames: bool,
     /// Guests can ask each other to sing a song together.
     pub duets: bool,
     /// Guests can cheer from their phones: reactions float up the sides of
@@ -234,6 +239,8 @@ impl Default for PhonePrefs {
             photos: true,
             lineup_songs: true,
             popular: false,
+            popular_here: false,
+            renames: true,
             duets: true,
             reactions: true,
             crowd_card: false,
@@ -488,8 +495,8 @@ impl HostSettings {
 
 /// "Turn off and remove Host data": deletes host mode's own files (song
 /// numbers, name fixes, library folder list, the night, phone keys, the
-/// song requests list, guests' photos and the regulars) and returns the settings to
-/// keep - off, with the prompt marked as shown so it doesn't pop up again.
+/// song requests list, guests' photos, the regulars and known singers) and
+/// returns the settings to keep - off, with the prompt marked as shown so it doesn't pop up again.
 /// Never touches the user's song files.
 pub fn remove_data(dir: Option<&Path>) -> HostSettings {
     if let Some(dir) = dir {
@@ -503,6 +510,7 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         let _ = std::fs::remove_file(dir.join(format!("{}.tmp", super::asks::ASKS_FILENAME)));
         super::photos::remove_all(dir);
         super::recap::remove_all(dir);
+        super::people::remove(dir);
         super::look::remove(dir);
         super::collage::remove_all(dir);
         super::loudness::remove(dir);
@@ -595,6 +603,8 @@ mod tests {
         let logo = d.file("host-screen-pictures/17.png", b"x");
         let volumes = d.0.join(crate::host::loudness::VOLUMES_FILENAME);
         std::fs::write(&volumes, "{}").unwrap();
+        let people = d.0.join(crate::host::people::PEOPLE_FILENAME);
+        std::fs::write(&people, "{}").unwrap();
         let night = crate::host::recap::Recap::default();
         crate::host::recap::keep(&d.0, &night, 1).unwrap();
         HostSettings {
@@ -617,6 +627,7 @@ mod tests {
         assert!(!picture.exists(), "and the singer screen's picture");
         assert!(!logo.exists(), "and the pictures on top");
         assert!(!volumes.exists(), "and songs' volumes");
+        assert!(!people.exists(), "and known singers");
         assert!(crate::host::recap::kept(&d.0).is_empty(), "and past nights");
         assert!(song.exists(), "song files are never touched");
         assert!(other.exists(), "editor files are never touched");

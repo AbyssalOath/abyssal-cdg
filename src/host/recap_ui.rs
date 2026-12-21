@@ -75,7 +75,7 @@ impl RecapWindow {
         self.open &= open;
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui, night: &Night, room: &str) {
+    fn contents(&mut self, ui: &mut egui::Ui, night: &mut Night, room: &str) {
         let now = super::night::unix_now();
         // Newest first: the show's own, then the ones kept.
         let mut nights: Vec<(Option<PathBuf>, Recap)> = night
@@ -127,6 +127,7 @@ impl RecapWindow {
                     .err()
                     .map(|e| format!("Couldn't delete it: {e}"));
                 self.past.retain(|(p, _)| p != path || p.exists());
+                night.past_nights_changed();
                 self.confirm_delete = false;
             }
             if ui.button("Cancel").clicked() {
@@ -615,6 +616,8 @@ mod tests {
                     completed: true,
                     cheers: [if cheers { (i as u32 * 7) % 40 } else { 0 }, 0, 0, 0, 0],
                     waited: Some(i as u32 * 60),
+                    id: None,
+                    adjust: Default::default(),
                 })
                 .collect(),
         }

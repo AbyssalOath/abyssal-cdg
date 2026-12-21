@@ -8,6 +8,7 @@
 //! first, one small file each in `host-nights/`.
 
 use super::asks::{AskBook, SongAsk};
+use super::keyshift::Adjust;
 use super::reactions::Tally;
 use super::rotation::{Played, SingerId, Who};
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 const NIGHTS_DIR: &str = "host-nights";
 /// No song for this long: the next one is another night.
-const GAP: u64 = 8 * 3600;
+pub(super) const GAP: u64 = 8 * 3600;
 /// A song that seems to have run longer than this was left open (the app
 /// closed in the middle of it).
 const LONGEST_SONG: u64 = 30 * 60;
@@ -47,6 +48,12 @@ pub struct RecapSong {
     /// How long they waited for it, in seconds.
     #[serde(default)]
     pub waited: Option<u32>,
+    /// The library's id for it, and the key and tempo it was sung in: for
+    /// `people.rs`, not kept with the recap.
+    #[serde(skip)]
+    pub id: Option<PathBuf>,
+    #[serde(skip)]
+    pub adjust: Adjust,
 }
 
 impl RecapSong {
@@ -125,6 +132,8 @@ pub fn nights(history: &[Played], name_of: impl Fn(SingerId) -> Option<String>) 
             completed: p.completed,
             cheers: p.cheers,
             waited: p.waited,
+            id: Some(p.song.id.clone()),
+            adjust: p.adjust.unwrap_or_default(),
         });
     }
     out

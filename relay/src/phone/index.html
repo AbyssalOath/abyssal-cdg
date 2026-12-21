@@ -40,6 +40,9 @@
       <p id="lib-status" class="hint"></p>
       <div id="browse" hidden>
         <button id="surprise" type="button" class="surprise"><span class="ic ic-dice" aria-hidden="true"></span>Surprise me</button>
+        <button id="again-open" type="button" class="starred-open" hidden></button>
+        <button id="before-ask" type="button" class="starred-open" hidden></button>
+        <button id="here-open" type="button" class="starred-open" hidden></button>
         <button id="popular-open" type="button" class="starred-open" hidden></button>
         <button id="starred-open" type="button" class="starred-open" hidden></button>
         <div id="letters" class="letters"></div>
@@ -88,7 +91,8 @@
     <div id="tab-me" class="tab" hidden>
       <p class="hint me-label">You're singing as</p>
       <p id="me-name" class="me-name"></p>
-      <p class="hint">The KJ calls out this name and shows it on the screen. To change it, ask the KJ.</p>
+      <p class="hint">The KJ calls out this name and shows it on the screen. <span id="me-ask">To change it, ask the KJ.</span></p>
+      <button id="me-change" type="button" class="wide" hidden>Change my name</button>
       <div id="photo-box" class="photo-box" hidden>
         <img id="photo-img" alt="Your photo" width="64" height="64" hidden>
         <div class="photo-text">
@@ -122,6 +126,7 @@
       <button id="kj-note-open" type="button" class="plain kj-note-open">+ Add a note for the KJ</button>
       <input id="kj-note" maxlength="80" placeholder="e.g. key down 2, or it's for Sarah's birthday" autocapitalize="sentences" enterkeyhint="done" hidden>
     </div>
+    <label id="sheet-key" class="toggle big-toggle" hidden><input type="checkbox" id="sheet-key-on"> <span id="sheet-key-text"></span></label>
     <button id="sheet-sing" class="primary big">Sing this</button>
     <button id="sheet-with" class="big with-open" hidden><span class="ic ic-duet" aria-hidden="true"></span>Sing with someone</button>
     <button id="sheet-again" class="big" hidden><span class="ic ic-dice" aria-hidden="true"></span>Another one</button>
@@ -129,6 +134,18 @@
     <button id="sheet-show">Show the KJ</button>
     <button id="sheet-cancel" class="plain">Back to the songs</button>
   </div>
+</div>
+<div id="name-sheet" class="sheet" hidden>
+  <form class="sheet-body" id="name-form" autocomplete="off">
+    <p id="name-title" class="sheet-title"></p>
+    <p id="name-hint" class="hint"></p>
+    <input id="name-new" maxlength="40" aria-label="Your name" autocapitalize="words" enterkeyhint="go">
+    <p id="name-error" class="error" role="alert" hidden></p>
+    <button type="submit" class="primary big">Call me this</button>
+    <div id="name-ideas" class="name-ideas"></div>
+    <button id="name-me" type="button" class="big" hidden></button>
+    <button id="name-cancel" type="button" class="plain">Back</button>
+  </form>
 </div>
 <div id="with-sheet" class="sheet" hidden>
   <div class="sheet-body">

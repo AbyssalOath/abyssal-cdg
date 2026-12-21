@@ -184,7 +184,8 @@ right.
    song.
 2. Find a song and right-click it for **🎤 Queue for…**, or drag it onto a
    singer. For a quick add, type the singer's name and a song number (or
-   search) in **Singer** and **Song**, and press Enter.
+   search) in **Singer** and **Song**, and press Enter. Names you know
+   come up as you type: click one, or press ↓ and Enter.
 3. Press **▶ Start next singer**.
 
 Each singer has their own queue. Right-click a singer or a song for more:
@@ -358,6 +359,58 @@ recap. Songs sung before 0.4.8 have no times or cheers.
 
 Recaps stay on your computer, singers' names included, also when you
 close the phone room and forget its guests.
+
+### Singers from earlier nights
+
+Everyone who has sung a song is remembered by name, with the songs they
+sang and the key and tempo they sang them in. **👥 Known singers**, above
+the singer list, shows them all: how many nights they've sung, how many
+different songs, and when they were last here. The names come up when you
+type one in **Singer**, or when you queue a song for a new singer. The
+first time, the list is filled from the recaps you already have (those
+don't say which key).
+
+**Sing it again** queues a song they sang before, in the key and tempo they
+last sang it in. The latest song comes first. You'll find it in three
+places:
+
+- In the **Song** box, while it's empty and there's a known singer in
+  **Singer**: their last 8 songs are listed under it.
+- Right-click a singer in the list → **🔁 Sing it again**: all their songs.
+- In **👥 Known singers**, click a name. If they aren't in tonight's list
+  yet, queuing a song adds them.
+
+A song that's no longer in your library is greyed out. If you moved the
+file, it's found again by its artist and title. Queue a song any other
+way and it plays in its original key, unless you changed it for them
+tonight.
+
+Singers are told apart by name only, and capitals don't matter. Two people
+called Ann count as one, so give one of them another name ("Ann K").
+
+- **Forget…** forgets one singer: their songs and keys, and their photo and
+  favorites if they're a regular from the phones. **Forget everyone…** does
+  that for all of them. Recaps of past nights still name them: delete those
+  in **📊 Recap**.
+- Untick **Remember who sings, from night to night** and nobody new is
+  added. Who's already listed stays until you forget them.
+
+The list stays on your computer. A guest's phone gets only their own songs
+from it, after they ask and you say it's them.
+
+### Popular here
+
+**🔥 Popular here**, next to the library's search box, shows only the songs
+that have been sung at your place, the most sung first. Search in it, or
+queue from it, as in the whole library. Click it again to go back.
+
+The **Sung** column in the library has the numbers. Point at one to see on
+how many nights, and how often tonight. A song stopped in its first minute
+doesn't count, and copies of a song count together.
+
+It's counted from tonight and the recaps of past nights, so deleting a
+recap in **📊 Recap** takes that night's songs off. Forgetting a singer
+doesn't: the count doesn't say who sang.
 
 ### Picking someone at random
 
@@ -677,6 +730,18 @@ On their phone, a guest:
 - can cheer for whoever is singing (not themselves), with five big
   buttons on the Line-up tab: **Clap**, **Fire**, **Love**, **Haha** and
   **Party** (see [Cheers](#cheers));
+- can change their name on the Me tab, a few times and then once every few
+  minutes. Their place in line and their songs stay. They can't take a
+  name somebody here has, and a name you gave them stays. Untick **Guests
+  can change their name** in Host settings → 📱 Phones to switch it off;
+- can get their songs from other nights: if someone with their name has
+  sung at your place before, there's a button **I've sung here before: get
+  my songs**. You're asked if it's them. After **✔ Same person**, their
+  phone lists the songs they sang (up to 50), and they can ask for one **like
+  last time**, in the same key and tempo;
+- can look at **Popular here**, the 20 songs sung most over all your
+  nights, if you tick **Show guests what's popular here, over all
+  nights**. It doesn't say who sang them;
 - can show you a big **Show the KJ** card with their name and next song;
 - can add a photo for the screen (if you allow it).
 
@@ -684,18 +749,22 @@ In the **📱 Phones** window:
 
 - **New guests wait for me to let them in** (off unless you tick it).
   - **Off**: everyone gets straight in. If the name is already taken (by
-    another guest, or a singer you added by hand), they join as **Ann 2**,
-    with none of Ann's songs, and you're asked "Ann 2 joined. Same person
-    as Ann?" **✔ Same person** makes that phone Ann's: her place in line,
-    songs, photo and favorites, plus anything added as Ann 2 meanwhile.
-    **✖ Someone else** leaves them as Ann 2. Check before you say yes:
-    anyone can type a name. This is what happens when a guest comes back on
-    a phone that has forgotten them (a private tab, a cleared browser).
+    another guest, or a singer you added by hand), their phone first asks
+    what to call them: they tap one of a few ideas ("DJ Ann", "Ann from
+    work") or type another name. If they really are that Ann, on a phone
+    that has forgotten them (a private tab, a cleared browser), they tap
+    **That's me!** They join as **Ann (new phone)**, with none of Ann's
+    songs, and you're asked if it's the same person. **✔ Same person**
+    makes that phone Ann's: her place in line, songs, photo and favorites,
+    plus anything added meanwhile. After **✖ Someone else** their phone
+    asks them for another name. Check before you say yes: anyone can tap
+    the button.
   - **On**: guests wait for **✔ Let in** or **✖ Turn away**, and the
     window says when the name belongs to someone already here. If you add a
     singer with that name while the phone is still waiting, the first
     **✔ Let in** only shows the warning, and a second click links them.
-    While a guest's phone is connected, nobody else can take their name.
+    While a guest's phone is connected, nobody else can take their name:
+    they're asked for another one.
     Unticking the setting lets in everyone who's waiting.
   - Either way, guests who need you also show at the top of the Host
     screen, so you don't have to open this window.
@@ -939,6 +1008,7 @@ editor's preferences:
 | `host-screen-picture.jpg` | The background picture you chose for the singer screen. |
 | `host-screen-pictures/` | The pictures you put on top of it. |
 | `host-nights/` | The recaps of past nights (one small file each): the songs, who sang them and the cheers. |
+| `host-people.json` | The singers you know from earlier nights: their names, the songs they sang, and in which key. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |
 | `host-photos/` | Guests' photos (one small file each), and your regulars' photos. |
 | `host-regulars.json` | Your regulars: the names you kept when closing a room, their favorite songs (by song number), and when they were last there. |

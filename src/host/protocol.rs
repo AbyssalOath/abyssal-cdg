@@ -36,7 +36,21 @@ pub enum FromPhone {
         token: Option<String>,
         #[serde(default)]
         name: Option<String>,
+        /// This page can ask for another name ([`ToPhone::NameInUse`]).
+        /// Added in 0.5.3, like `me`.
+        #[serde(default)]
+        pick: bool,
+        /// "That's me!": I'm the one who already has that name here.
+        #[serde(default)]
+        me: bool,
     },
+    /// Call me this from now on. Added in 0.5.3; the phone only sends it
+    /// when [`ToPhone::You`] says `rename`.
+    Rename { r: ReqId, name: String },
+    /// I've sung here on another night, under this name: may I have my
+    /// songs? The host is asked. Added in 0.5.3; the phone only sends it
+    /// when [`ToPhone::You`]'s `before` says `maybe`.
+    Before { r: ReqId },
     /// Queue a song (by its song number) for me. `note`: for the KJ
     /// ("key down 2"); added in 0.4.4, sent only when
     /// [`ToPhone::Rotation`] says `notes`. `with`: ask this guest (from
@@ -48,6 +62,10 @@ pub enum FromPhone {
         note: String,
         #[serde(default)]
         with: Option<u32>,
+        /// In the key and tempo I last sang it in ([`ToPhone::You`]'s
+        /// `again`). Added in 0.5.3.
+        #[serde(default)]
+        again: bool,
     },
     /// Ask a guest (from [`ToPhone::Guests`]) to sing one of my songs with
     /// me, in place of anyone asked or singing it with me before. `None`:
@@ -176,6 +194,35 @@ pub enum Why {
     TooManyInvites,
     /// Nobody is asking them to sing that song (any more).
     InviteGone,
+    /// Guests can't change their name (or the host chose this one's).
+    RenameOff,
+}
+
+/// Whether a guest can have the songs they sang on other nights. Added in
+/// 0.5.3.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Before {
+    /// Nobody by their name has sung here, or it's settled.
+    #[default]
+    No,
+    /// Someone by their name has: they can say it was them.
+    Maybe,
+    /// The host has been asked.
+    Asked,
+}
+
+fn is_no(b: &Before) -> bool {
+    *b == Before::No
+}
+
+/// A song a guest sang before. Added in 0.5.3.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SungBefore {
+    pub number: u32,
+    /// "key +2, tempo 95%", if it wasn't as it is.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub adjust: String,
 }
 
 /// A guest's photo, as their phone is told.
@@ -297,6 +344,15 @@ pub enum ToPhone {
         v: u32,
         why: Why,
     },
+    /// That name is somebody's here: what should we call you? Not joined
+    /// yet. Only sent to a page that said `pick`. Added in 0.5.3.
+    NameInUse {
+        name: String,
+        /// Names to offer, free just now.
+        ideas: Vec<String>,
+        /// They can say it's them ([`FromPhone::Hello`]'s `me`).
+        me: bool,
+    },
     /// The rotation, the same for every guest.
     Rotation {
         now: Option<NowSinging>,
@@ -329,6 +385,10 @@ pub enum ToPhone {
         /// Empty when the host turned it off. Added in 0.4.4.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         popular: Vec<u32>,
+        /// Popular here: the songs sung most over all nights, most first.
+        /// Empty when the host turned it off. Added in 0.5.3.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        popular_here: Vec<u32>,
         /// Guests can cheer ([`FromPhone::React`]) for this singer now.
         /// Added in 0.4.8.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -373,6 +433,18 @@ pub enum ToPhone {
         /// Others' songs in line that they're singing too.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         duets: Vec<DuetSong>,
+        /// They can change their name ([`FromPhone::Rename`]). Added in
+        /// 0.5.3, like all below.
+        #[serde(default, skip_serializing_if = "is_false")]
+        rename: bool,
+        /// They need another name: they aren't who they said they were.
+        #[serde(default, skip_serializing_if = "is_false")]
+        pick_name: bool,
+        #[serde(default, skip_serializing_if = "is_no")]
+        before: Before,
+        /// Songs they sang before, the latest first.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        again: Vec<SungBefore>,
     },
     /// The answer to a request.
     Ack {
@@ -552,7 +624,9 @@ mod tests {
             FromPhone::Hello {
                 v: 1,
                 token: None,
-                name: Some("Sam".into())
+                name: Some("Sam".into()),
+                pick: false,
+                me: false,
             }
         );
         let m: FromPhone = serde_json::from_str(r#"{"t":"queue","r":"a1","song":42}"#).unwrap();
@@ -563,6 +637,7 @@ mod tests {
                 song: 42,
                 note: String::new(),
                 with: None,
+                again: false,
             }
         );
         // With a note for the KJ (0.4.4).

@@ -297,11 +297,17 @@ fn door_rows(ui: &mut egui::Ui, night: &mut Night, max: usize, outs: &mut Vec<Ou
                 let one = q.known.len() == 1;
                 ui.strong(match &q.known[0] {
                     (Known::Regular, ..) => format!("{} joined. Is this your regular?", q.name),
+                    (Known::Past, n, _) if one => format!(
+                        "{} says they've sung here before. Same person as {n} from earlier nights?",
+                        q.name
+                    ),
                     (_, n, _) if one => format!("{} joined. Same person as {n}?", q.name),
                     _ => format!("{} joined. Same person as one of these?", q.name),
                 });
                 for (who, n, online) in &q.known {
-                    let label = if one {
+                    let label = if !one && *who == Known::Past {
+                        format!("✔ {n} from earlier nights")
+                    } else if one {
                         "✔ Same person".to_string()
                     } else {
                         format!("✔ {n}")
@@ -309,6 +315,9 @@ fn door_rows(ui: &mut egui::Ui, night: &mut Night, max: usize, outs: &mut Vec<Ou
                     let mut tip = match who {
                         Known::Regular => {
                             format!("Gives them the photo and favorites kept for {n}.")
+                        }
+                        Known::Past => {
+                            format!("Their phone lists the songs {n} sang here, with the keys.")
                         }
                         _ => format!(
                             "Gives this phone {n}'s place in line, songs, photo and favorites."
@@ -331,7 +340,11 @@ fn door_rows(ui: &mut egui::Ui, night: &mut Night, max: usize, outs: &mut Vec<Ou
                 }
                 if ui
                     .button("✖ Someone else")
-                    .on_hover_text(format!("They stay as {}.", q.name))
+                    .on_hover_text(if super::names::is_new_phone(&q.name) {
+                        "Their phone asks them for another name.".to_string()
+                    } else {
+                        format!("They stay as {}.", q.name)
+                    })
                     .clicked()
                 {
                     night.phones.logic.someone_else(q.guest);
@@ -1013,6 +1026,24 @@ impl PhonesWindow {
                 "A \"Popular tonight\" list at the top of the phones' Songs tab: the songs \
                  sung most tonight. Songs still waiting in line count too when the line-up \
                  shows what everyone is singing.",
+            );
+
+        ui.checkbox(
+            &mut prefs.popular_here,
+            "Show guests what's popular here, over all nights",
+        )
+        .on_hover_text(
+            "A \"Popular here\" list on the phones' Songs tab: the 20 songs sung most, counted \
+             from tonight and your past nights' recaps. It doesn't say who sang them.",
+        );
+
+        ui.add_space(8.0);
+        ui.strong("Names");
+        ui.checkbox(&mut prefs.renames, "Guests can change their name")
+            .on_hover_text(
+                "On their phone's Me tab. A name somebody here already has is refused, and a \
+                 name you gave someone stays. Someone who joins with a name that's taken is \
+                 always asked for another one first.",
             );
 
         ui.add_space(8.0);

@@ -337,3 +337,17 @@ body:has(.sheet:not([hidden])) .toast { top: calc(var(--head-h) + 12px); bottom:
 .invite-alert .up-ic { color: #ff9ad5; }
 .invite-who { font-size: 30px; overflow-wrap: anywhere; margin-bottom: 4px !important; }
 .invite-alert button:disabled { opacity: 1; }
+
+/* Choosing another name: ideas to tap, two to a row. */
+.name-ideas { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.name-ideas button { margin: 0; min-height: 58px; padding: 8px; font-weight: 600; overflow-wrap: anywhere; border-color: var(--accent); }
+#name-form { max-height: 100vh; max-height: 100dvh; overflow-y: auto; }
+#name-form button { margin-top: 0; }
+#name-title { overflow-wrap: anywhere; }
+#me-change { margin: 6px 0 4px; }
+
+/* Songs from other nights. */
+.starred-open .ic-mic, .artist-head .ic-mic, .starred-open .ic-list, .artist-head .ic-list {
+  color: var(--accent); width: 1em; height: 1em; vertical-align: -0.14em; margin-right: .3em; }
+.what .key { color: var(--good); font-size: 15px; }
+#sheet-key { margin: 0; }

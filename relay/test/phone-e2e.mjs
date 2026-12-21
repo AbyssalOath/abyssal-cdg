@@ -499,6 +499,23 @@ try {
   await bo.eval(`document.getElementById('join-name').value = 'Bo'`);
   await bo.click("#join-form button");
   await waitFor(async () => (await bo.text("lib-status")).includes("songs"), "Bo's song list");
+  // Bo sang here on another night: his songs, once the KJ says it's him.
+  await waitFor(() => bo.visible("before-ask"), "the songs-from-before button");
+  assert.ok(await bo.visible("here-open"));
+  await bo.shot("8-before.png");
+  await bo.click("#before-ask");
+  await waitFor(() => bo.eval(`document.getElementById('before-ask').disabled`), "waiting for the KJ");
+  await waitFor(() => bo.visible("again-open"), "Bo's songs from before", 8000);
+  assert.match(await bo.text("toast"), /The KJ said yes!/);
+  assert.equal(await bo.visible("before-ask"), false);
+  await bo.click("#again-open");
+  assert.match(await bo.text("browse-list"), /Africa\s*Toto\s*In key \+2/);
+  await bo.shot("8-again.png");
+  await bo.click("#artist-back");
+  await bo.click("#here-open");
+  assert.match(await bo.text("artist-name"), /Popular here/);
+  assert.match(await bo.text("browse-list"), /Hey Jude[\s\S]*Africa/);
+  await bo.click("#artist-back");
   current = zoe;
   await waitFor(async () => (await zoe.eval(`document.querySelectorAll('.with-row').length`)) === 3, "Sing with someone, on each song");
   // Zoë asks Bo to sing Hey Jude with her.
@@ -551,6 +568,7 @@ try {
   await waitFor(async () => (await bo.text("results")).includes("Africa"), "Bo finding Africa");
   await bo.click("#results li");
   assert.ok(await bo.visible("sheet-with"));
+  assert.equal(await bo.text("sheet-key-text"), "Like last time: key +2");
   await bo.shot("8e-sheet.png");
   await bo.click("#sheet-with");
   await bo.click("#with-list button");
@@ -567,17 +585,53 @@ try {
   await waitFor(async () => (await bo.text("mine")).match(/With Zoë/g)?.length === 1, "a solo again (and still in Hey Jude)");
   current = zoe;
 
-  // Another phone with Zoë's name gets in, as someone else.
+  // Another phone with Zoë's name is asked for another one, not numbered.
   const other = await phone("other");
   await other.go(link);
   await waitFor(() => other.visible("view-join"), "the second phone's join form");
   await other.eval(`document.getElementById('join-name').value = 'zoë'`);
   await other.click("#join-form button");
+  await waitFor(() => other.visible("name-sheet"), "the question what to call them");
+  assert.match(await other.text("name-title"), /already a singer called zoë/);
+  assert.match(await other.text("name-ideas"), /DJ zoë/);
+  await other.shot("9-name.png");
+  // Bo's is taken too; then back to the start.
+  await other.eval(`document.getElementById('name-new').value = 'bo'`);
+  await other.click("#name-form button[type=submit]");
+  await waitFor(() => other.visible("name-error"), "that one's taken too");
+  assert.equal(await other.text("name-me"), "That's me! I'm bo");
+  await other.click("#name-cancel");
+  assert.ok(await other.visible("view-join"));
+  // "That's me!": in, and the KJ is asked. They say no: a name, please.
+  await other.eval(`document.getElementById('join-name').value = 'zoë'`);
+  await other.click("#join-form button");
+  await waitFor(() => other.visible("name-me"), "That's me");
+  await other.click("#name-me");
   await waitFor(() => other.visible("view-app"), "the second phone joining");
-  assert.equal(await other.eval(`state.name`), "zoë 2");
-  assert.match(await other.text("toast"), /zoë is taken, so you're zoë 2 tonight/);
+  assert.equal(await other.eval(`state.name`), "zoë (new phone)");
+  assert.equal(await other.visible("name-sheet"), false);
+  assert.match(await other.text("toast"), /We asked the KJ/);
   assert.equal(await other.text("mine-count"), "");
-  await other.shot("9-numbered.png");
+  await waitFor(() => other.visible("name-sheet"), "the KJ's no", 8000);
+  await other.shot("9a-pick.png");
+  await other.eval(`[...document.querySelectorAll('#name-ideas button')].find((b) => b.textContent === 'DJ zoë').click()`);
+  await waitFor(async () => !(await other.visible("name-sheet")), "the name taken over");
+  assert.equal(await other.eval(`state.name`), "DJ zoë");
+  // Another name, from the Me tab. It's kept over a reload.
+  await other.click('#tabs button[data-tab="me"]');
+  await other.shot("9a-me.png");
+  await other.click("#me-change");
+  await other.eval(`document.getElementById('name-new').value = 'Bo'`);
+  await other.click("#name-form button[type=submit]");
+  await waitFor(() => other.visible("name-error"), "Bo's name refused");
+  await other.shot("9a-change.png");
+  await other.eval(`document.getElementById('name-new').value = 'Amy'`);
+  await other.click("#name-form button[type=submit]");
+  await waitFor(async () => (await other.text("me-name")) === "Amy", "Amy on the Me tab");
+  await other.eval(`window.beforeReload = true`);
+  await other.reload();
+  await waitFor(() => other.eval(`!window.beforeReload && document.readyState === "complete" && state.joined`), "back in as Amy");
+  assert.equal(await other.eval(`state.name`), "Amy");
   // What a phone shows while it waits for the KJ (with approval on).
   await other.eval(`state.pending = true; showView("app"); renderStatus()`);
   assert.equal(await other.text("status-text"), "Waiting for the KJ");
@@ -600,6 +654,7 @@ try {
   }
 
   for (const p of [zoe, bo, other]) assert.deepEqual(p.errors, [], p.name + " had page errors");
+  writeFileSync(resultFile + ".done", "");
   console.log("browser steps passed; waiting for the host's result…");
   const result = JSON.parse(await waitFor(() => existsSync(resultFile) && readFileSync(resultFile, "utf8"), "the host's result", 120000));
   const z = result.singers.find((s) => s.name === "Zoë");
@@ -608,8 +663,8 @@ try {
   assert.deepEqual(z.songs, [5, 4, 1]);
   assert.deepEqual(z.with, ["Bo", null, null]);
   const b = result.singers.find((s) => s.name === "Bo");
-  assert.deepEqual([b.songs, b.with], [[2], [null]]);
-  assert.deepEqual(result.guests, ["Zoë", "Bo", "zoë 2"]);
+  assert.deepEqual([b.songs, b.with, b.keys], [[2], [null], [2]]);
+  assert.deepEqual(result.guests, ["Zoë", "Bo", "Amy"]);
   assert.deepEqual(result.photos, ["Zoë"]);
   assert.deepEqual(result.stars, { "Zoë": [5] });
   assert.deepEqual(result.asks, [{ artist: "Toto", title: "Rosanna", note: "the live one", from: "Zoë" }]);
@@ -617,6 +672,7 @@ try {
   assert.deepEqual(result.cheers, [3, 0, 1, 0, 0]);
   console.log("PASS", JSON.stringify(result));
 } finally {
+  writeFileSync(resultFile + ".done", "");
   browser.close();
   proc.kill();
   await sleep(300);

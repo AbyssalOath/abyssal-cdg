@@ -7,6 +7,7 @@
 
 use super::library::NameOverride;
 use super::naming::NameOrder;
+use super::popular::Sung;
 use super::search::Query;
 use super::settings::SavedRoot;
 use super::worker::{LibraryIndex, Song, Status};
@@ -42,6 +43,8 @@ pub enum SortCol {
     Title,
     Format,
     Folder,
+    /// How often it's been sung here (sorted by [`LibraryView::show`]).
+    Sung,
 }
 
 struct EditDialog {
@@ -56,9 +59,12 @@ pub struct LibraryView {
     ascending: bool,
     /// Only songs that are in the library more than once.
     dups_only: bool,
-    /// (generation, query, sort, ascending, dups_only) the `rows` were
-    /// built for.
-    cache_key: Option<(u64, String, SortCol, bool, bool)>,
+    /// Popular here: only songs that have been sung. Has the sorting from
+    /// before, to go back to.
+    popular: Option<(SortCol, bool)>,
+    /// (generation, query, sort, ascending, dups_only, popular, the
+    /// [`Sung`]'s version) the `rows` were built for.
+    cache_key: Option<(u64, String, SortCol, bool, bool, bool, u64)>,
     /// Indexes into the snapshot's songs, filtered and sorted.
     rows: Vec<usize>,
     /// (generation, how many songs have copies).
@@ -73,6 +79,7 @@ impl Default for LibraryView {
             sort: SortCol::Artist,
             ascending: true,
             dups_only: false,
+            popular: None,
             cache_key: None,
             rows: Vec::new(),
             dup_count: (0, 0),
@@ -110,7 +117,7 @@ pub fn filter_sort(
         let b = Cow::Borrowed;
         match sort {
             SortCol::Number => (b(""), b(""), s.number),
-            SortCol::Artist => (b(&s.sort_artist), b(&s.sort_title), s.number),
+            SortCol::Artist | SortCol::Sung => (b(&s.sort_artist), b(&s.sort_title), s.number),
             SortCol::Title => (b(&s.sort_title), b(&s.sort_artist), s.number),
             SortCol::Format => (Cow::Owned(s.files.label()), b(&s.sort_artist), s.number),
             SortCol::Folder => (
@@ -176,6 +183,7 @@ pub fn status_text(index: &LibraryIndex, status: &Status, roots: usize) -> Strin
 }
 
 impl LibraryView {
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -184,6 +192,7 @@ impl LibraryView {
         roots: &[SavedRoot],
         singers: &[(super::rotation::SingerId, String)],
         projects: &[super::to_editor::KnownProject],
+        sung: &Sung,
     ) -> Vec<ViewAction> {
         let mut actions = Vec::new();
         if roots.is_empty() {
@@ -244,6 +253,23 @@ impl LibraryView {
                          copy that plays, a video before a zip before a CDG.",
                 );
             }
+            if sung.songs > 0 || self.popular.is_some() {
+                let mut on = self.popular.is_some();
+                let r = ui
+                    .toggle_value(&mut on, format!("🔥 Popular here ({})", sung.songs))
+                    .on_hover_text(
+                        "Only songs that have been sung here, on any night, the most sung \
+                         first. Counted from tonight and your past nights' recaps.",
+                    );
+                if r.changed() {
+                    if let Some(before) = self.popular.take() {
+                        (self.sort, self.ascending) = before;
+                    } else {
+                        self.popular = Some((self.sort, self.ascending));
+                        (self.sort, self.ascending) = (SortCol::Sung, false);
+                    }
+                }
+            }
             ui.separator();
             if ui
                 .button("📚 Songbook…")
@@ -260,9 +286,20 @@ impl LibraryView {
             self.sort,
             self.ascending,
             self.dups_only,
+            self.popular.is_some(),
+            sung.version,
         );
         if self.cache_key.as_ref() != Some(&key) {
-            self.rows = filter_sort(index, &self.query, self.sort, self.ascending);
+            let by_sung = self.sort == SortCol::Sung;
+            self.rows = filter_sort(index, &self.query, self.sort, self.ascending || by_sung);
+            if self.popular.is_some() {
+                self.rows.retain(|&i| sung.get(i).times > 0);
+            }
+            if by_sung && self.ascending {
+                self.rows.sort_by_key(|&i| sung.get(i));
+            } else if by_sung {
+                self.rows.sort_by_key(|&i| std::cmp::Reverse(sung.get(i)));
+            }
             if self.dups_only {
                 self.rows.retain(|&i| index.songs[i].copies > 1);
             }
@@ -277,7 +314,7 @@ impl LibraryView {
             .small()
             .weak(),
         );
-        self.table(ui, index, singers, projects, &mut actions);
+        self.table(ui, index, singers, projects, sung, &mut actions);
         self.edit_dialog(ui.ctx(), &mut actions);
         actions
     }
@@ -434,6 +471,7 @@ impl LibraryView {
         index: &LibraryIndex,
         singers: &[(super::rotation::SingerId, String)],
         projects: &[super::to_editor::KnownProject],
+        sung: &Sung,
         actions: &mut Vec<ViewAction>,
     ) {
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
@@ -447,6 +485,7 @@ impl LibraryView {
             .column(Column::exact(56.0))
             .column(Column::initial(220.0).at_least(80.0).clip(true))
             .column(Column::initial(300.0).at_least(80.0).clip(true))
+            .column(Column::exact(56.0))
             .column(Column::initial(110.0).at_least(60.0).clip(true))
             .column(Column::remainder().at_least(80.0).clip(true))
             .header(row_h, |mut header| {
@@ -454,6 +493,7 @@ impl LibraryView {
                     (SortCol::Number, "#"),
                     (SortCol::Artist, "Artist"),
                     (SortCol::Title, "Title"),
+                    (SortCol::Sung, "Sung"),
                     (SortCol::Format, "Format"),
                     (SortCol::Folder, "Folder"),
                 ] {
@@ -483,7 +523,8 @@ impl LibraryView {
             })
             .body(|body| {
                 body.rows(row_h, self.rows.len(), |mut row| {
-                    let song = &index.songs[self.rows[row.index()]];
+                    let row_index = row.index();
+                    let song = &index.songs[self.rows[row_index]];
                     let weak = !song.files.playable();
                     // Not selectable: selectable text takes clicks, so
                     // right-clicking a song's name wouldn't open its menu.
@@ -529,6 +570,14 @@ impl LibraryView {
                             .on_hover_text(hover);
                         }
                     });
+                    row.col(|ui| {
+                        let count = sung.get(self.rows[row_index]);
+                        if count.times > 0 {
+                            let text = egui::RichText::new(count.times.to_string());
+                            ui.add(egui::Label::new(text).selectable(false))
+                                .on_hover_text(count.text());
+                        }
+                    });
                     row.col(|ui| cell(ui, &song.files.label()));
                     row.col(|ui| cell(ui, &song.folder_label));
                     let r = row.response();
@@ -550,7 +599,8 @@ impl LibraryView {
                 self.ascending = !self.ascending;
             } else {
                 self.sort = col;
-                self.ascending = true;
+                // The most sung first.
+                self.ascending = col != SortCol::Sung;
             }
         }
     }
@@ -818,7 +868,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                let _ = view.show(ui, &ix, &st, &[], &[], &[]);
+                let _ = view.show(ui, &ix, &st, &[], &[], &[], &Default::default());
             });
             out.textures_delta.clear();
             out

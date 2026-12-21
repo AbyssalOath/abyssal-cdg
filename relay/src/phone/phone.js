@@ -248,6 +248,10 @@ const state = {
   // Let in at least once; when the connection went (0: it's fine); whether
   // this server answers pings.
   wasIn: false, lostAt: 0, pongs: false,
+  // They said the name they gave is theirs ("That's me!").
+  me: false,
+  // The KJ is being asked for this guest's songs from other nights.
+  askedBefore: false,
 };
 
 // How long to wait: for a connection to open; for a "ping" to be answered;
@@ -410,8 +414,14 @@ async function onRelay(text) {
 
 function hello() {
   if (saved.token) send({ t: "hello", v: PROTOCOL, token: saved.token });
-  else if (state.name) send({ t: "hello", v: PROTOCOL, name: state.name });
+  else if (state.name) helloAs(state.name);
   else showView("join");
+}
+// A new guest. `pick`: this page can ask for another name if that one is
+// taken ("name-in-use"); `me`: they said that's them. (An older app gives
+// them a number instead.)
+function helloAs(name) {
+  send({ t: "hello", v: PROTOCOL, name, pick: true, me: state.me || undefined });
 }
 
 function askLibrary() {
@@ -424,8 +434,12 @@ async function onApp(m) {
       if (m.token) { saved.token = m.token; }
       // Someone here already has that name: they were given a number.
       if (m.token && state.name && m.name.startsWith(state.name + " ")) {
-        toast(state.name + " is taken, so you're " + m.name + " tonight.", 8000);
+        toast(state.me
+          ? "You're in! We asked the KJ if you're really " + state.name + "."
+          : state.name + " is taken, so you're " + m.name + " tonight.", 8000);
       }
+      state.me = false;
+      if (naming === "join") closeNaming();
       saved.name = state.name = m.name;
       saveSaved();
       state.joined = true;
@@ -437,6 +451,9 @@ async function onApp(m) {
       renderStatus();
       if (!library.songs.length || !state.askedLibrary) { state.askedLibrary = true; askLibrary(); }
       flushOutbox();
+      break;
+    case "name-in-use":
+      nameInUse(m);
       break;
     case "refused":
       onRefused(m.why);
@@ -460,7 +477,14 @@ async function onApp(m) {
       break;
     case "you":
       duetNews(state.you, m);
+      // (The KJ's yes comes a moment before the songs do.)
+      if (m.before === "asked") state.askedBefore = true;
+      if (state.askedBefore && (m.again || []).length) {
+        state.askedBefore = false;
+        toast("The KJ said yes! Your songs from before are under Songs.", 6000);
+      }
       state.you = m;
+      renderNaming();
       undoNow();
       checkAdded();
       checkInvites();
@@ -506,7 +530,7 @@ function onRefused(why) {
       // The room was reopened (or our token is from another night): join again.
       delete saved.token;
       saveSaved();
-      if (state.name) send({ t: "hello", v: PROTOCOL, name: state.name });
+      if (state.name) helloAs(state.name);
       else showView("join");
       return;
     case "name-taken":
@@ -560,6 +584,8 @@ function onAck(m) {
   // Refused after "Oops": nothing to take off.
   if (m.r === undoReq) { if (!m.ok) undoSong = null; undoReq = null; }
   if (req.t === "queue" && doneAck(m)) { /* shown on the sheet */ }
+  else if (req.t === "rename") renameAck(m, req);
+  else if (req.t === "before") toast(m.ok ? "We asked the KJ. Your songs show up here when they say yes." : "That didn't work. Ask the KJ.", 6000);
   else if (!m.ok) toast(WHY_TEXT[m.why] || "The KJ's app said no to that.");
   else if (req.t === "queue") toast(m.why ? "Added to your songs. " + WHY_TEXT[m.why] : "Added to your songs.");
   else if (req.t === "duet") toast(req.with ? "We asked " + guestName(req.with) + "." : "OK, it's just you on that one.");
@@ -741,20 +767,51 @@ let browseView = "";
 // The starred list, shown like an artist's songs (no artist's key can be
 // this: keys are folded to letters and digits).
 const STARRED = "★";
-// Popular tonight, shown the same way.
+// Popular tonight, popular here (over all nights) and the songs this guest
+// sang before, shown the same way.
 const POPULAR = "🔥";
+const HERE = "🏠";
+const AGAIN = "🎤";
+function hereSongs() {
+  const r = state.rotation;
+  return ((r && r.popular_here) || []).map((n) => library.byNum.get(n)).filter(Boolean);
+}
+function againSongs() {
+  return ((state.you && state.you.again) || []).map((x) => library.byNum.get(x.number)).filter(Boolean);
+}
+// The key they last sang a song in, if it wasn't the song's own.
+function againKey(n) {
+  const x = ((state.you && state.you.again) || []).find((y) => y.number === n);
+  return (x && x.adjust) || "";
+}
+const LISTS = {
+  [STARRED]: {
+    songs: () => starredSongs(), icon: () => starIcon(true), title: "My favorite songs",
+    some: (n) => count(n, "song"), none: "None yet. Tap a song, then Add to my favorites.",
+  },
+  [POPULAR]: {
+    songs: popularSongs, icon: () => icon("fire"), title: "Popular tonight",
+    some: () => "What people are singing tonight, most popular first.", none: "Nothing yet tonight. Be the first!",
+  },
+  [HERE]: {
+    songs: hereSongs, icon: () => icon("list"), title: "Popular here",
+    some: () => "The songs sung most here, over all nights.", none: "Nothing yet.",
+  },
+  [AGAIN]: {
+    songs: againSongs, icon: () => icon("mic"), title: "Songs I sang before",
+    some: () => "The latest first. Tap one to sing it again.", none: "Nothing yet.",
+  },
+};
 function popularSongs() {
   const r = state.rotation;
   return ((r && r.popular) || []).map((n) => library.byNum.get(n)).filter(Boolean);
 }
 function renderBrowse() {
   const groups = library.groups;
-  const starredView = browse.artist === STARRED;
-  const popularView = browse.artist === POPULAR;
-  const listView = starredView || popularView;
+  const listView = browse.artist !== null && LISTS[browse.artist];
   const artist = browse.artist !== null && !listView ? groups.byKey.get(browse.artist) : null;
   if (!artist && !listView) browse.artist = null; // gone after the list changed
-  const inList = !!artist || listView;
+  const inList = !!artist || !!listView;
   if (inList) showRail(false);
   $("letters").hidden = inList;
   $("artist-head").hidden = !inList;
@@ -765,6 +822,17 @@ function renderBrowse() {
   const popular = popularSongs();
   $("popular-open").hidden = inList || !popular.length;
   $("popular-open").replaceChildren(icon("fire"), "Popular tonight (" + popular.length + ")");
+  const here = hereSongs();
+  $("here-open").hidden = inList || !here.length;
+  $("here-open").replaceChildren(icon("list"), "Popular here (" + here.length + ")");
+  const again = againSongs();
+  $("again-open").hidden = inList || !again.length;
+  $("again-open").replaceChildren(icon("mic"), "Songs I sang before (" + again.length + ")");
+  const before = state.you && state.you.before;
+  const askedNow = before === "asked" || saved.outbox.some((m) => m.t === "before");
+  $("before-ask").hidden = inList || !state.joined || !(before === "maybe" || askedNow);
+  $("before-ask").disabled = askedNow;
+  $("before-ask").replaceChildren(icon("mic"), askedNow ? "Waiting for the KJ to find your songs…" : "I've sung here before: get my songs");
   $("surprise").hidden = inList;
   const list = $("browse-list");
   // The artists (all, or one letter's) depend only on the song list and
@@ -776,22 +844,15 @@ function renderBrowse() {
   const y = window.scrollY;
   list.replaceChildren();
   if (listView) {
-    const songs = starredView ? starred : popularSongs();
-    if (starredView) {
-      $("artist-name").replaceChildren(starIcon(true), "My favorite songs");
-      $("artist-count").textContent = starred.length
-        ? count(starred.length, "song")
-        : "None yet. Tap a song, then Add to my favorites.";
-    } else {
-      $("artist-name").replaceChildren(icon("fire"), "Popular tonight");
-      $("artist-count").textContent = songs.length
-        ? "What people are singing tonight, most popular first."
-        : "Nothing yet tonight. Be the first!";
-    }
+    const songs = listView.songs();
+    $("artist-name").replaceChildren(listView.icon(), listView.title);
+    $("artist-count").textContent = songs.length ? listView.some(songs.length) : listView.none;
     const mine = mineNumbers();
     const stars = new Set(starredList());
     for (const s of songs) {
       const li = songRow(s.n, s.t, s.a);
+      const key = browse.artist === AGAIN && againKey(s.n);
+      if (key) li.querySelector(".what").append(el("div", "key", "In " + key));
       li.classList.add("song");
       markSong(li, s, mine, stars);
       li.addEventListener("click", () => openSheet(s));
@@ -986,6 +1047,12 @@ function closeArtist() {
 }
 $("starred-open").addEventListener("click", () => openArtist(STARRED));
 $("popular-open").addEventListener("click", () => openArtist(POPULAR));
+$("here-open").addEventListener("click", () => openArtist(HERE));
+$("again-open").addEventListener("click", () => openArtist(AGAIN));
+$("before-ask").addEventListener("click", () => {
+  request({ t: "before" });
+  renderBrowse();
+});
 function icon(name) {
   const i = el("span", "ic ic-" + name);
   i.setAttribute("aria-hidden", "true");
@@ -1627,6 +1694,10 @@ function openSheet(s, surprise) {
   note.textContent = mine ? "It's already in your list." : (!state.joined ? "Join first to request songs." : "");
   note.hidden = !note.textContent;
   $("sheet-sing").disabled = mine;
+  const key = againKey(s.n);
+  $("sheet-key").hidden = !key || mine;
+  $("sheet-key-on").checked = !!key;
+  $("sheet-key-text").textContent = "Like last time: " + key;
   renderSheetWith();
   renderSheetStar();
   $("sheet").hidden = false;
@@ -1680,6 +1751,7 @@ function singSheet(withId) {
   const note = $("kj-note").value.trim();
   if (note && !$("kj-note-box").hidden) msg.note = note;
   if (withId) msg.with = withId;
+  if (againKey(song.n) && $("sheet-key-on").checked) msg.again = true;
   const r = request(msg);
   closeSheet();
   openDone(song, r, withId ? guestName(withId) : "");
@@ -1887,13 +1959,124 @@ function toast(t, ms = 3500) {
   toastTimer = setTimeout(() => { e.hidden = true; }, ms);
 }
 
+// ---- choosing another name ----------------------------------------------------------
+//
+// Nobody is made "Amy 2": if the name is taken, the guest is asked what to
+// call them, or says they're that Amy (a phone that forgot them; the KJ is
+// asked). The same sheet changes a name later, from the Me tab.
+
+// "join" (not in yet), "pick" (the KJ said they're not who they said),
+// "change", or null: closed.
+let naming = null;
+let pickLater = false;
+function openNaming(mode, name, ideas, me) {
+  const fresh = naming !== mode;
+  naming = mode;
+  const change = mode === "change";
+  $("name-title").textContent = change ? "Change your name" : "There's already a singer called " + name + "!";
+  $("name-hint").textContent = change
+    ? "The KJ calls it out and shows it on the screen."
+    : "What should we call you? Tap one, or type your own.";
+  if (fresh) $("name-new").value = change ? name : "";
+  $("name-new").placeholder = change ? "" : name + " B";
+  nameError(!fresh && mode === "join" ? "That one's taken too." : "");
+  $("name-ideas").replaceChildren(...ideas.map((idea) => {
+    const b = el("button", "", idea);
+    b.type = "button";
+    b.addEventListener("click", () => chooseName(idea));
+    return b;
+  }));
+  $("name-me").hidden = !me;
+  $("name-me").textContent = "That's me! I'm " + name;
+  $("name-cancel").textContent = mode === "pick" ? "Later" : "Back";
+  $("name-sheet").hidden = false;
+  if (change) $("name-new").focus();
+}
+function closeNaming() { $("name-sheet").hidden = true; naming = null; }
+function nameError(t) {
+  $("name-error").textContent = t;
+  $("name-error").hidden = !t;
+}
+// The app says the name they gave is somebody's.
+function nameInUse(m) {
+  delete saved.token;
+  saveSaved();
+  state.me = false;
+  state.joined = false;
+  // Joined before the app could be reached: they can keep looking at songs.
+  if (!saved.name) showView("join");
+  openNaming("join", m.name, m.ideas || [], !!m.me);
+}
+function chooseName(name) {
+  name = name.trim();
+  if (!name) return nameError("Please type a name.");
+  if (naming === "join") {
+    state.me = false;
+    state.name = name;
+    if (state.connected && state.hostOnline) helloAs(name);
+    else nameError("Not connected right now. Hang on, we'll keep trying.");
+    return;
+  }
+  if (name === state.name) return closeNaming();
+  if (!canRequest()) return nameError("Not connected right now. Try again in a moment.");
+  request({ t: "rename", name });
+}
+function renameAck(m, req) {
+  if (m.ok) {
+    if (naming) closeNaming();
+    toast("You're " + req.name + " now.");
+    return;
+  }
+  const why = {
+    "name-taken": "Someone already has that name. Try another one.",
+    "bad-name": "That name doesn't work. Try another one.",
+    slow: "You've changed it a few times already. Try again in a few minutes.",
+    "rename-off": "The KJ is keeping your name as it is. Ask them to change it.",
+  }[m.why] || "That didn't work. Ask the KJ.";
+  if (naming) nameError(why);
+  else toast(why);
+}
+function renderNaming() {
+  const you = state.you;
+  $("me-change").hidden = !(you && you.rename);
+  $("me-ask").hidden = !!(you && you.rename);
+  if (!you || !you.pick_name) {
+    pickLater = false;
+    if (naming === "pick") closeNaming();
+  } else if (!naming && !pickLater) {
+    const name = you.name.replace(/ \(new phone\).*$/, "");
+    openNaming("pick", name, ["Superstar " + name, "DJ " + name, name + " the Great", name + " from work"], false);
+  }
+}
+$("me-change").addEventListener("click", () => openNaming("change", state.name, [], false));
+$("name-me").addEventListener("click", () => {
+  state.me = true;
+  // (Another name may have been tried since.)
+  state.name = $("name-me").textContent.replace("That's me! I'm ", "");
+  if (state.connected && state.hostOnline) helloAs(state.name);
+  else nameError("Not connected right now. Hang on, we'll keep trying.");
+});
+$("name-cancel").addEventListener("click", () => {
+  if (naming === "pick") pickLater = true;
+  if (naming === "join") {
+    $("join-name").value = "";
+    state.name = "";
+    delete saved.name;
+    saveSaved();
+    showView("join");
+  }
+  closeNaming();
+});
+$("name-form").addEventListener("submit", (e) => { e.preventDefault(); chooseName($("name-new").value); });
+
 $("join-form").addEventListener("submit", (e) => {
   e.preventDefault();
   const name = $("join-name").value.trim();
   if (!name) return joinError("Please type a name.");
   $("join-error").hidden = true;
   state.name = name;
-  if (state.connected && state.hostOnline) send({ t: "hello", v: PROTOCOL, name });
+  state.me = false;
+  if (state.connected && state.hostOnline) helloAs(name);
   else {
     // Browse meanwhile; we'll join when the KJ's app is reachable.
     saved.name = name;

@@ -138,6 +138,11 @@ what a "vulnerability" can mean here.
     1,000). The host's own request page is the only link the desktop sends phones:
     it must be an `http`/`https` address with no spaces or HTML characters, is
     checked again on the phone, and opens in a new tab with `noopener`.
+  - *Guests' names and earlier songs.* A guest who changes their name, or types a
+    known singer's, gets nothing of that person's until the host says it's them: not
+    their songs from other nights, their favorites or their photo. A phone can tell
+    from the button offered that someone with the name it typed has sung there
+    before, and nothing more. A way around the host's answer is in scope.
   - *Guests' photos.* A photo from a phone is untrusted input: the desktop takes
     only a JPEG of at most 8 KB and at most 1024 pixels a side, decodes it with
     memory limits (`host/photos.rs`) and keeps only its own freshly encoded

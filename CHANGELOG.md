@@ -7,6 +7,47 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-21
+
+### Added
+- Host mode: singers are remembered from night to night. As you type a name
+  in **Singer**, the ones you know come up under it: click one, or press ↓
+  and Enter. **👥 Known singers** lists everyone who has sung, how many
+  nights they've been here and when they were last here. It starts with
+  the singers in the recaps you already have.
+- Host mode: **sing it again**. The songs someone sang before are one
+  click away, in the key and tempo they last sang them in: under the
+  **Song** box when you've picked a known singer, in **🔁 Sing it again**
+  when you right-click a singer, and in **👥 Known singers**. Keys are
+  remembered from this version on; older recaps don't have them.
+- Host mode: **🔥 Popular here**, above the library, shows the songs that
+  have been sung at your place, the most sung first, over tonight and all
+  your past nights. The library list also has a **Sung** column.
+- You can forget one singer or everyone, or switch remembering off, in the
+  same window. The list stays on your computer, and **Turn off and remove
+  Host data…** deletes it.
+- Phones: guests can change their own name, on the **Me** tab. The line-up
+  and the screen follow, and their place and songs stay. A name somebody
+  here already has is refused, and a name you gave someone stays. You can
+  switch it off (Host settings → 📱 Phones → **Guests can change their name**).
+- Phones: a guest who sang at your place on another night can tap **I've
+  sung here before: get my songs**. You're asked if it's them. If you say
+  yes, their phone lists the songs they sang, and can ask for them in the
+  key and tempo of last time.
+- Phones: **Popular here**, the 20 songs sung most over all your nights, on
+  the Songs tab. Off unless you tick it (**Show guests what's popular here,
+  over all nights**).
+
+### Changed
+- Phones: nobody is called "Ann 2" any more. If a guest's name is taken,
+  their phone asks what to call them before they're in, with a few ideas
+  to tap ("DJ Ann", "Ann from work"). If it's the same Ann on a phone that
+  forgot them, they tap **That's me!** and you're asked, as before.
+
+If you use your own Cloudflare relay, press **Update the relay** in the
+📱 Phones window once to give your guests the new page. Until you do, the old
+page keeps working, and a taken name still gets a number.
+
 ## [0.5.2] - 2026-12-21
 
 ### Added

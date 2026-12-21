@@ -295,6 +295,9 @@ pub struct Played {
     /// The crowd's cheers for it, in `Reaction::ALL`'s order.
     #[serde(default)]
     pub cheers: [u32; 5],
+    /// The key and tempo it was sung in. Added in 0.5.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adjust: Option<Adjust>,
 }
 
 /// Who sings what, upcoming.
@@ -521,6 +524,11 @@ impl Show {
         if let Some(p) = recent.find(|p| p.started == started) {
             p.cheers = cheers;
         }
+    }
+
+    /// Goes up with every change to singers, queues or history.
+    pub fn clock(&self) -> u64 {
+        self.clock
     }
 
     pub fn history(&self) -> &[Played] {
@@ -847,6 +855,17 @@ impl Show {
             .unwrap_or_default()
     }
 
+    /// Songs sung before 0.5.3 didn't note their key and tempo: the ones
+    /// remembered for their singers.
+    pub fn fill_in_adjusts(&mut self) {
+        for i in 0..self.history.len() {
+            let p = &self.history[i];
+            if p.adjust.is_none() {
+                self.history[i].adjust = Some(self.adjust_for(p.singer, &p.song.id));
+            }
+        }
+    }
+
     /// Remembers the key and tempo `singer` sings `song` in, for the rest
     /// of the night (and the next time the show is reopened).
     pub fn set_adjust(&mut self, singer: SingerId, song: &Path, adjust: Adjust) {
@@ -1133,6 +1152,7 @@ impl Show {
     /// tonight's history.
     pub fn finish_current(&mut self, completed: bool) -> Option<Played> {
         let c = self.current.take()?;
+        let adjust = self.adjust_for(c.singer, &c.entry.song.id);
         let played = Played {
             singer: c.singer,
             singer_name: self.names(c.singer, c.partner),
@@ -1153,6 +1173,7 @@ impl Show {
             waited: (c.at > 0 && c.entry.waiting_since > 0)
                 .then(|| c.at.saturating_sub(c.entry.waiting_since) as u32),
             cheers: [0; 5],
+            adjust: Some(adjust),
         };
         // Their next songs' waits start now.
         for id in [Some(c.singer), c.partner].into_iter().flatten() {

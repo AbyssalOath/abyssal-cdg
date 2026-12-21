@@ -125,7 +125,10 @@ once you know your way around.
   to your own request page), and their phone tells them when you've
   added it; they can keep a list of favorite songs, and add a photo
   for the screen when they're up. Keep your regulars between nights,
-  photos and stars included (on your computer only).
+  photos and stars included (on your computer only). Everyone who has
+  sung is remembered by name, so the next time it comes up as you type,
+  with the songs they sang and their keys. A guest whose name is taken
+  chooses another on their phone.
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
 **[HOST_MODE.md](HOST_MODE.md)**), and the newest
