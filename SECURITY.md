@@ -52,7 +52,8 @@ what a "vulnerability" can mean here.
   TOCTOU on the temp-file rename, or - specific to openh264's `.bz2` download - a
   decompression-bomb/malformed-archive issue in the `bzip2-rs` decoder) - this is real
   network code in this app's own dependency tree (see the note below). Every download
-  (openh264, both MDX vocal-isolation models, all 9 forced-alignment models) is over
+  (openh264, both MDX vocal-isolation models, all 9 forced-alignment models, the
+  Whisper model's 5 files for 📝 Write out the words) is over
   HTTPS and checked against a hash pinned in this app's own source right after
   downloading, before the file is ever loaded/`dlopen`'d - a mismatch deletes the file
   rather than caching it, so a compromised/MITM'd/tricked-CDN download can't silently
@@ -63,7 +64,9 @@ what a "vulnerability" can mean here.
   removal's model, `ffmpeg`, and openh264, this path is only a dev-build fallback (a
   packaged release bundles all three); for auto-align it's the *normal* path even in a
   packaged release, since the 9 alignment models (~1.2GB each) aren't bundled - only
-  the language actually selected downloads, on first use. `onnxrt.rs` (the ONNX
+  the language actually selected downloads, on first use - and the same for the
+  Whisper model (~870MB, `write_out.rs`), only when 📝 Write out the words is first
+  started (or 📂 Whole folder first needs to write a song's words out). `onnxrt.rs` (the ONNX
   Runtime library itself) and `ffmpeg_path.rs`'s `ffmpeg` binary specifically (as
   opposed to openh264) deliberately do *not* auto-download - see the note below.
 - Path traversal via a shared `.abyzl` project file's `title` field (or its audio
@@ -255,9 +258,13 @@ security issue):**
   vocal-isolation model, ~65MB - see mdx.rs's `MdxModel` docs) behaves the same way as
   the language models, not InstHq3: it downloads on first use in every build,
   packaged or not, only if a user actually picks it from auto-align's "Vocal model"
-  dropdown. Either way, downloads land in a per-user cache directory and are reused
-  after that. Every one of these URLs is HTTPS, and every downloaded file (openh264
-  plus all 11 ML models) is checked against a SHA-256 hash pinned in this app's own
+  dropdown. The Whisper model for **📝 Write out the words** (`write_out.rs`: 5 files
+  from `huggingface.co/onnx-community/whisper-large-v3-turbo`, the URL pinned to one
+  commit, ~870MB) is the same again: downloaded the first time someone presses Start
+  in that window, never otherwise. Its two `.json` files (settings and word list) are
+  read as data only. Either way, downloads land in a per-user cache directory and are
+  reused after that. Every one of these URLs is HTTPS, and every downloaded file
+  (openh264, all 11 ML models and the Whisper model's 5 files) is checked against a SHA-256 hash pinned in this app's own
   source (`model_assets::verify_sha256`) before it's trusted - a mismatch deletes the
   file instead of caching it. The one exception to "fixed URLs only" is Host mode's
   phone requests (off until the host opens a phone room; see Scope above): a
@@ -271,7 +278,18 @@ security issue):**
   version, ID or other data. Only the version number (digits only) and
   whether the expected file name is there are used from the answer; the links it opens
   in the browser are built in the app, never taken from the answer, and nothing is
-  downloaded or run by the app. If a future change adds
+  downloaded or run by the app. And **🔎 Find the lyrics** (`lyrics_find.rs`),
+  only when the user presses Search: one HTTPS `GET` to `lrclib.net` (two when
+  the first finds nothing) with the artist and title they typed, and a
+  `User-Agent` with the app's name, version and project page, as LRCLIB asks
+  apps to. Nothing else about the user or their files. The answer (at most 4
+  MB) is read as JSON, shown as text, and only put in the lyrics when the
+  user picks it; a "too many requests" answer is obeyed (the button waits as
+  long as LRCLIB says). **📂 Whole folder** (`hands_off.rs`) does the same
+  search for each song without lyrics beside it, only if its "Look them up
+  online" box is ticked, with the artist and title from the song's file
+  name; it waits half a second between songs and obeys "too many requests"
+  once before giving up on that song. If a future change adds
   network access anywhere else, it should be called out
   explicitly in the changelog and this file updated accordingly.
 - The ONNX Runtime shared library itself (distinct from either ML model file) is
@@ -317,6 +335,22 @@ security issue):**
   by running the app. This
   is in addition to the throwaway temp files/directories `video.rs`/`vocals.rs` create
   for an in-progress operation and delete afterward.
+- **Opening karaoke files from the system** (▶ Just play, `host/opened.rs` and
+  `host/file_types.rs`). A file double-clicked while Abyssal is already open
+  starts a second copy, which hands the file to the first and quits. The first
+  listens for that on `127.0.0.1` only (never the network), on a port the system
+  picks, and accepts a hand-off only with a random 256-bit password it writes,
+  with the port, to `instance.json` in the app's data folder, readable only by
+  this user (mode 600 on Linux and Macs; Windows keeps a user's app data folder
+  theirs). A hand-off can only add songs to the player's list, which the player
+  then reads as any dropped file; it can't run anything. Linking file types to
+  Abyssal happens only when the user says yes, for this user only, and **Stop**
+  takes it back: on Windows `reg.exe` writes keys under
+  `HKEY_CURRENT_USER\Software\Classes` (`.cdg` becomes Abyssal's only if no
+  other app has it; zips and videos only get Open with); on Linux it writes a
+  `.desktop` file and a `.cdg` file type under `~/.local/share`, and one line in
+  `~/.config/mimeapps.list`. On a Mac, the app's `Info.plist` lists the types,
+  and the system tells the running app about opened files itself.
 - **Release artifact integrity**: every GitHub release publishes a `SHA256SUMS.txt`
   (generated by `.github/workflows/release.yml`'s `release` job) alongside the
   installers, so a download can be verified against what was actually built. This is

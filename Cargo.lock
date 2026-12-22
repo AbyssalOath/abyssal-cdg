@@ -20,12 +20,13 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
 name = "abyssal-cdg"
-version = "0.5.5"
+version = "0.5.6"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
  "anyhow",
  "base64",
+ "block2 0.6.2",
  "bzip2-rs",
  "chrono",
  "crc32fast",
@@ -45,6 +46,7 @@ dependencies = [
  "ndarray",
  "notify",
  "notify-debouncer-full",
+ "objc2 0.6.4",
  "ort",
  "qrcodegen",
  "realfft",

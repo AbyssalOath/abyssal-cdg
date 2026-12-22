@@ -7,6 +7,84 @@ this project follows [Semantic Versioning](https://semver.org/) once it reaches 
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-21
+
+### Added
+- **▶ Just play**: a simple karaoke player, with no Host mode and no
+  setup. Press **▶ Just play** at the top, then drag karaoke songs onto
+  the window: MP3+G zips, a `.cdg` with its `.mp3` beside it, videos, or a
+  whole folder (or press **➕ Add songs…**). They play one after another,
+  with a wait between them if you like, on a **📺 Karaoke screen** you can
+  put on the TV, full screen. Pause, stop, skip, go back, jump around the
+  song, the volume, and the key and tempo. Double-click a song to play it,
+  drag to change the order, Delete takes one out. The list is kept for next
+  time, and can be saved and opened as an `.m3u` playlist (other players'
+  too). A karaoke zip or video dropped on the editor plays here too.
+- **Double-click a karaoke file to play it.** Just play asks first. Yes:
+  `.cdg` files open in Abyssal, and zips and videos get **Open with →
+  Abyssal** (your usual zip and video apps stay as they are). **🖱
+  Double-click → Stop that** takes it back. With Abyssal already open, the
+  song plays in that window instead of a second copy. On a Mac, Abyssal is
+  in the Finder's **Open With**; Get Info → Change All makes it open `.cdg`
+  files.
+- **🔎 Find the lyrics online…**, under the lyrics box: looks the song up
+  by artist and title on LRCLIB, a free lyrics database, often with each
+  line's start time. The match closest in length to your audio comes first,
+  with a preview; use the words with their times, or the words only. It
+  goes online only when you press Search, and sends only the artist and
+  title.
+- **📝 Write out the words from the singing…**, under the lyrics box, for
+  songs with no lyrics anywhere: takes the music out, then OpenAI's Whisper
+  speech model writes out what's sung, as lines each starting where the
+  voice comes in. A rough draft to fix (on our test songs it got about 3 in
+  4 words right in clear pop singing, fewer in loud rock), then Auto-align
+  words as usual. Runs on your computer; the model (about 870 MB) downloads
+  the first time.
+- **📂 Whole folder**, at the top: turns a folder of songs into karaoke
+  files, hands-off. For each song the music is taken out, the lyrics found
+  (a `.lrc` or `.txt` beside the song, else LRCLIB, else written out from
+  the singing, if you allow those), every word timed, a project saved, and
+  the song exported with your Export choices and the open project's look.
+  Lyrics without times are timed from the singing, and LRCLIB's times are
+  moved to fit your recording if its singing starts earlier or later. At
+  the end there's a list (also `Songs to check.txt`): ready, to check and
+  why (which lines first), or didn't work. **Open** puts a song in the
+  editor to fix. Songs that already have a `.cdg` are left alone. Close the
+  window and keep working; **Stop** stops after the song it's on.
+- **The real melody in UltraStar files.** An UltraStar export now writes
+  each note at the pitch it's sung, heard in the song's vocals, so singing
+  games can score it: words sung over several notes get several, and
+  spoken or shouted lines are freestyle. "With the melody" is ticked by
+  default; it takes the music out of the song first, which is slow
+  (shared with any other export that needs it, and the 📂 Whole folder
+  batch reuses the vocals it already has). Untick it for the old
+  placeholder pitch.
+- **Chinese, Japanese and Korean lyrics in the songs you make.** The
+  `.cdg`, the video and the preview draw them, with the font Abyssal
+  already comes with, whatever lyric font you chose. In the `.cdg`, a line
+  the classic pixel font can't draw is drawn in the smooth font instead of
+  leaving gaps (that helps Russian and Greek lines too). Chinese and
+  Japanese are written without spaces, so each character is timed on its
+  own, as if you'd marked syllables: the wipe goes character by
+  character, Auto-align times each one, and LRC, UltraStar and `.ass`
+  exports have a time per character. Korean is timed by word, as it's
+  written with spaces. In the `.cdg` they're always two rows tall, the
+  next line's preview and the artist on the title card included, and a
+  long line wraps between two characters when it has no spaces.
+
+### Changed
+- The README now says what the app is for (making, playing and hosting
+  karaoke) and what your computer needs, with how long the AI parts take
+  on 8, 4 and 2 processor cores.
+
+### Fixed
+- At the default window size, the lyrics box's buttons were hidden under
+  the panels below it. The lyrics column now scrolls.
+- In the `.cdg`'s classic font and a video font missing them, Korean
+  syllables were drawn as their first letter only (사 as ㅅ), and Japanese
+  が, べ and the like lost their voicing marks. Plain stand-ins are now
+  only used for accented Latin, Greek and Cyrillic letters.
+
 ## [0.5.5] - 2026-12-21
 
 ### Added

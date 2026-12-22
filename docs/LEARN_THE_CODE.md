@@ -237,7 +237,12 @@ abyssal-cdg/
 | `onboarding.rs` | Remembers that you've accepted the first-run disclaimer |
 | `prefs.rs` | Settings that belong to your computer rather than a song, such as tap latency, the Tips toggle, the last export folder and UI size |
 | `ui_fonts.rs` | The fonts of the app's own windows, with one for Chinese, Japanese and Korean |
+| `font_fallback.rs` | Puts that Chinese, Japanese and Korean font behind the lyric font, for the video and the smooth `.cdg` text |
 | `update.rs` | The optional notice that a new version is out: one question to GitHub a day, if you said yes |
+| `whisper.rs` | Runs the Whisper speech model: turns 30 s of sound into its picture of pitches over time, then writes out the words one token at a time, with each phrase's times |
+| `write_out.rs` | 📝 Write out the words: takes the music out, asks Whisper what's sung, and starts each line where the voice comes in |
+| `hands_off.rs` | 📂 Whole folder: does every song in a folder on a background thread (music out, lyrics found, words timed, exported) and lists the ones to check |
+| `lyrics_find.rs` | 🔎 Find the lyrics: asks LRCLIB for a song's words (with line times when it has them), only when you press Search, on a background thread |
 | `audio.rs` | Loading and playing audio, and the playback clock that taps are measured against |
 | `waveform.rs` | The sound wave drawn behind the timeline, and finding where sounds start (for drag snapping) |
 | `ffmpeg_path.rs` | Finds the bundled `ffmpeg` program (used to encode video and audio) and the `openh264` library it needs |
@@ -252,6 +257,7 @@ abyssal-cdg/
 | `video.rs` | Builds the `.mp4`: draws each frame (smooth text, backgrounds) and sends the frames to `ffmpeg` |
 | `vocals.rs` | Vocal removal: splits a song into instrumental and vocals with an AI model run by ONNX Runtime, and keeps the original voice in chosen sections |
 | `mdx.rs` | The vocal-removal algorithm itself (MDX-Net): audio to spectrogram, through the model, and back to audio, a chunk at a time |
+| `melody.rs` | Hears the sung melody in the separated vocals (the YIN pitch tracker), for the notes of an UltraStar file |
 | `stft.rs` | The math that turns audio into a spectrogram and back (the short-time Fourier transform), matching PyTorch exactly |
 | `align.rs` | Auto-align: runs a speech-recognition model (wav2vec2) to find when each word is sung |
 | `ctc.rs` | The math auto-align uses to match the model's output to your words (CTC alignment). Needs no ML library, so it's tested directly |
@@ -1623,10 +1629,12 @@ type manual paste produces); export is the direct inverse, consuming
   tempo - any fixed BPM round-trips correctly as long as the same value is
   used consistently, since a reader only ever converts beats back to
   seconds via the file's own declared `#BPM:`/`#GAP:`.
-- **UltraStar pitch data is parsed, then discarded.** Each note's pitch
-  field is read (so the file's structure is understood/validated) but
-  never stored - this app has no pitch-display feature, so an exported
-  file writes a constant placeholder pitch instead.
+- **UltraStar pitch data is parsed, then discarded on import.** Each
+  note's pitch field is read (so the file's structure is
+  understood/validated) but never stored - a project has no pitches.
+  On export, the pitches come from the song itself (`melody.rs`: heard in
+  the separated vocals), or a constant placeholder when "With the melody"
+  is off.
 - **`.kbp` (KaraokeBuilder Studio) is deliberately not implemented** -
   it's a complex, proprietary format this project doesn't have confident
   first-hand grammar knowledge of, and guessing at it risks silently wrong
@@ -3998,6 +4006,64 @@ taking over those singers on their own.
 network the computer is on. If that address changes (a new Wi-Fi), the
 next `Phones::update_lan` notices within 10 seconds and starts the
 server again on the new one, and the QR code changes with it.
+
+### `just_play.rs` - the simple player
+
+▶ Just play plays songs someone already has, with none of Host mode's
+setup. It lives in `host/` because it uses Host mode's player and singer
+screen, but it needs Host mode to be neither on nor set up: `HostState`
+keeps it in `just` (made the first time it's opened) and shows it when
+`just_active` is set, and `main.rs` draws it instead of the editor then.
+
+Three parts:
+
+- **Which song a file belongs to.** `song_for` looks beside a dropped
+  `.cdg` for the audio of the same name (any case), or beside an `.mp3`
+  for its `.cdg`, so dropping either one works. `songs_from` takes a whole
+  drop: folders go through the library's `scan_folder`, and a `.cdg` and
+  its `.mp3` dropped together become one song.
+- **The playlist** (`Playlist`) is pure: `playing` (the song on) and
+  `cursor` (what ▶ Play starts). Removing or moving songs keeps both
+  pointing at the same songs; the tests check each case.
+- **`JustPlay`** owns a `Player` and a `ScreenShare` of its own, like a
+  `Night` does, and runs the same way: `logic` every frame (from
+  `HostState::logic`, shown or not), so a song ending moves on even with
+  the window covered. A karaoke night always wins: `set_blocked` pauses
+  this player while the night's song is on.
+
+The list is saved as each song's main file (`SongFiles::primary`) and
+looked up again with `song_for` at the next start. `.m3u` playlists go
+through `m3u_text` and `m3u_paths` (which also reads other players' ones:
+relative paths and `file://` links).
+
+### `opened.rs` and `file_types.rs` - double-click to play
+
+When a file is double-clicked, Windows and Linux start the program with
+the file's path on its command line, even if Abyssal is already open. So
+`main` calls `opened::start` before anything else. The first copy takes a
+lock file (`File::try_lock`, which the system lets go of if the app
+crashes) and listens on a port of this computer only, written with a
+random password to `instance.json`. A later copy with a file to open finds
+the lock taken, sends the file (and the password) to that port, and quits:
+the song plays in the window already open. (Several files opened together
+start several copies at once, so a copy waits up to 3 seconds for the
+first to be listening.)
+
+A Mac works differently: the system tells the running app, through the
+app delegate's `application:openURLs:`, and that's also how the file it
+was started with arrives. winit already has a delegate, so `opened::mac`
+adds that one method to winit's delegate class, in the moment just before
+the app finishes launching (`NSApplicationWillFinishLaunchingNotification`),
+when the class exists and before the files are sent.
+
+Either way, the paths go in one queue that `main.rs`'s `logic` empties
+into `open_files`.
+
+`file_types.rs` makes double-clicking open Abyssal at all, only when the
+user says yes. The installers could do it, but cargo-packager's would
+take over every type given (even `.zip`) without asking, so the app does
+it itself: `reg.exe` commands on Windows and a few files on Linux, worked
+out by pure functions that the tests check on any system.
 
 ### `remote.rs` and `remote_ui.rs` - the KJ's phone as a remote
 

@@ -245,7 +245,7 @@ pub fn scan_folder(dir: &Path) -> FolderScan {
 
 /// Does this `.txt` look like an UltraStar file: its first line that
 /// isn't blank is a `#KEY:value` header? Reads at most 4 KB.
-fn is_ultrastar(path: &Path) -> bool {
+pub(crate) fn is_ultrastar(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 4096];
     let n = fs::File::open(path)

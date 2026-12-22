@@ -140,6 +140,15 @@ for exactly which is which and how each is located at runtime.
   CC-BY-NC-4.0 (non-commercial only), incompatible with unrestricted
   redistribution.
 
+### Whisper large-v3-turbo (📝 Write out the words)
+
+- **License:** MIT (OpenAI's `openai/whisper-large-v3-turbo`).
+- **ONNX conversion source:** `onnx-community/whisper-large-v3-turbo` on
+  <https://huggingface.co> (the same weights, re-exported to ONNX and
+  compressed: a 4-bit encoder, an 8-bit decoder), pinned to one commit.
+- Downloaded and cached on first use only (about 870MB), when someone starts
+  📝 Write out the words; not bundled in the installer.
+
 ## Rust crate dependencies
 
 Every crate this project depends on (transitively, `--avoid-dev-deps
@@ -226,8 +235,8 @@ Paul Miller (https://paulmillr.com) and (c) 2016 Thomas Pornin; the license
 is at the top of that file.
 
 **Noto Sans CJK SC** draws Chinese, Japanese and Korean in the app's own
-windows and in the songbook PDFs (where only the characters used are
-embedded). SIL Open Font License 1.1, Copyright 2014-2021 Adobe; Noto is a
+windows, in the songbook PDFs (where only the characters used are
+embedded), and in the `.cdg` and video exports (drawn into the picture). SIL Open Font License 1.1, Copyright 2014-2021 Adobe; Noto is a
 trademark of Google Inc. - see `assets/fonts/noto-cjk/OFL.txt`. The font
 file is unmodified (Sans 2.004, from github.com/notofonts/noto-cjk).
 

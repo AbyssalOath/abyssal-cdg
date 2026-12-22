@@ -22,6 +22,7 @@ create afterward.
 ## Contents
 
 - [Finding your way around](#finding-your-way-around)
+- [Just play](#just-play) - play karaoke songs you already have
 - [What it does](#what-it-does) - the whole workflow, step by step
 - [Two very different export formats](#two-very-different-export-formats)
 - [The "get ready" countdown](#the-get-ready-countdown)
@@ -134,6 +135,55 @@ Nothing is ever downloaded or installed by itself, and the line doesn't show
 while a song plays or a karaoke night is going on. **⬆ Updates** in the top
 panel (in Host mode: **⚙ Host settings → 🎤 Host mode**) shows which version
 you have, switches this on or off, and has **Check now**.
+
+## Just play
+
+Just want to sing songs you already have? Press **▶ Just play** at the
+top. No setup, nothing to scan, and nothing about singers or phones (that's
+Host mode, for karaoke nights).
+
+- **Add songs**: drag them onto the window, or press **➕ Add songs…** or
+  **📁 Add a folder…**. MP3+G zips, a `.cdg` with the `.mp3` of the same
+  name beside it (drop either one), videos (`.mp4`, `.mkv`, `.webm`,
+  `.avi`, `.mov`), Abyssal projects, and a folder's songs (not its
+  subfolders'). Anything else is turned away with the reason.
+- **Play**: **▶ Play** (or Space) starts the song picked in the list;
+  double-click a song to play it. **⏸ Pause**, **⏹ Stop**, **⏮** (the start
+  of the song, or the one before), **⏭** (the next one, or N), the bar to
+  jump around (or ← and → for 10 seconds), the volume, and **Key** and
+  **Tempo** (− and + on the keyboard), which go back to normal for the next
+  song.
+- **One after another**: with **Play the next one by itself**, the next
+  song starts when one ends, after the seconds you set (time to swap the
+  microphone; **Play now** and **Wait** while it counts). Off, it stops
+  after each song.
+- **The list**: drag a song to move it, right-click for **Move up**,
+  **Move down** and **Take it out**, or press Delete. **Clear the list**
+  empties it; your files are never touched. The list, the volume and the
+  wait are kept for next time; a song that has been moved or deleted since
+  is left out, and you're told.
+- **📺 Karaoke screen** opens the words in a window of their own: drag it to
+  the TV and press **⛶ Fullscreen** (or double-click it; Esc leaves). The
+  little picture beside the buttons shows what it shows. Between songs it
+  shows the next song's name; nothing else, no QR codes.
+- **Playlists**: **💾 Save the list…** saves it as an `.m3u` playlist, and
+  **📂 Open a list…** (or dropping one on the window) adds a playlist's
+  songs, yours or another player's.
+- **Double-click to play**: the first time, Just play asks whether
+  double-clicking karaoke files should play them here. Yes: `.cdg` files open
+  in Abyssal, and zips and videos get **Open with → Abyssal**, while your
+  usual zip and video apps stay as they are. On Windows, a `.cdg` you
+  already chose another app for keeps it. Change your mind with **🖱
+  Double-click** (**Stop that**). On a Mac, Abyssal is already in the
+  Finder's **Open With**; to make it open `.cdg` files, right-click one →
+  **Get Info** → **Open with** → Abyssal CDG Creator → **Change All**.
+- **Opening a song**: double-clicked, from **Open with**, dropped on the
+  editor (karaoke zips, videos and playlists), or given when it starts
+  (`abyssal-cdg "Toto - Africa.zip"`). With Abyssal already open, the song
+  goes to the window that's open, rather than a second copy of the app.
+- The sound output, the screen's delay and volume leveling are Host mode's
+  (**Host settings → Playback**), if you use it. When Host mode starts a
+  singer's song, what's playing here pauses.
 
 ## What it does
 
@@ -759,6 +809,77 @@ paired audio are still saved alongside it.
 
 ## Importing existing lyric files
 
+**🔎 Find the lyrics online…** looks the song up by artist and title (filled
+in from the Song title and Artist fields, or the audio file's name) on
+[LRCLIB](https://lrclib.net), a free lyrics database anyone can add to. It
+goes online only when you press **Search**, and sends only the artist and
+title. You get up to 20 matches, the one closest in length to your audio
+first (most likely the same recording), with a preview of the words:
+
+- **Use the words and their times**: each line comes in with its start
+  time (not each word's). The times are for the released recording, so
+  play it to check: if they're all a little early or late, **Select all**
+  and use **Shift selection**. A match much longer or shorter than your
+  audio is pointed out.
+- **Use the words only**: then tap along, or Auto-align, as usual.
+
+Either replaces the lyrics you have. The words are typed in by LRCLIB's
+users, so they can have mistakes, and as with any lyrics you're
+responsible for having the right to use them.
+
+**📝 Write out the words from the singing…** is for songs with no lyrics
+anywhere. Pick the language the song is sung in and press **Start**: the
+music is taken out (as for Auto-align), then OpenAI's **Whisper** speech
+model writes out what it hears, and each line starts where the voice comes
+in. It takes a few minutes, and runs on your computer; the first time, the
+model (about 870 MB) downloads from Hugging Face.
+
+It's a rough draft: play it through and fix the words, then **Auto-align
+words** for each word's time. How good it is depends on the song. On
+test songs with known lyrics it got about 3 in 4 words right in clear pop
+singing, and about 1 in 3 in a loud rock song; line starts were mostly
+within a second. Long lines are split at a comma, or in the middle.
+
+### A whole folder, hands-off
+
+**📂 Whole folder**, at the top, turns a folder of songs into karaoke files
+without you. Pick the folder (MP3, FLAC, WAV, OGG, M4A or AAC; not its
+subfolders) and where to save (a `Karaoke` folder inside it, unless you
+choose). Songs that already have a `.cdg` of the same name are left out.
+What's made is what the **Export** dialog has ticked (**Change…** opens
+it), and each song gets the open project's look: colors, font, background,
+lead-in. An UltraStar file with the melody uses the vocals already taken
+out for the timing, so it costs no extra time. Then, song by song:
+
+1. **The music is taken out**, as for Auto-align (a few minutes a song).
+2. **The lyrics.** A lyrics file beside the song with the same name
+   (`Song.lrc`, or `Song.txt` in any format the editor reads) comes first.
+   Else, if **Look them up online** is ticked, LRCLIB, by the artist and
+   title in the file name (`Artist - Title.mp3`). Only the same song is
+   taken (a different artist's song of the same name isn't), and its times
+   only if its recording is the same length as yours, within 3 seconds.
+   Else, if **None found? Write them out from the singing** is ticked,
+   Whisper writes them out (see above).
+3. **Lyrics without times** (a plain `.txt`, or LRCLIB's words only) are
+   timed from the singing: the word-timing model lines up every word of
+   the song at once, and each line starts where its singing does. On our
+   four test songs, from half to more than 9 in 10 of the lines started
+   within a third of a second of the real start. Singing without words in
+   an intro, or a last chorus buried in the music, can throw lines off by
+   many seconds, so these songs are always to check, with the least sure
+   lines listed.
+4. **Lyrics with times** from somewhere else (LRCLIB's, or a `.lrc`) may be
+   for another release of the song: if most lines start a little before
+   or after the singing does, by the same amount, they're all moved.
+5. **Every word is timed** (Auto-align), a project is saved in `Projects`,
+   and the song is exported.
+
+As it goes, the list shows each song: ✔ ready, ⚠ to check (with why),
+✖ didn't work. At the end the same list is saved as `Songs to check.txt`
+in the save folder, problems first. **Open** puts a song's project in the
+editor to fix and export again. You can close the window and keep
+working; **Stop** stops after the song it's on.
+
 Besides the paste box, "Load lyrics file…" reads:
 
 - **LRC** (`.lrc`) - both plain LRC1 (`[mm:ss.xx]line`) and word-level
@@ -839,10 +960,20 @@ karaoke video or disc at all:
   BPM (chosen for round-trip precision, not a claim about the song's real
   tempo), with `P1`-`P4` player markers written wherever the singer
   actually changes (a single-voice song exports as a plain, non-duet
-  file). There's no pitch data - this app doesn't track melody - so every
-  note gets a constant placeholder pitch; a game that scores pitch
-  accuracy will treat the whole song as one fixed note, but the lyrics and
-  timing are real.
+  file). **With the melody** (ticked by default) writes each note at the
+  pitch it's sung, so singing games (UltraStar Deluxe, Vocaluxe,
+  Performous) can score it: the app takes the music out of the song
+  (slow, like "Removing vocals", and shared with any other export that
+  needs it) and follows the voice's pitch through each word, syllable or
+  character. A word sung over several notes gets several (`~` notes), a
+  word too quiet or breathy to hear takes the note next to it, and a line
+  with hardly any pitch (spoken, shouted, rapped) is written as freestyle
+  notes, which games don't score. The better the word timing, the better
+  the notes: fine-tune or Auto-align first. It's heard, not known: most
+  notes come out right, some a semitone out, and now and then one an
+  octave or a fifth out, so check a song you care about in a singing game
+  (their editors can move a note). Unticked, every note gets the same
+  placeholder pitch.
 
 Both are the direct inverse of their importers above, and both need every
 line to actually be timed first (same requirement, and same warning if
@@ -906,6 +1037,39 @@ UltraStar syllable notes and LRC2 tags inside a word become `|`-marked
 syllables with their own times (previously UltraStar syllables were merged
 into whole words, and LRC2 mid-word tags made the line's word timing
 unusable); UltraStar `~` hold notes extend the previous syllable.
+
+## Chinese, Japanese and Korean
+
+Lyrics in Chinese, Japanese and Korean show in the `.cdg`, the video and
+the preview, with the font Abyssal comes with (Noto Sans CJK), whatever
+lyric font you chose: characters the lyric font hasn't got come from it,
+sized to stand beside the lyric font's capitals as they would beside
+DejaVu Sans's.
+
+- **Timing.** Chinese and Japanese are written without spaces, so each
+  character is a timing unit of its own, as if it were marked with `|`:
+  the wipe goes character by character, each has its own button and
+  bubble, and Auto-align times each one. Small kana (きょ, って), the
+  long-vowel mark ー and punctuation go with the character before them,
+  opening brackets with the one after. Mark a word with `|` yourself to
+  choose its pieces (`月亮|代表` is two); a word-timed LRC or UltraStar
+  file keeps its own pieces. Korean is written with spaces, so it's timed
+  by word; `|` splits a word into syllables as usual.
+- **Exports.** LRC2 has a tag per character, UltraStar a note per
+  character, `.ass` a `\kf` per character, with no spaces added.
+- **The `.cdg`.** These lines are drawn in the smooth font, even when the
+  classic pixel font is chosen (the pixel font hasn't got them): the
+  other lines keep the pixel font. A CD+G row is 12 pixels tall, too
+  small to read these characters well, so they always get two rows: the
+  next-line preview of the "2 lines" screen takes rows 10-11 for them
+  (other lines keep row 10), and the artist and the voices on the title
+  card take two rows each. A long line with no spaces wraps between two
+  characters, near the middle, right after punctuation when there's
+  some there (about 25 characters fit a row).
+- Auto-align needs the song's language chosen (Japanese, Korean or
+  Mandarin; each model is about 1.2 GB).
+- Characters can look a little different in China, Japan and Korea. Only
+  one form fits in the app, and it's the Simplified Chinese one.
 
 ## Video export options
 
@@ -1049,14 +1213,12 @@ it and moves playback to just before it.
   (é, ñ, ü, ç, ß, ¿, ...). Curly quotes, long dashes and ellipses (as
   pasted from most lyrics sites) draw as their plain equivalents, and
   other accented Latin letters (ő, š, ł, ...) as their base letter -
-  your lyric text itself is never changed. Anything else (non-Latin
-  scripts, emoji) still renders blank in the `.cdg`; the export dialog
-  lists any such characters before you export. The smooth font draws
-  Latin, Greek and Cyrillic, but not Chinese, Japanese, Korean or emoji. The
-  video export's own font is the same there. For songs in Chinese, Japanese
-  or Korean, choose a lyric font from your computer that has them. The preview
-  shows what you'll get. If your chosen lyric font is missing
-  a curly quote or accented letter, the same plain stand-in is drawn
+  your lyric text itself is never changed. A line with other characters
+  (Greek, Cyrillic, Chinese, Japanese, Korean) is drawn in the smooth font
+  instead (see "Chinese, Japanese and Korean" above). Emoji still render
+  blank in the `.cdg` and the video; the export dialog lists any such
+  characters before you export. If your chosen lyric font is missing a
+  curly quote or accented letter, the same plain stand-in is drawn
   instead of leaving a gap.
 - Tapping sets both the start and end of each line (two taps), but the
   word-by-word wipe *within* that window is still an *estimate* by default

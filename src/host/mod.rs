@@ -32,6 +32,8 @@ pub mod cloudflare;
 pub mod collage;
 pub mod display;
 pub mod e2e;
+pub mod file_types;
+pub mod just_play;
 pub mod keyshift;
 pub mod layout;
 pub mod library;
@@ -46,6 +48,7 @@ pub mod names;
 pub mod naming;
 pub mod netfs;
 pub mod night;
+pub mod opened;
 pub mod pdf;
 pub mod people;
 pub mod people_ui;
@@ -130,6 +133,10 @@ pub struct HostState {
     projects: Vec<to_editor::KnownProject>,
     /// Requests from `apply`, handed over by the next `ui`.
     requests: Vec<HostRequest>,
+    /// ▶ Just play, once it's been opened (it needs no Host mode).
+    just: Option<just_play::JustPlay>,
+    /// The ▶ Just play screen is showing (instead of the editor).
+    just_active: bool,
 }
 
 impl HostState {
@@ -139,6 +146,11 @@ impl HostState {
 
     pub fn with_data_dir(data_dir: Option<PathBuf>) -> Self {
         let settings = HostSettings::load_from(data_dir.as_deref());
+        #[cfg(not(test))]
+        {
+            let dir = data_dir.clone();
+            std::thread::spawn(move || just_play::JustPlay::refresh_file_types(dir));
+        }
         HostState {
             prompt_open: !settings.prompt_shown,
             data_dir,
@@ -157,13 +169,70 @@ impl HostState {
             pick_win: Default::default(),
             projects: Vec::new(),
             requests: Vec::new(),
+            just: None,
+            just_active: false,
         }
+    }
+
+    /// Shows the ▶ Just play screen (made the first time).
+    pub fn open_just_play(&mut self) {
+        let prefs = &self.settings.player;
+        match &mut self.just {
+            Some(j) => j.use_prefs(prefs),
+            None => self.just = Some(just_play::JustPlay::new(self.data_dir.clone(), prefs)),
+        }
+        self.just_active = true;
+        self.active = false;
+    }
+
+    /// The ▶ Just play screen is showing instead of the editor.
+    pub fn just_play_active(&self) -> bool {
+        self.just_active
+    }
+
+    /// Adds karaoke files to ▶ Just play and shows it. With `play`, the
+    /// first starts if nothing is playing.
+    pub fn just_play_files(&mut self, paths: &[PathBuf], play: bool) {
+        self.open_just_play();
+        if let Some(j) = &mut self.just {
+            j.add(paths, play);
+        }
+    }
+
+    /// Draws the ▶ Just play screen. Returns true to go back to the editor.
+    pub fn just_play_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(j) = &mut self.just else {
+            self.just_active = false;
+            return true;
+        };
+        let can_host = self.settings.enabled;
+        let mut to_host = false;
+        let leave = j.ui(ui, |ui| {
+            if can_host
+                && ui
+                    .button("🎤 Host")
+                    .on_hover_text("Switch to Host mode. What's playing here pauses when a singer starts there.")
+                    .clicked()
+            {
+                to_host = true;
+            }
+        });
+        if to_host {
+            self.open_screen(&crate::recent::load(crate::APP_ID).projects);
+            return false;
+        }
+        if leave.is_some() {
+            self.just_active = false;
+            return true;
+        }
+        false
     }
 
     /// Shows the Host screen. `recent_projects` is the editor's Recent list,
     /// for finding a song's project.
     pub fn open_screen(&mut self, recent_projects: &[PathBuf]) {
         self.active = true;
+        self.just_active = false;
         self.projects = to_editor::known_projects(recent_projects);
     }
 
@@ -250,6 +319,11 @@ impl HostState {
         if let (Some(night), Some(lib)) = (&mut self.night, &self.library) {
             night.logic(ctx, &lib.snapshot(), visible);
         }
+        if let Some(j) = &mut self.just {
+            // A karaoke night's song always comes first.
+            j.set_blocked(self.night.as_ref().is_some_and(|n| n.song_on()));
+            j.logic(ctx);
+        }
     }
 
     /// The singer screen's window, while it's open. Call from `ui`, after
@@ -257,6 +331,9 @@ impl HostState {
     pub fn singer_screen(&mut self, ctx: &egui::Context) {
         if let Some(night) = &mut self.night {
             night.show_singer_screen(ctx);
+        }
+        if let Some(j) = &mut self.just {
+            j.show_screen(ctx);
         }
     }
 

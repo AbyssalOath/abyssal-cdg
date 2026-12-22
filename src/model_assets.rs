@@ -91,6 +91,15 @@ pub(crate) fn user_cache_subdir(name: &str) -> Result<PathBuf> {
 /// earlier successful download is *not* re-hashed here - that would mean
 /// re-hashing a >1GB alignment model on every single use, for a check that
 /// only protects against tampering *during* the download itself.
+/// Where `filename` is, if it's bundled or was downloaded before - without
+/// downloading it.
+pub fn find_model(filename: &str) -> Option<PathBuf> {
+    bundled_resource_candidates(&format!("models/{filename}"))
+        .into_iter()
+        .chain(user_cache_subdir("models").ok().map(|d| d.join(filename)))
+        .find(|p| p.is_file())
+}
+
 pub fn resolve_model(filename: &str, download_url: &str, expected_sha256: &str) -> Result<PathBuf> {
     for candidate in bundled_resource_candidates(&format!("models/{filename}")) {
         if candidate.is_file() {

@@ -7,8 +7,9 @@
 //!   "enhanced" LRC2 (`<mm:ss.xx>` tags mid-line), which reads straight
 //!   into [`LyricLine::word_overrides`].
 //! - **UltraStar** (`.txt`) - beat-based note format. Pitch data is parsed
-//!   (so the file structure is understood) and then discarded, since this
-//!   app has no pitch-display feature. `P1`/`P2`/`P3` duet markers are
+//!   (so the file structure is understood) and then discarded, since a
+//!   project has no pitches (an export hears them in the song: see
+//!   [`crate::melody`]). `P1`/`P2`/`P3` duet markers are
 //!   mapped onto our own [`Singer`] enum (Male/Female/Duet).
 //! - **KOK** (`.kok`, DEL MP3 Karaoke / KaraWin) - word-level timestamps
 //!   only; see the note on [`import_kok`] before relying on its line
@@ -951,11 +952,13 @@ fn singer_to_player_marker(singer: Singer) -> &'static str {
 /// [`crate::export::paired_audio_path`]) is written as the `#MP3:` header
 /// when given.
 ///
-/// Pitch has no equivalent in this app's data model (no melody/pitch-
-/// tracking feature), so every note is written with a constant placeholder
-/// pitch (`0`) - a game that scores pitch accuracy would treat every note
-/// as exactly on-pitch or exactly off, but the lyrics and their timing are
-/// real. Player markers (`P1`-`P4`) are only written where the singer
+/// With `melody` (see [`crate::melody`]: heard in the song's vocals), each
+/// unit is written at its sung pitch (UltraStar's `0` is middle C), as
+/// several notes where the voice moves through several (`~` for the ones
+/// after the first), and lines sung without a clear pitch as freestyle
+/// `F` notes, which games don't score. Without it every note is pitch `0`:
+/// the lyrics and their timing are right, the pitch is a placeholder.
+/// Player markers (`P1`-`P4`) are only written where the singer
 /// actually changes from the previous line (and never before a leading
 /// `Default`/`Male` line - `Default` renders and round-trips the same as an
 /// explicit `Male`), so a single-voice song exports as a plain, non-duet
@@ -966,6 +969,7 @@ pub fn export_ultrastar(
     title: Option<&str>,
     artist: Option<&str>,
     mp3_filename: Option<&str>,
+    melody: Option<&crate::melody::Melody>,
 ) -> String {
     let bpm = EXPORT_ULTRASTAR_BPM;
     let gap_secs = timed.first().map(|l| l.start).unwrap_or(0.0);
@@ -992,23 +996,44 @@ pub fn export_ultrastar(
         last_singer = Some(line.singer);
 
         let words = crate::lyrics::word_timings(line);
+        let sung = melody
+            .and_then(|m| m.lines.get(i))
+            .filter(|units| units.len() == words.len());
         let last_word = words.len().saturating_sub(1);
+        // Where the previous note ended, so notes never overlap once
+        // rounded to beats.
+        let mut free_from = 0i64;
         for (w, word) in words.iter().enumerate() {
-            let start_beat = secs_to_beat(word.highlight_at, gap_secs, bpm);
-            let end_beat = secs_to_beat(word.held_until, gap_secs, bpm);
-            let length_beats = (end_beat - start_beat).max(1);
             // A trailing space on every syllable but a line's last is how
             // UltraStar marks "a word boundary follows" when syllables are
             // concatenated - see `import_ultrastar`'s own `at_word_start`.
+            // With several notes, it goes on the last (`~ `).
             let suffix = if word.ends_word && w != last_word {
                 " "
             } else {
                 ""
             };
-            out.push_str(&format!(
-                ": {start_beat} {length_beats} 0 {}{suffix}\n",
-                word.text
-            ));
+            let placeholder = [crate::melody::Note {
+                start: word.highlight_at,
+                end: word.held_until,
+                pitch: Some(60),
+            }];
+            let notes = sung.map_or(&placeholder[..], |units| &units[w][..]);
+            for (k, note) in notes.iter().enumerate() {
+                let start_beat = secs_to_beat(note.start, gap_secs, bpm).max(free_from);
+                let end_beat = secs_to_beat(note.end, gap_secs, bpm);
+                let length_beats = (end_beat - start_beat).max(1);
+                free_from = start_beat + length_beats;
+                let (kind, pitch) = match note.pitch {
+                    Some(p) => (":", p - 60),
+                    None => ("F", 0),
+                };
+                let text = if k == 0 { word.text } else { "~" };
+                let suffix = if k + 1 == notes.len() { suffix } else { "" };
+                out.push_str(&format!(
+                    "{kind} {start_beat} {length_beats} {pitch} {text}{suffix}\n"
+                ));
+            }
         }
 
         if let Some(next) = timed.get(i + 1) {
@@ -1405,7 +1430,13 @@ mod tests {
         let mut lines = vec![LyricLine::new("Hello world")];
         lines[0].start = Some(2.0);
         let timed = crate::lyrics::resolve_timing(&lines, Some(6.0));
-        let out = export_ultrastar(&timed, Some("A Song"), Some("Someone"), Some("song.mp3"));
+        let out = export_ultrastar(
+            &timed,
+            Some("A Song"),
+            Some("Someone"),
+            Some("song.mp3"),
+            None,
+        );
         assert!(out.contains("#ENCODING:UTF8\n"));
         assert!(out.contains("#TITLE:A Song\n"));
         assert!(out.contains("#ARTIST:Someone\n"));
@@ -1419,7 +1450,7 @@ mod tests {
         let mut lines = vec![LyricLine::new("Hello")];
         lines[0].start = Some(0.0);
         let timed = crate::lyrics::resolve_timing(&lines, Some(4.0));
-        let out = export_ultrastar(&timed, None, None, None);
+        let out = export_ultrastar(&timed, None, None, None, None);
         assert!(out.contains("#TITLE:Untitled\n"));
         assert!(out.contains("#ARTIST:Unknown\n"));
         assert!(!out.contains("#MP3:"));
@@ -1431,7 +1462,7 @@ mod tests {
         lines[0].start = Some(0.0);
         lines[1].start = Some(2.0);
         let timed = crate::lyrics::resolve_timing(&lines, Some(4.0));
-        let out = export_ultrastar(&timed, None, None, None);
+        let out = export_ultrastar(&timed, None, None, None, None);
         assert!(!out.contains("P1"));
     }
 
@@ -1449,7 +1480,7 @@ mod tests {
         lines[2].start = Some(4.0);
         lines[2].singer = Singer::Male;
         let timed = crate::lyrics::resolve_timing(&lines, Some(6.0));
-        let out = export_ultrastar(&timed, None, None, None);
+        let out = export_ultrastar(&timed, None, None, None, None);
         assert_eq!(out.matches("P2").count(), 1);
         assert_eq!(out.matches("P1").count(), 1);
     }
@@ -1460,8 +1491,50 @@ mod tests {
         lines[0].start = Some(0.0);
         lines[1].start = Some(2.0);
         let timed = crate::lyrics::resolve_timing(&lines, Some(4.0));
-        let out = export_ultrastar(&timed, None, None, None);
+        let out = export_ultrastar(&timed, None, None, None, None);
         assert!(out.lines().any(|l| l.starts_with("- ")));
+    }
+
+    #[test]
+    fn export_ultrastar_writes_the_melody_and_reads_back() {
+        use crate::melody::{Melody, Note};
+        let mut l = LyricLine::new("la oh");
+        l.start = Some(1.0);
+        l.word_overrides = vec![Some(1.0), Some(1.5)];
+        l.word_end_overrides = vec![Some(1.5), Some(2.4)];
+        let mut spoken = LyricLine::new("so what");
+        spoken.start = Some(3.0);
+        let timed = vec![
+            TimedLine::from_line(&l, 1.0, 2.5),
+            TimedLine::from_line(&spoken, 3.0, 4.0),
+        ];
+        let n = |start, end, pitch| Note { start, end, pitch };
+        let melody = Melody {
+            lines: vec![
+                vec![
+                    vec![n(1.0, 1.5, Some(64))],
+                    vec![n(1.5, 1.8, Some(67)), n(1.8, 2.4, Some(55))],
+                ],
+                vec![vec![n(3.0, 3.4, None)], vec![n(3.4, 4.0, None)]],
+            ],
+        };
+        let out = export_ultrastar(&timed, None, None, None, Some(&melody));
+        let notes: Vec<&str> = out.lines().filter(|l| l.starts_with([':', 'F'])).collect();
+        // At 400 BPM a beat is 37.5 ms; beat 0 is the first line's start.
+        assert_eq!(
+            notes,
+            vec![
+                ": 0 13 4 la ",
+                ": 13 8 7 oh",
+                ": 21 16 -5 ~",
+                "F 53 11 0 so ",
+                "F 64 16 0 what",
+            ]
+        );
+        let back = import_ultrastar(&out).unwrap();
+        let texts: Vec<&str> = back.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, vec!["la oh", "so what"]);
+        assert!((back[0].sing_end_override.unwrap() - 2.4).abs() < 0.04);
     }
 
     #[test]
@@ -1472,7 +1545,7 @@ mod tests {
         lines[1].start = Some(8.0);
         let timed = crate::lyrics::resolve_timing(&lines, Some(12.0));
 
-        let out = export_ultrastar(&timed, Some("T"), Some("A"), None);
+        let out = export_ultrastar(&timed, Some("T"), Some("A"), None, None);
         let imported = import_ultrastar(&out).unwrap();
 
         assert_eq!(imported.len(), 2);
@@ -1552,12 +1625,46 @@ mod tests {
     }
 
     #[test]
+    fn japanese_and_chinese_are_timed_by_character_in_and_out() {
+        // A word-timed Japanese file keeps its own pieces.
+        let lines = import_lrc("[00:01.00]<00:01.00>き<00:01.30>ょう<00:01.80>は<00:02.20>\n");
+        assert_eq!(lines[0].text, "き|ょう|は");
+        assert_eq!(lines[0].words(), ["き", "ょう", "は"]);
+        assert_eq!(
+            lines[0].word_overrides,
+            vec![Some(1.0), Some(1.3), Some(1.8)]
+        );
+        // Typed Chinese: every character its own time, no spaces added.
+        let mut line = LyricLine::new("月亮代表 我的心");
+        line.word_overrides = (0..7).map(|i| Some(1.0 + i as f64 * 0.5)).collect();
+        let tl = TimedLine::from_line(&line, 1.0, 5.0);
+        let out = export_lrc(std::slice::from_ref(&tl), true, None, None);
+        assert!(
+            out.contains("<00:01.00>月<00:01.50>亮<00:02.00>代<00:02.50>表 <00:03.00>我"),
+            "{out}"
+        );
+        let back = import_lrc(&out);
+        assert_eq!(
+            crate::lyrics::normalize_text(&back[0].text),
+            "月亮代表 我的心"
+        );
+        assert_eq!(back[0].words().len(), 7);
+        // UltraStar: a note per character.
+        let us = export_ultrastar(&[tl], None, None, None, None);
+        assert_eq!(
+            us.lines().filter(|l| l.starts_with(": ")).count(),
+            7,
+            "{us}"
+        );
+    }
+
+    #[test]
     fn ultrastar_export_joins_syllables_and_round_trips() {
         let mut line = LyricLine::new("beau|ti|ful day");
         line.start = Some(1.0);
         line.word_overrides = vec![Some(1.0), Some(1.5), Some(2.0), Some(3.0)];
         let tl = TimedLine::from_line(&line, 1.0, 4.0);
-        let out = export_ultrastar(&[tl], None, None, None);
+        let out = export_ultrastar(&[tl], None, None, None, None);
         let back = import_ultrastar(&out).unwrap();
         assert_eq!(back[0].text, "beau|ti|ful day");
         for (a, b) in back[0].word_overrides.iter().zip(&line.word_overrides) {

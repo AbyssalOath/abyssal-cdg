@@ -76,7 +76,10 @@ const CURRENT_ROW: u8 = 6;
 /// otherwise unused outside the title card), so this doesn't crowd
 /// anything else out.
 const BACKING_ROW: u8 = 8;
+/// The next-line preview: one row (10), or rows 10-11 for a line in
+/// Chinese, Japanese or Korean ([`crate::cdg_text::wants_two_rows`]).
 const PREVIEW_ROW: u8 = 10;
+const PREVIEW_ROWS: u8 = 2;
 const COUNTDOWN_ROW: u8 = 13;
 
 /// How the `.cdg` screen is laid out - see the module docs. Saved per
@@ -613,9 +616,10 @@ fn drain_background(
 /// smooth font, one that doesn't fit at [`crate::cdg_text::MIN_BAND_PX`])
 /// is split at the word boundary
 /// nearest its middle ([`crate::lyrics::best_split_word`] - the same point
-/// the checklist's "Split line" fix uses), repeatedly, until every piece
-/// fits or is a single word (which still gets clipped - there's nowhere to
-/// break it). The user's lyrics are untouched; this only changes what the
+/// the checklist's "Split line" fix uses), or, with no space to break at,
+/// between two Chinese or Japanese characters
+/// ([`crate::lyrics::best_split_in_word`]), repeatedly, until every piece
+/// fits or can't be broken (it still gets clipped). The user's lyrics are untouched; this only changes what the
 /// `.cdg` draws.
 ///
 /// Every piece's units are pinned (as manual start/end overrides) to the
@@ -627,24 +631,28 @@ fn drain_background(
 /// change lands between them.
 fn wrap_for_cdg(line: &TimedLine, font: CdgFont) -> Vec<TimedLine> {
     let shown = crate::lyrics::normalize_text(&line.text);
-    let fits = if font.is_classic() {
+    let drawn = font.for_text(&shown);
+    let fits = if drawn.is_classic() {
         shown.chars().count() <= SAFE_COLS as usize
     } else {
-        crate::cdg_text::fits(font, &shown, PREFERRED_SCALE)
+        crate::cdg_text::fits(drawn, &shown, PREFERRED_SCALE)
     };
+    // At a space; else, for Chinese and Japanese, between two characters.
     let split = if fits {
         None
     } else {
+        let words: Vec<&str> = line.text.split_whitespace().collect();
         crate::lyrics::best_split_word(&line.text)
+            .map(|k| (words[..k].join(" "), words[k..].join(" ")))
+            .or_else(|| {
+                crate::lyrics::best_split_in_word(&line.text)
+                    .map(|(w, off)| crate::lyrics::split_text_in_word(&line.text, w, off))
+            })
     };
-    let Some(k) = split else {
+    let Some((first_text, second_text)) = split else {
         return vec![line.clone()];
     };
-    let words: Vec<&str> = line.text.split_whitespace().collect();
-    let units_before: usize = words[..k]
-        .iter()
-        .map(|w| crate::lyrics::timing_units(w).len())
-        .sum();
+    let units_before = crate::lyrics::timing_units(&first_text).len();
     let timings = word_timings(line);
     let pinned = |range: std::ops::Range<usize>| -> (Vec<Option<f64>>, Vec<Option<f64>>) {
         timings[range]
@@ -658,7 +666,7 @@ fn wrap_for_cdg(line: &TimedLine, font: CdgFont) -> Vec<TimedLine> {
         .clamp(line.start, line.end);
 
     let mut first = line.clone();
-    first.text = words[..k].join(" ");
+    first.text = first_text;
     first.end = split_time;
     first.sing_end = timings[..units_before]
         .last()
@@ -667,7 +675,7 @@ fn wrap_for_cdg(line: &TimedLine, font: CdgFont) -> Vec<TimedLine> {
     (first.word_overrides, first.word_end_overrides) = pinned(0..units_before);
 
     let mut second = line.clone();
-    second.text = words[k..].join(" ");
+    second.text = second_text;
     second.start = split_time;
     second.sing_end = line.sing_end.clamp(split_time, line.end);
     second.starts_new_block = false;
@@ -687,9 +695,15 @@ fn wrap_for_cdg(line: &TimedLine, font: CdgFont) -> Vec<TimedLine> {
 /// - a smooth font (`cdg_text.rs`): always in a 2-row band. A 1-row row
 ///   keeps the pixel font, which reads better that small, unless the text
 ///   has characters the pixel font can't draw.
+///
+/// A line with characters the pixel font can't draw (Chinese, Japanese,
+/// Korean, Cyrillic...) is drawn in the smooth font even when the classic
+/// one is chosen ([`CdgFont::for_text`]).
 fn layout_line(text: &str, rows: u8, font: CdgFont) -> LineLayout {
     // Display text: single spaces, syllable marks (`beau|ti|ful`) removed.
     let joined = crate::lyrics::normalize_text(text);
+    // Lines the pixel font can't draw go to the smooth font.
+    let font = font.for_text(&joined);
     let smooth = !font.is_classic()
         && !joined.is_empty()
         && (rows >= 2 || !crate::font::cdg_unsupported_chars(&joined).is_empty());
@@ -1192,11 +1206,46 @@ fn schedule_countdown_dots(
     }
 }
 
-/// Clears the title/artist intro card's rows.
+/// Clears the title/artist intro card's rows. The artist and the voices
+/// legend can take two rows each ([`card_rows`]), so rows 4-7 may hold
+/// them: rows beyond the usual two are only cleared where they're drawn on.
 fn clear_title_card(w: &mut CdgWriter) {
     clear_band(w, TITLE_ROW, PREFERRED_SCALE);
     clear_row(w, ARTIST_ROW);
     clear_row(w, LEGEND_ROW);
+    let extra = band_writes(w, LEGEND_ROW + 1, 2, None, BG);
+    apply_writes(w, &extra);
+}
+
+/// The title card's artist and legend rows: each 1 row, or 2 for text in
+/// Chinese, Japanese or Korean; the legend goes under the artist. Returns
+/// (artist rows, legend row, legend rows).
+fn card_rows(artist: Option<&str>, legend: &str) -> (u8, u8, u8) {
+    let two = |t: &str| {
+        if crate::cdg_text::wants_two_rows(t) {
+            2
+        } else {
+            1
+        }
+    };
+    let artist_rows = artist.map_or(1, two);
+    (artist_rows, ARTIST_ROW + artist_rows, two(legend))
+}
+
+/// Clears whatever the `rows`-tall band at `row` shows, tile by tile only
+/// where something's drawn (a full clear costs a packet per tile).
+fn clear_drawn(w: &mut CdgWriter, row: u8, rows: u8) {
+    let writes = band_writes(w, row, rows, None, BG);
+    apply_writes(w, &writes);
+}
+
+/// Rows the next-line preview's text takes.
+fn preview_rows(text: &str) -> u8 {
+    if crate::cdg_text::wants_two_rows(text) {
+        2
+    } else {
+        1
+    }
 }
 
 /// [`schedule_countdown_dots`] for the intro countdown, which can overlap
@@ -1437,19 +1486,25 @@ pub fn render_cdg_with_settings(
             TITLE,
         );
     }
+    let legend_singers = singer_legend(timed_lines, backing_track);
+    let (legend_text, legend_colors) = legend_text_and_colors(palette, &legend_singers);
+    let (artist_rows, legend_row, legend_rows) = card_rows(artist, &legend_text);
     if let Some(a) = artist {
         draw_row(
             &mut w,
             ARTIST_ROW,
-            &layout_line(&format!("by {a}"), 1, font),
+            &layout_line(&format!("by {a}"), artist_rows, font),
             BG,
             ARTIST,
         );
     }
-    let legend_singers = singer_legend(timed_lines, backing_track);
     if !legend_singers.is_empty() {
-        let (text, colors) = legend_text_and_colors(palette, &legend_singers);
-        draw_legend_row(&mut w, LEGEND_ROW, &layout_line(&text, 1, font), &colors);
+        draw_legend_row(
+            &mut w,
+            legend_row,
+            &layout_line(&legend_text, legend_rows, font),
+            &legend_colors,
+        );
     }
     // Only actually spend stream time on the title-card rows (and the wipe
     // that clears them) when there's something to show there - with no
@@ -1519,8 +1574,10 @@ pub fn render_cdg_with_settings(
                 writes.extend(band_writes(&w, COUNTDOWN_ROW, 1, None, BG));
                 if i == 0 && card_clear_with_first_line {
                     writes.extend(band_writes(&w, TITLE_ROW, PREFERRED_SCALE, None, BG));
-                    writes.extend(band_writes(&w, ARTIST_ROW, 1, None, BG));
-                    writes.extend(band_writes(&w, LEGEND_ROW, 1, None, BG));
+                    // Rows 4-5: the artist and legend (or a 2-row artist).
+                    // Rows 6-7 (a 2-row legend's) are the current line's
+                    // band, which `band_writes` above already redraws.
+                    writes.extend(band_writes(&w, ARTIST_ROW, 2, None, BG));
                 }
                 let lead = writes.len() as f64 / crate::cdg::PACKETS_PER_SEC;
                 lane.advance(&mut w, (line.start - lead).max(0.0));
@@ -1544,7 +1601,7 @@ pub fn render_cdg_with_settings(
         // than delaying that first highlight.
         let next_layout = timed_lines
             .get(i + 1)
-            .map(|next| layout_line(&next.text, 1, font));
+            .map(|next| layout_line(&next.text, preview_rows(&next.text), font));
         let mut preview_drawn = false;
 
         // Per timing unit (syllables of `beau|ti|ful` separately).
@@ -1568,7 +1625,8 @@ pub fn render_cdg_with_settings(
         let first_at = events.first().map(|e| e.at);
         for ev in &events {
             if page.is_none() && !preview_drawn && Some(ev.at) != first_at {
-                let writes = band_writes(&w, PREVIEW_ROW, 1, next_layout.as_ref(), PREVIEW);
+                let writes =
+                    band_writes(&w, PREVIEW_ROW, PREVIEW_ROWS, next_layout.as_ref(), PREVIEW);
                 apply_writes(&mut w, &writes);
                 preview_drawn = true;
             }
@@ -1577,7 +1635,7 @@ pub fn render_cdg_with_settings(
         }
 
         if page.is_none() && !preview_drawn {
-            let writes = band_writes(&w, PREVIEW_ROW, 1, next_layout.as_ref(), PREVIEW);
+            let writes = band_writes(&w, PREVIEW_ROW, PREVIEW_ROWS, next_layout.as_ref(), PREVIEW);
             apply_writes(&mut w, &writes);
         }
 
@@ -1596,6 +1654,7 @@ pub fn render_cdg_with_settings(
             if page.is_none() {
                 lane.advance(&mut w, line.sing_end);
                 clear_row(&mut w, PREVIEW_ROW);
+                clear_drawn(&mut w, PREVIEW_ROW + 1, PREVIEW_ROWS - 1);
             }
 
             // Let the just-finished line linger fully highlighted for a
@@ -1651,6 +1710,62 @@ pub fn render_cdg_with_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pictures of a `.cdg` with Chinese, Japanese and Korean lines, both
+    /// fonts, to look at: `SHOW_DIR=<folder> cargo test -- --ignored
+    /// --nocapture cjk_cdg_pictures`. Each picture is 3x size.
+    #[test]
+    #[ignore]
+    fn cjk_cdg_pictures() {
+        let dir = std::path::PathBuf::from(std::env::var("SHOW_DIR").unwrap());
+        let texts = [
+            ("月亮代表我的心", 2.0),
+            ("你问我爱你有多深", 6.0),
+            ("きょうは「ラーメン」が食べたい", 10.0),
+            ("사랑해 너를 사랑해", 14.0),
+            ("Hello 你好 world", 18.0),
+        ];
+        let lines: Vec<TimedLine> = texts
+            .iter()
+            .map(|&(t, at)| TimedLine::new(t.to_string(), at, at + 3.5, Singer::Default))
+            .collect();
+        for font in [CdgFont::Classic, CdgFont::DejaVuSansBold] {
+            let bytes = render_cdg_with_settings(
+                &lines,
+                &[],
+                23.0,
+                &Palette::default(),
+                Some("月亮代表我的心"),
+                Some("邓丽君"),
+                &TimingSettings::default(),
+                None,
+                CdgLayout::Classic,
+                font,
+            );
+            let mut play = crate::cdg_decode::CdgPlayback::new(bytes);
+            let times: Vec<f64> = match std::env::var("TIMES") {
+                Ok(v) => v.split(',').map(|x| x.parse().unwrap()).collect(),
+                Err(_) => vec![1.0, 3.8, 7.5, 11.5, 15.5, 19.5],
+            };
+            for t in times {
+                play.seek(t);
+                let rgba = play.rgba();
+                let img = image::RgbaImage::from_raw(300, 216, rgba).unwrap();
+                let big =
+                    image::imageops::resize(&img, 900, 648, image::imageops::FilterType::Nearest);
+                let name = format!(
+                    "{}-{t:04.1}.png",
+                    if font.is_classic() {
+                        "classic"
+                    } else {
+                        "smooth"
+                    }
+                );
+                big.save(dir.join(name)).unwrap();
+            }
+        }
+    }
+
     use crate::lyrics::countdown_window_between;
 
     #[test]
@@ -2626,6 +2741,77 @@ mod tests {
         let out = wrap_for_cdg(&huge, CdgFont::Classic);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].text, huge.text);
+    }
+
+    #[test]
+    fn a_long_chinese_line_wraps_between_characters_keeping_its_timing() {
+        let text = "月亮代表我的心你问我爱你有多深".repeat(2); // 30 characters
+        let line = TimedLine::new(text.clone(), 1.0, 9.0, Singer::Default);
+        for font in [CdgFont::Classic, CdgFont::DejaVuSansBold] {
+            let pieces = wrap_for_cdg(&line, font);
+            assert_eq!(pieces.len(), 2, "{font:?}");
+            assert_eq!(pieces[0].text, "月亮代表我的心你问我爱你有多深");
+            assert_eq!(format!("{}{}", pieces[0].text, pieces[1].text), text);
+            for p in &pieces {
+                assert!(crate::cdg_text::fits(CdgFont::DejaVuSansBold, &p.text, 2));
+            }
+            // Exactly the same wipe, character for character.
+            assert_eq!(unit_times(&pieces), unit_times(std::slice::from_ref(&line)));
+        }
+    }
+
+    #[test]
+    fn chinese_previews_take_two_rows_and_leave_nothing_behind() {
+        let lines = timed_lines(&[
+            ("月亮代表我的心", 1.0),
+            ("你问我爱你有多深", 4.0),
+            ("hello there", 7.0),
+            ("bye now", 10.0),
+        ]);
+        let bytes = render_layout(&lines, 14.0, CdgLayout::Classic);
+        // The Chinese preview: rows 10 and 11.
+        let rows = inked_rows(&bytes, 1.6);
+        assert!(
+            rows[PREVIEW_ROW as usize] && rows[PREVIEW_ROW as usize + 1],
+            "{rows:?}"
+        );
+        // The English preview after it: row 10 only, row 11 cleared.
+        let rows = inked_rows(&bytes, 4.6);
+        assert!(rows[PREVIEW_ROW as usize], "{rows:?}");
+        assert!(!rows[PREVIEW_ROW as usize + 1], "{rows:?}");
+        // Nothing reaches the countdown row or the backing row.
+        for t in [1.6, 4.6] {
+            let rows = inked_rows(&bytes, t);
+            assert!(!rows[COUNTDOWN_ROW as usize] && !rows[BACKING_ROW as usize]);
+        }
+    }
+
+    #[test]
+    fn a_chinese_artist_and_the_voices_take_two_rows_on_the_title_card() {
+        let mut lines = timed_lines(&[("月亮代表我的心", 7.0), ("你问我爱你有多深", 10.0)]);
+        lines[0].singer = Singer::Male;
+        lines[1].singer = Singer::Female;
+        let settings = TimingSettings::default();
+        let timed = crate::lyrics::resolve_timing_with_settings(&lines, Some(14.0), &settings);
+        let bytes = render_cdg_with_settings(
+            &timed,
+            &[],
+            14.0,
+            &Palette::default(),
+            Some("月亮代表我的心"),
+            Some("邓丽君"),
+            &settings,
+            None,
+            CdgLayout::Classic,
+            CdgFont::Classic,
+        );
+        let rows = inked_rows(&bytes, 0.5);
+        // Title 1-2, a blank row, artist 4-5, the legend (English) at 6.
+        assert!(rows[1] && rows[2] && !rows[3], "{rows:?}");
+        assert!(rows[4] && rows[5] && rows[6] && !rows[7], "{rows:?}");
+        // All of it gone once the card's done, before the first line.
+        let rows = inked_rows(&bytes, 6.0);
+        assert!((1..=7).all(|r| !rows[r]), "{rows:?}");
     }
 
     #[test]

@@ -79,6 +79,10 @@ const HOP_SAMPLES: usize = 320;
 pub struct WordAlignment {
     pub start: f64,
     pub end: f64,
+    /// How sure the model is the word is sung here, 0 to 1: the average
+    /// over its letters of the model's best probability for that letter
+    /// where it was placed. 1 for a word with nothing to align.
+    pub sure: f32,
 }
 
 /// A bundled forced-alignment language - see the module docs for how each
@@ -251,6 +255,12 @@ impl Aligner {
         })
     }
 
+    /// Swaps in another song's audio (16 kHz mono, as `load_mono_16k`
+    /// gives it), keeping the loaded model - for the hands-off batch.
+    pub fn set_samples(&mut self, samples: Vec<f32>) {
+        self.samples = samples;
+    }
+
     /// Aligns `words` (in order) against this aligner's audio, restricting
     /// analysis to `[window_start, window_end)` seconds - returns one
     /// [`WordAlignment`] per word, in absolute (whole-song) time.
@@ -283,6 +293,22 @@ impl Aligner {
         let logits = self.run_model(&normalized)?;
         let log_probs = ctc::log_softmax(&logits);
 
+        let frame_to_time = |frame: usize| -> f64 {
+            window_start + frame as f64 * (HOP_SAMPLES as f64 / MODEL_SAMPLE_RATE as f64)
+        };
+        self.align_tokens(words, &log_probs, frame_to_time)
+    }
+
+    /// Words (in order) aligned against `log_probs` (`[frames][vocab]`):
+    /// each word's start and end, with `frame_to_time` turning frames into
+    /// song seconds. Shared by [`Self::align_line`] and
+    /// [`Self::align_song`].
+    fn align_tokens(
+        &self,
+        words: &[&str],
+        log_probs: &[Vec<f32>],
+        frame_to_time: impl Fn(usize) -> f64,
+    ) -> Result<Vec<WordAlignment>> {
         // Flatten every word's tokens into one target sequence, with the
         // vocab's word-delimiter token between adjacent words (matching
         // how these models were trained: continuous speech transcripts
@@ -292,7 +318,7 @@ impl Aligner {
         let mut tokens = Vec::new();
         let mut word_ranges = Vec::with_capacity(words.len());
         for (i, word) in words.iter().enumerate() {
-            if i > 0 {
+            if i > 0 && !runs_on(words[i - 1], word) {
                 tokens.push(self.vocab.word_delim_id);
             }
             let start = tokens.len();
@@ -301,15 +327,11 @@ impl Aligner {
         }
         anyhow::ensure!(
             tokens.iter().any(|&t| t != self.vocab.word_delim_id),
-            "none of this line's words contain a character this language's model recognizes"
+            "none of these words contain a character this language's model recognizes"
         );
 
         let (dedup_tokens, mapping) = ctc::separate_repeats(&tokens, self.vocab.blank_id);
-        let spans = ctc::forced_align(&log_probs, &dedup_tokens, self.vocab.blank_id);
-
-        let frame_to_time = |frame: usize| -> f64 {
-            window_start + frame as f64 * (HOP_SAMPLES as f64 / MODEL_SAMPLE_RATE as f64)
-        };
+        let spans = ctc::forced_align(log_probs, &dedup_tokens, self.vocab.blank_id);
 
         let result = word_ranges
             .into_iter()
@@ -325,18 +347,78 @@ impl Aligner {
                         spans.first().map(|s| s.start_frame).unwrap_or(0)
                     };
                     let t = frame_to_time(anchor_frame);
-                    WordAlignment { start: t, end: t }
+                    WordAlignment {
+                        start: t,
+                        end: t,
+                        sure: 1.0,
+                    }
                 } else {
                     let first = spans[mapping[range.start]];
                     let last = spans[mapping[range.end - 1]];
+                    let sure = range
+                        .clone()
+                        .map(|k| {
+                            let (span, token) = (spans[mapping[k]], dedup_tokens[mapping[k]]);
+                            (span.start_frame..span.end_frame.max(span.start_frame + 1))
+                                .filter_map(|f| log_probs.get(f)?.get(token as usize))
+                                .fold(f32::NEG_INFINITY, |a, &b| a.max(b))
+                                .exp()
+                        })
+                        .sum::<f32>()
+                        / range.len() as f32;
                     WordAlignment {
                         start: frame_to_time(first.start_frame),
                         end: frame_to_time(last.end_frame),
+                        sure,
                     }
                 }
             })
             .collect();
         Ok(result)
+    }
+
+    /// Aligns a whole song's words (in order) against the whole song at
+    /// once, for lyrics with no times at all: every word has to be placed,
+    /// in order, so repeated choruses and long gaps sort themselves out.
+    /// The model runs over pieces of about 20 s (cut where it's quietest);
+    /// the alignment itself is over the whole song.
+    pub fn align_song(
+        &mut self,
+        words: &[&str],
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<WordAlignment>> {
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rate = MODEL_SAMPLE_RATE as usize;
+        let mut log_probs: Vec<Vec<f32>> = Vec::new();
+        let mut frame_times: Vec<f64> = Vec::new();
+        let samples = std::mem::take(&mut self.samples);
+        let result = (|| {
+            for (a, b) in pieces(&samples, rate) {
+                anyhow::ensure!(
+                    !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    "stopped"
+                );
+                let piece = &samples[a..b];
+                if piece.len() < HOP_SAMPLES * 4 {
+                    continue;
+                }
+                let logits = self.run_model(&normalize_zscore(piece))?;
+                for (f, row) in ctc::log_softmax(&logits).into_iter().enumerate() {
+                    frame_times.push((a + f * HOP_SAMPLES) as f64 / rate as f64);
+                    log_probs.push(row);
+                }
+            }
+            Ok(())
+        })();
+        self.samples = samples;
+        result?;
+        anyhow::ensure!(!log_probs.is_empty(), "the song is too short to analyze");
+        let last = *frame_times.last().unwrap_or(&0.0);
+        self.align_tokens(words, &log_probs, |f| {
+            frame_times.get(f).copied().unwrap_or(last + 0.02)
+        })
     }
 
     /// Runs the ONNX model on one (already 16kHz-mono-normalized) window,
@@ -368,6 +450,52 @@ impl Aligner {
     }
 }
 
+/// Whether `next` follows `prev` with no word break: both Chinese or
+/// Japanese characters (see [`crate::lyrics::align_words`]), which are
+/// written, and were trained on, without spaces between them.
+fn runs_on(prev: &str, next: &str) -> bool {
+    let last = prev.chars().rev().find(|c| c.is_alphanumeric());
+    let first = next.chars().find(|c| c.is_alphanumeric());
+    matches!((last, first), (Some(a), Some(b))
+        if crate::lyrics::is_syllable_char(a) && crate::lyrics::is_syllable_char(b))
+}
+
+/// The pieces [`Aligner::align_song`] runs the model on: about this long
+/// (the model's memory grows with the square of the length)...
+const PIECE_SECS: f64 = 20.0;
+/// ...cut at the quietest moment up to this far either side of that.
+const PIECE_SLACK_SECS: f64 = 5.0;
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+}
+
+/// Splits `samples` into `[start, end)` pieces of about [`PIECE_SECS`],
+/// each cut at the quietest 0.1 s near there, so words are rarely split.
+fn pieces(samples: &[f32], rate: usize) -> Vec<(usize, usize)> {
+    let step = rate / 10;
+    let (want, slack) = (
+        (PIECE_SECS * rate as f64) as usize,
+        (PIECE_SLACK_SECS * rate as f64) as usize,
+    );
+    let mut out = Vec::new();
+    let mut start = 0;
+    while samples.len() - start > want + slack {
+        let (lo, hi) = (start + want - slack, start + want + slack);
+        let cut = (lo..hi)
+            .step_by(step)
+            .min_by(|&x, &y| rms(&samples[x..x + step]).total_cmp(&rms(&samples[y..y + step])))
+            .map(|x| x + step / 2)
+            .unwrap_or(start + want);
+        out.push((start, cut));
+        start = cut;
+    }
+    if start < samples.len() {
+        out.push((start, samples.len()));
+    }
+    out
+}
+
 /// Zero-mean, unit-variance normalization of the raw waveform - what
 /// `Wav2Vec2FeatureExtractor`'s `do_normalize=True` does before handing
 /// audio to the model (confirmed in every bundled model's own
@@ -387,7 +515,7 @@ fn normalize_zscore(samples: &[f32]) -> Vec<f32> {
 }
 
 /// Decodes `path` fully to mono `f32` samples at [`MODEL_SAMPLE_RATE`].
-fn load_mono_16k(path: &Path) -> Result<Vec<f32>> {
+pub(crate) fn load_mono_16k(path: &Path) -> Result<Vec<f32>> {
     let source = crate::audio::open_decoder(path)?;
     let channels = source.channels().max(1) as usize;
     let sample_rate = source.sample_rate().max(1);
@@ -410,6 +538,15 @@ fn load_mono_16k(path: &Path) -> Result<Vec<f32>> {
         Ok(mono)
     } else {
         resample_mono(mono, sample_rate)
+    }
+}
+
+/// Mono `samples` at `rate` Hz, at 16 kHz.
+pub(crate) fn to_16k(samples: Vec<f32>, rate: u32) -> Result<Vec<f32>> {
+    if rate == MODEL_SAMPLE_RATE {
+        Ok(samples)
+    } else {
+        resample_mono(samples, rate)
     }
 }
 
@@ -441,6 +578,42 @@ fn resample_mono(samples: Vec<f32>, rate_in: u32) -> Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_characters_run_on_without_a_word_break() {
+        assert!(runs_on("月", "亮"));
+        assert!(runs_on("「愛」、", "ね。"));
+        assert!(!runs_on("LOVE", "で"));
+        assert!(!runs_on("hello", "world"));
+        assert!(!runs_on("사랑해", "너를"));
+    }
+
+    #[test]
+    fn long_audio_is_cut_in_its_quiet_moments() {
+        let rate = 1000;
+        // 50 s of sound with quiet gaps at 18 s and 41 s.
+        let samples: Vec<f32> = (0..50 * rate)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                if (18.0..18.3).contains(&t) || (41.0..41.3).contains(&t) {
+                    0.0
+                } else {
+                    0.5
+                }
+            })
+            .collect();
+        let p = pieces(&samples, rate);
+        assert_eq!(p.len(), 3, "{p:?}");
+        assert_eq!(p[0].0, 0);
+        assert_eq!(p[2].1, samples.len());
+        assert!(p.windows(2).all(|w| w[0].1 == w[1].0));
+        let cut1 = p[0].1 as f64 / rate as f64;
+        let cut2 = p[1].1 as f64 / rate as f64;
+        assert!((18.0..18.3).contains(&cut1), "{cut1}");
+        assert!((41.0..41.3).contains(&cut2), "{cut2}");
+        // Short audio is one piece.
+        assert_eq!(pieces(&samples[..10 * rate], rate), [(0, 10 * rate)]);
+    }
 
     /// End-to-end smoke test against the *real* English model and a real
     /// synthesized-speech WAV with a known transcript (generated via

@@ -12,10 +12,18 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="License: AGPL-3.0"></a>
 </p>
 
-**Make real karaoke files from a song and its lyrics.** Load the audio,
-paste the lyrics, tap along - and export a `.cdg` for karaoke machines and
-MP3+G players, an MP4 karaoke video, subtitles, or lyric files. No
-instrumental? Built-in AI vocal removal makes one.
+**Make karaoke, play it, and host the night.** One free app for all three:
+
+- **Make** real karaoke files from a song and its lyrics: a `.cdg` for
+  karaoke machines and MP3+G players, an MP4 karaoke video, subtitles, or
+  lyric files. No instrumental? Built-in AI vocal removal makes one. No
+  lyrics? It can find them online, or write them out from the singing.
+  Got a whole folder of songs? It can do them all, hands-off.
+- **Play** the karaoke songs you already have with **▶ Just play**: drag
+  them in, they play on your TV. No setup.
+- **Host** a karaoke night with **Host mode** (beta): your song library,
+  the singer rotation, a screen for the TV, and song requests from
+  guests' phones.
 
 **Built for karaoke that's actually on time.** Ever sung along to a custom
 karaoke video where the words light up too early, too late, not at all, or
@@ -46,6 +54,37 @@ and macOS, and the Linux AppImage needs `chmod +x` first.
 **[docs/INSTALLING.md](docs/INSTALLING.md)** has the one-click way past
 each, plus how to verify your download.
 
+## What your computer needs
+
+Everything runs on your computer's processor: no graphics card is used,
+so a gaming GPU doesn't speed anything up. Making, playing and hosting
+karaoke run on almost any computer. The AI parts (vocal removal,
+Auto-align, writing out the words, the UltraStar melody and the
+📂 Whole folder batch) work on any computer that runs the app. They're
+quicker with more processor cores.
+
+| | Needed | Recommended for the AI parts |
+|---|---|---|
+| System | Windows 10 or 11 (64-bit), macOS (Apple Silicon or Intel), or 64-bit Linux (Ubuntu 22.04 or newer, or similar) | |
+| Processor | Any 64-bit processor with 2 or more cores | 8 cores or more (a recent Intel Core i7, AMD Ryzen 7, or any Apple Silicon Mac) |
+| Memory | 8 GB | 16 GB |
+| Disk space | About 250 MB for the app, plus your songs and exports | Up to about 2.5 GB more for the AI models, which download the first time each is used: Auto-align about 320 MB per language (1.2 GB for Chinese, Japanese or Korean), writing out the words about 870 MB |
+
+How long the AI parts take for one 3-minute song, measured on an 8-core
+laptop processor (AMD Ryzen 7 5850U) and on the same computer held to
+fewer cores:
+
+| | 8 cores | 4 cores | 2 cores |
+|---|---|---|---|
+| Vocal removal (also the first step of Auto-align, writing out, the melody and Whole folder) | 2 min | 7 min | 14 min |
+| Auto-align (after vocal removal) | 35 s | 2 min | about 4 min* |
+| Writing out the words (after vocal removal) | 1 min | 4 min | about 8 min* |
+
+\* Estimated from the 4-core time; the others were measured.
+
+A video export takes a few minutes more, depending on its size. The
+AI parts use up to about 3 GB of memory while they run.
+
 **You're responsible for the audio and lyrics you use with this tool** -
 see [DISCLAIMER.md](DISCLAIMER.md).
 
@@ -74,6 +113,13 @@ once you know your way around.
 ## Highlights
 
 **Timing**
+- **Find the lyrics online** by artist and title (LRCLIB), often with each
+  line's time already, the match closest to your audio's length first.
+- **No lyrics anywhere? Write them out from the singing** with the Whisper
+  speech model, on your computer, as timed lines to fix.
+- **A whole folder, hands-off**: music out, lyrics found (beside the song,
+  online or written out), every word timed, exported; then a list of the
+  songs to check, and why.
 - Tap-along with latency compensation, slow-down (0.5×/0.75×), line and A-B
   looping, and one-tap hand-off for lines sung back to back.
 - **Words tap mode**: hold Space for each word (press = start, release =
@@ -83,6 +129,8 @@ once you know your way around.
   **auto-align** (a speech model run against isolated vocals; best-effort,
   so give it a listen).
 - **Syllable timing** for held words: `beau|ti|ful`.
+- **Chinese, Japanese and Korean** in the `.cdg`, the video and the
+  preview, timed character by character.
 - **Copy a chorus's timing** onto its repeats in one go.
 
 **Looks**
@@ -101,7 +149,14 @@ once you know your way around.
 - MP4 video in 16:9 or vertical 9:16, 720p to 4K.
 - Instrumental and vocals-only audio (built-in AI vocal removal), with
   the option to keep the real voice in spoken parts.
-- `.ass` karaoke subtitles, `.srt`, LRC and UltraStar.
+- `.ass` karaoke subtitles, `.srt`, LRC and UltraStar (with the sung
+  melody, heard in the song, for singing games).
+
+**Just play**
+
+- ▶ Just play: a simple karaoke player for songs you already have. Drag
+  MP3+G zips, `.cdg` files or videos onto it and they play one after
+  another on your TV, with key and tempo. No setup.
 
 **Host mode** (beta, off until you turn it on)
 - Run a karaoke night: a searchable library of your `.cdg`, MP3+G and

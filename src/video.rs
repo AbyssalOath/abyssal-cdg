@@ -1696,6 +1696,12 @@ pub fn render_video(
             FontArc::try_from_slice(DEJAVU_BOLD).context("failed to parse embedded bold font")?,
         ),
     };
+    // Chinese, Japanese and Korean from the bundled font, whatever the
+    // lyric font (see `font_fallback.rs`).
+    let (regular, bold) = (
+        crate::font_fallback::with_cjk(regular),
+        crate::font_fallback::with_cjk(bold),
+    );
 
     let (w, h) = style.frame_size(resolution);
     let card_end = crate::export::title_card_end(timed_lines);
@@ -2329,6 +2335,71 @@ mod tests {
         let female_start = "Male   ".chars().count();
         assert_eq!(colors[female_start].r, palette.female_unsung.r);
         assert_eq!(colors[female_start].g, palette.female_unsung.g);
+    }
+
+    /// Frames of a video with Chinese, Japanese and Korean lines, in the
+    /// default font and Nosifer, to look at: `SHOW_DIR=<folder> cargo test
+    /// -- --ignored cjk_video_frames`.
+    #[test]
+    #[ignore]
+    fn cjk_video_frames() {
+        let dir = std::path::PathBuf::from(std::env::var("SHOW_DIR").unwrap());
+        let texts = [
+            "月亮代表我的心",
+            "きょうは「ラーメン」が食べたい",
+            "사랑해 너를 사랑해",
+            "Hello 你好 world",
+        ];
+        let mut lines: Vec<LyricLine> = texts.iter().map(|t| LyricLine::new(*t)).collect();
+        for (i, l) in lines.iter_mut().enumerate() {
+            l.start = Some(6.0 + i as f64 * 3.0);
+        }
+        let timed = resolve_timing(&lines, Some(20.0));
+        let blocks = group_into_blocks(&timed);
+        let palette = test_palette();
+        let nosifer = FontArc::try_from_slice(include_bytes!(
+            "../assets/fonts/nosifer/Nosifer-Regular.ttf"
+        ))
+        .unwrap();
+        let fonts = [
+            (
+                "dejavu",
+                FontArc::try_from_slice(DEJAVU_REGULAR).unwrap(),
+                FontArc::try_from_slice(DEJAVU_BOLD).unwrap(),
+            ),
+            ("nosifer", nosifer.clone(), nosifer),
+        ];
+        let card_end = crate::export::title_card_end(&timed);
+        for (name, regular, bold) in fonts {
+            let (regular, bold) = (
+                crate::font_fallback::with_cjk(regular),
+                crate::font_fallback::with_cjk(bold),
+            );
+            for t in [2.0, 7.0, 10.5] {
+                let mut canvas = Canvas::new(1280, 720);
+                canvas.fill(palette.background);
+                render_frame(
+                    &mut canvas,
+                    &regular,
+                    &bold,
+                    &timed,
+                    &[],
+                    &blocks,
+                    &palette,
+                    Some("月亮代表我的心"),
+                    Some("邓丽君"),
+                    card_end,
+                    t,
+                    &TimingSettings::default(),
+                    false,
+                    None,
+                );
+                image::RgbImage::from_raw(1280, 720, canvas.buf)
+                    .unwrap()
+                    .save(dir.join(format!("video-{name}-{t:04.1}.png")))
+                    .unwrap();
+            }
+        }
     }
 
     #[test]

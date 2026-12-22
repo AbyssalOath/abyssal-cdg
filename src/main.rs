@@ -18,12 +18,16 @@ mod ctc;
 mod export;
 mod ffmpeg_path;
 mod font;
+mod font_fallback;
 mod fonts;
 mod formats;
+mod hands_off;
 #[cfg(feature = "host")]
 mod host;
 mod lyrics;
+mod lyrics_find;
 mod mdx;
+mod melody;
 mod model_assets;
 mod onboarding;
 mod onnxrt;
@@ -40,6 +44,8 @@ mod update;
 mod video;
 mod vocals;
 mod waveform;
+mod whisper;
+mod write_out;
 mod zipfile;
 
 use audio::AudioPlayer;
@@ -588,6 +594,8 @@ fn classify_status(status: &str) -> StatusKind {
         "loaded project",
         "recovered",
         "auto-aligned",
+        "wrote out",
+        "from lrclib",
         "split line",
         "shifted",
     ]) {
@@ -1152,6 +1160,12 @@ struct KaraokeApp {
     /// latency compensation applied by [`compensate_tap`].
     prefs: prefs::Prefs,
     updates: update::Updates,
+    /// 🔎 Find the lyrics (on LRCLIB).
+    find_lyrics: lyrics_find::FindWindow,
+    /// 📂 A whole folder, hands-off.
+    hands_off: hands_off::Window,
+    /// 📝 Write out the words (from the singing, with Whisper).
+    write_out: write_out::WriteOutWindow,
     /// How far the "Shift selection" buttons move the selected lines, in
     /// seconds. Session-only.
     shift_amount_secs: f64,
@@ -1411,6 +1425,8 @@ struct KaraokeApp {
     /// [`lyrics::word_timings`]) or plain line-level LRC1 - word-level is
     /// more precise but some older/simpler LRC readers only handle LRC1.
     lrc_enhanced_words: bool,
+    /// Whether an UltraStar export writes the sung melody.
+    ultrastar_melody: bool,
     /// Folder chosen (once) in the export dialog for all selected outputs.
     export_folder: Option<PathBuf>,
     /// Base filename (no extension) shared by all selected outputs -
@@ -1740,6 +1756,9 @@ struct ExportOptions {
     zip: bool,
     zip_instrumental: bool,
     lrc_enhanced: bool,
+    /// The UltraStar file gets the sung melody (see [`melody`]), which
+    /// needs the vocals separated unless they already are.
+    ultrastar_melody: bool,
     remove_vocals_for_video: bool,
     instrumental_ext: &'static str,
 }
@@ -1790,6 +1809,10 @@ struct ExportInputs {
     /// The song's audio file, if it exists.
     audio_path: Option<PathBuf>,
     audio_duration: Option<f64>,
+    /// The song's vocals, already separated (16 kHz mono, on the song's
+    /// own clock, no lead-in), for the UltraStar melody: the whole-folder
+    /// batch has them, so its exports needn't separate again.
+    vocals_16k: Option<std::sync::Arc<Vec<f32>>>,
 }
 
 impl ExportInputs {
@@ -1828,6 +1851,7 @@ impl ExportInputs {
             keep_sections: p.keep_sections,
             audio_path,
             audio_duration,
+            vocals_16k: None,
         }
     }
 
@@ -1876,6 +1900,33 @@ impl ExportInputs {
         shifted.audio_duration = shifted.audio_duration.map(|d| d + secs);
         shifted
     }
+}
+
+/// The sung melody of `timed`, for the UltraStar file: heard in `vocals`
+/// (16 kHz, on the song's own clock, `lead_in` seconds behind `timed`'s)
+/// when given, else in the export's own separation (on `timed`'s clock).
+fn ultrastar_melody(
+    timed: &[TimedLine],
+    vocals: Option<&Vec<f32>>,
+    lead_in: f64,
+    separation: Option<&Result<vocals::Separation, String>>,
+) -> Result<melody::Melody, String> {
+    let separated;
+    let (samples, behind) = match (vocals, separation) {
+        (Some(v), _) => (v.as_slice(), lead_in),
+        (None, Some(Ok(sep))) => {
+            separated = melody::vocals_16k(sep).map_err(|e| e.to_string())?;
+            (separated.as_slice(), 0.0)
+        }
+        (None, Some(Err(e))) => return Err(e.clone()),
+        (None, None) => return Err("no audio loaded".into()),
+    };
+    let spans: Vec<(f64, f64)> = timed
+        .iter()
+        .map(|t| (t.start - behind, t.end - behind))
+        .collect();
+    let pitches = melody::track(samples, 16_000, &spans).delayed(behind);
+    Ok(melody::Melody::of(timed, &pitches))
 }
 
 /// Host mode plays an Abyssal project (`.abyzl`), or an `.lrc` / UltraStar
@@ -2018,6 +2069,7 @@ fn lyric_file_inputs(lyrics: &Path, audio: &Path) -> Result<ExportInputs, String
         keep_sections: Vec::new(),
         audio_path: Some(audio.to_path_buf()),
         audio_duration: audio::probe_duration_secs(audio).ok().flatten(),
+        vocals_16k: None,
     })
 }
 
@@ -2256,6 +2308,31 @@ fn run_export(
         set_progress(phase_index, 0.0);
     }
 
+    // Vocal separation is shared: if the instrumental export, the
+    // vocals export, and/or the video's "remove vocals" are all
+    // requested together, run the (slow) separation model exactly
+    // once - both stems come out of that single pass (see
+    // `vocals.rs`), so there's never a reason to separate the same
+    // song twice, no matter how many of these are picked.
+    // The UltraStar melody needs the vocals too, unless they came with
+    // the inputs (see `ExportInputs::vocals_16k`).
+    let want_melody = do_ultrastar && opts.ultrastar_melody;
+    let need_separation = do_instrumental
+        || do_vocals
+        || remove_vocals_for_video
+        || (do_zip && zip_instrumental)
+        || (want_melody && inputs.vocals_16k.is_none());
+    let shared_separation: Option<Result<vocals::Separation, String>> =
+        if need_separation && !stop() {
+            audio_path.as_ref().map(|audio_path| {
+                vocals::load_separator()
+                    .and_then(|mut sep| vocals::separate(&mut sep, audio_path, |_| {}, cancel))
+                    .map_err(|e| export_error_text(&e))
+            })
+        } else {
+            None
+        };
+
     if do_ultrastar && !stop() {
         // UltraStar's `#MP3:` header is a bare filename relative to
         // the note file's own folder, not a path - it needs to
@@ -2266,11 +2343,26 @@ fn run_export(
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
         });
+        let melody = want_melody.then(|| {
+            ultrastar_melody(
+                &timed,
+                inputs.vocals_16k.as_deref(),
+                lead_in,
+                shared_separation.as_ref(),
+            )
+        });
+        if let Some(Err(e)) = &melody {
+            outcomes.push(ExportOutcome {
+                label: "UltraStar melody".into(),
+                result: Err(format!("written without it: {e}")),
+            });
+        }
         let text = formats::export_ultrastar(
             &timed,
             title.as_deref(),
             artist.as_deref(),
             mp3_filename.as_deref(),
+            melody.as_ref().and_then(|m| m.as_ref().ok()),
         );
         let r = std::fs::write(&ultrastar_path, text)
             .map(|()| ultrastar_path.clone())
@@ -2349,24 +2441,6 @@ fn run_export(
         }
     }
 
-    // Vocal separation is shared: if the instrumental export, the
-    // vocals export, and/or the video's "remove vocals" are all
-    // requested together, run the (slow) separation model exactly
-    // once - both stems come out of that single pass (see
-    // `vocals.rs`), so there's never a reason to separate the same
-    // song twice, no matter how many of these are picked.
-    let need_separation =
-        do_instrumental || do_vocals || remove_vocals_for_video || (do_zip && zip_instrumental);
-    let shared_separation: Option<Result<vocals::Separation, String>> =
-        if need_separation && !stop() {
-            audio_path.as_ref().map(|audio_path| {
-                vocals::load_separator()
-                    .and_then(|mut sep| vocals::separate(&mut sep, audio_path, |_| {}, cancel))
-                    .map_err(|e| export_error_text(&e))
-            })
-        } else {
-            None
-        };
     // Lines marked "Keep original vocals" get their voice faded back into
     // every vocals-removed output (instrumental, zip, video) - mixed once
     // here and shared, like the separation itself. The "Vocals audio"
@@ -2774,6 +2848,119 @@ struct FontListJob {
     result: FontListResult,
 }
 
+/// What an export with `o` makes, in a few words ("CD+G zip, video"); empty
+/// if nothing's chosen.
+fn export_summary(o: &ExportOptions) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if o.cdg {
+        parts.push(if o.zip { "CD+G zip" } else { "CD+G" });
+    }
+    for (on, name) in [
+        (o.video, "video"),
+        (o.lrc, "LRC"),
+        (o.ultrastar, "UltraStar"),
+        (o.ass, "ASS subtitles"),
+        (o.srt, "SRT subtitles"),
+        (o.instrumental, "instrumental"),
+        (o.vocals, "vocals"),
+    ] {
+        if on {
+            parts.push(name);
+        }
+    }
+    parts.join(", ")
+}
+
+/// Auto-align's work list: each timed line with more than one word (by
+/// `indices` into `lines`), its words, and the stretch of the song to look
+/// for them in - the line's own time, a little wider, but never into its
+/// neighbours'. Shared by the editor's Auto-align and the hands-off batch.
+fn align_requests(
+    lines: &[LyricLine],
+    timed: &[TimedLine],
+    indices: &[usize],
+    total_duration: f64,
+) -> Vec<(usize, Vec<String>, f64, f64)> {
+    let mut requests = Vec::new();
+    for (i, timed_line) in timed.iter().enumerate() {
+        let orig_idx = indices[i];
+        // Whole words, syllable marks removed (Chinese and Japanese a
+        // character at a time) - the speech model aligns words; each
+        // word's time is spread over its syllables after (see
+        // `lyrics::spread_word_timing` in `apply_alignment`).
+        let words = lyrics::align_words(&lines[orig_idx].text);
+        if words.len() < 2 {
+            continue; // nothing to split within a single-word line
+        }
+        let prev_bound = if i > 0 { timed[i - 1].sing_end } else { 0.0 };
+        let next_bound = timed.get(i + 1).map(|t| t.start).unwrap_or(total_duration);
+        let window_start = (timed_line.start - align::WINDOW_PAD_SECS).max(prev_bound);
+        let window_end = (timed_line.sing_end + align::WINDOW_PAD_SECS).min(next_bound);
+        requests.push((orig_idx, words, window_start, window_end));
+    }
+    requests
+}
+
+/// Puts auto-align's results into `lines`: each aligned line's word starts
+/// and ends. Returns how many lines and words were aligned, and what
+/// failed. Shared by the editor's Auto-align and the hands-off batch.
+fn apply_alignment(
+    lines: &mut [LyricLine],
+    outcomes: Vec<AlignOutcome>,
+) -> (usize, usize, Vec<String>) {
+    let mut aligned_lines = 0usize;
+    let mut aligned_words = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for o in outcomes {
+        match o.result {
+            Ok(words) => {
+                if let Some(line) = lines.get_mut(o.line_idx) {
+                    let word_times: Vec<(f64, f64)> =
+                        words.iter().map(|w| (w.start, w.end)).collect();
+                    let unit_times = lyrics::spread_word_timing(&line.text, &word_times);
+                    for (i, &(start, end)) in unit_times.iter().enumerate() {
+                        if let Some(slot) = line.word_overrides.get_mut(i) {
+                            *slot = Some(start);
+                        }
+                        if let Some(slot) = line.word_end_overrides.get_mut(i) {
+                            *slot = Some(end);
+                        }
+                    }
+                    // Keep the line's own start/sing_end in
+                    // sync with the first/last aligned word,
+                    // the same tracking behavior manual
+                    // tapping/dragging have (see
+                    // tap_word_start/tap_word_end and the
+                    // timeline drag handler) - otherwise
+                    // aligned word timing can land outside the
+                    // line's own start/end, needing a second
+                    // manual fix. Safe unconditionally: each
+                    // word's timestamp already comes from
+                    // align_line's own analysis window
+                    // (`window_start`/`window_end` in
+                    // start_word_alignment), which is itself
+                    // already clamped to the neighboring
+                    // lines' own bounds.
+                    if let (Some(first), Some(last)) = (words.first(), words.last()) {
+                        line.start = Some(first.start);
+                        line.sing_end_override = Some(last.end);
+                    }
+                    aligned_lines += 1;
+                    aligned_words += words.len();
+                }
+            }
+            Err(e) => {
+                let text = lines
+                    .get(o.line_idx)
+                    .map(|l| l.text.clone())
+                    .unwrap_or_default();
+                failures.push(format!("\"{text}\": {e}"));
+            }
+        }
+    }
+    (aligned_lines, aligned_words, failures)
+}
+
 /// One already-timed line's forced-alignment result, as reported back from
 /// the background thread [`KaraokeApp::start_word_alignment`] spawns - see
 /// [`AlignJob`].
@@ -2830,6 +3017,9 @@ impl KaraokeApp {
             timing_table_scroll_request: None,
             prefs: prefs::load(APP_ID),
             updates: Default::default(),
+            find_lyrics: Default::default(),
+            hands_off: Default::default(),
+            write_out: Default::default(),
             shift_amount_secs: 0.1,
             loop_mode: None,
             loop_last_pos: None,
@@ -2922,6 +3112,7 @@ impl KaraokeApp {
             batch_running: false,
             zip_instrumental: false,
             lrc_enhanced_words: true,
+            ultrastar_melody: true,
             export_folder: None,
             export_base_name: String::new(),
             instrumental_format: InstrumentalFormat::default(),
@@ -3369,6 +3560,7 @@ impl KaraokeApp {
         self.exported_this_project = false;
         self.last_export_folder = None;
         self.lrc_enhanced_words = true;
+        self.ultrastar_melody = true;
         self.remove_vocals_for_video = false;
         self.instrumental_format = InstrumentalFormat::default();
         // Emptied rather than left as whatever the previous project's name
@@ -4284,26 +4476,7 @@ impl KaraokeApp {
 
         let (timed, indices) = self.resolved_with_indices();
         let total_duration = self.resolved().1;
-        let mut requests: Vec<(usize, Vec<String>, f64, f64)> = Vec::new();
-        for (i, timed_line) in timed.iter().enumerate() {
-            let orig_idx = indices[i];
-            // Whole words, syllable marks removed - the speech model aligns
-            // words; each word's time is spread over its syllables after
-            // (see `lyrics::spread_word_timing` in `poll_align_job`).
-            let words: Vec<String> = lyrics::normalize_text(&self.lines[orig_idx].text)
-                .split(' ')
-                .filter(|w| !w.is_empty())
-                .map(|w| w.to_string())
-                .collect();
-            if words.len() < 2 {
-                continue; // nothing to split within a single-word line
-            }
-            let prev_bound = if i > 0 { timed[i - 1].sing_end } else { 0.0 };
-            let next_bound = timed.get(i + 1).map(|t| t.start).unwrap_or(total_duration);
-            let window_start = (timed_line.start - align::WINDOW_PAD_SECS).max(prev_bound);
-            let window_end = (timed_line.sing_end + align::WINDOW_PAD_SECS).min(next_bound);
-            requests.push((orig_idx, words, window_start, window_end));
-        }
+        let requests = align_requests(&self.lines, &timed, &indices, total_duration);
         if requests.is_empty() {
             self.status =
                 "No timed line has more than one word to align - nothing to do.".to_string();
@@ -4407,58 +4580,8 @@ impl KaraokeApp {
                 self.status = format!("Auto-align failed: {e}");
             }
             Ok(outcomes) => {
-                let mut aligned_lines = 0usize;
-                let mut aligned_words = 0usize;
-                let mut failures: Vec<String> = Vec::new();
-                for o in outcomes {
-                    match o.result {
-                        Ok(words) => {
-                            if let Some(line) = self.lines.get_mut(o.line_idx) {
-                                let word_times: Vec<(f64, f64)> =
-                                    words.iter().map(|w| (w.start, w.end)).collect();
-                                let unit_times =
-                                    lyrics::spread_word_timing(&line.text, &word_times);
-                                for (i, &(start, end)) in unit_times.iter().enumerate() {
-                                    if let Some(slot) = line.word_overrides.get_mut(i) {
-                                        *slot = Some(start);
-                                    }
-                                    if let Some(slot) = line.word_end_overrides.get_mut(i) {
-                                        *slot = Some(end);
-                                    }
-                                }
-                                // Keep the line's own start/sing_end in
-                                // sync with the first/last aligned word,
-                                // the same tracking behavior manual
-                                // tapping/dragging have (see
-                                // tap_word_start/tap_word_end and the
-                                // timeline drag handler) - otherwise
-                                // aligned word timing can land outside the
-                                // line's own start/end, needing a second
-                                // manual fix. Safe unconditionally: each
-                                // word's timestamp already comes from
-                                // align_line's own analysis window
-                                // (`window_start`/`window_end` in
-                                // start_word_alignment), which is itself
-                                // already clamped to the neighboring
-                                // lines' own bounds.
-                                if let (Some(first), Some(last)) = (words.first(), words.last()) {
-                                    line.start = Some(first.start);
-                                    line.sing_end_override = Some(last.end);
-                                }
-                                aligned_lines += 1;
-                                aligned_words += words.len();
-                            }
-                        }
-                        Err(e) => {
-                            let text = self
-                                .lines
-                                .get(o.line_idx)
-                                .map(|l| l.text.clone())
-                                .unwrap_or_default();
-                            failures.push(format!("\"{text}\": {e}"));
-                        }
-                    }
-                }
+                let (aligned_lines, aligned_words, failures) =
+                    apply_alignment(&mut self.lines, outcomes);
                 let mut msg =
                     format!("Auto-aligned {aligned_words} word(s) across {aligned_lines} line(s).");
                 if !failures.is_empty() {
@@ -4530,13 +4653,112 @@ impl KaraokeApp {
                 return;
             }
         };
+        self.apply_lyrics_content(&content, &path.display().to_string());
+    }
 
-        let format = formats::detect_format(&content);
+    /// The song's artist and title for 🔎 Find the lyrics: the fields
+    /// above, or else the audio file's name.
+    fn artist_title_guess(&self) -> (String, String) {
+        let (artist, title) = (self.artist.trim(), self.title.trim());
+        if !artist.is_empty() || !title.is_empty() {
+            return (artist.to_string(), title.to_string());
+        }
+        let stem = self
+            .audio
+            .as_ref()
+            .and_then(|a| a.path())
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match stem.split_once(" - ") {
+            Some((a, t)) => (a.trim().to_string(), t.trim().to_string()),
+            None => (String::new(), stem),
+        }
+    }
+
+    /// 📂 A whole folder's window, and what it asks for.
+    fn hands_off_ui(&mut self, ctx: &egui::Context) {
+        let exports = export_summary(&self.export_options());
+        let Some(action) = self.hands_off.ui(ctx, &exports, &mut self.align_language) else {
+            return;
+        };
+        match action {
+            hands_off::Action::Start {
+                songs,
+                out,
+                online,
+                listen,
+            } => {
+                if let Err(e) = std::fs::create_dir_all(&out) {
+                    self.status = format!("Couldn't make {}: {e}", out.display());
+                    return;
+                }
+                let settings = hands_off::Settings {
+                    songs,
+                    out,
+                    online,
+                    listen,
+                    language: self.align_language,
+                    vocal_model: self.align_vocal_model,
+                    export: self.export_options(),
+                    template: self.to_project_file(),
+                };
+                self.hands_off.begin(settings, ctx);
+            }
+            hands_off::Action::Open(path) => self.request_project_load(path),
+            hands_off::Action::ExportChoices => self.show_export_dialog = true,
+            hands_off::Action::ShowFolder(dir) => {
+                if let Err(e) = open_in_file_manager(&dir) {
+                    self.status = format!("Couldn't open {}: {e}", dir.display());
+                }
+            }
+        }
+    }
+
+    /// The words 📝 Write out the words heard, in place of what's there.
+    fn use_written_out(&mut self, phrases: &[whisper::Phrase]) {
+        let lrc = write_out::to_lrc(phrases);
+        self.apply_lyrics_content(&lrc, "the written-out words");
+        if !self.lines.is_empty() {
+            self.status = format!(
+                "Wrote out {} lines from the singing, each with its start time. It's a rough \
+                 draft: play it through and fix the words, then Auto-align words for each \
+                 word's time.",
+                self.lines.len()
+            );
+        }
+    }
+
+    /// The words found with 🔎 Find the lyrics, in place of what's there.
+    fn use_found_lyrics(&mut self, picked: lyrics_find::Picked) {
+        let timed = self.apply_lyrics_content(&picked.text, &picked.what);
+        if timed > 0 {
+            self.status = format!(
+                "Got {} lines for {} from LRCLIB, {timed} with their start times. The times \
+                 are for the released recording: play it to check they fit your audio (if \
+                 they're all early or late, select all and Shift selection).",
+                self.lines.len(),
+                picked.what
+            );
+        } else if !self.lines.is_empty() {
+            self.status = format!(
+                "Got {} lines for {} from LRCLIB. Play the song and tap along.",
+                self.lines.len(),
+                picked.what
+            );
+        }
+    }
+
+    /// Puts lyrics in (LRC, UltraStar, KOK or plain text, worked out from
+    /// the text), replacing what's there. `from` names where they came
+    /// from, for errors. Returns how many lines came timed.
+    fn apply_lyrics_content(&mut self, content: &str, from: &str) -> usize {
+        let format = formats::detect_format(content);
         let result: Result<Vec<LyricLine>, String> = match format {
-            formats::LyricFormat::Lrc => Ok(formats::import_lrc(&content)),
-            formats::LyricFormat::UltraStar => formats::import_ultrastar(&content),
-            formats::LyricFormat::Kok => Ok(formats::import_kok(&content)),
-            formats::LyricFormat::PlainText => Ok(formats::import_plain_text(&content)),
+            formats::LyricFormat::Lrc => Ok(formats::import_lrc(content)),
+            formats::LyricFormat::UltraStar => formats::import_ultrastar(content),
+            formats::LyricFormat::Kok => Ok(formats::import_kok(content)),
+            formats::LyricFormat::PlainText => Ok(formats::import_plain_text(content)),
         };
 
         match result {
@@ -4545,6 +4767,7 @@ impl KaraokeApp {
                     "Detected {} but found no lyric lines in the file.",
                     format.label()
                 );
+                0
             }
             Ok(lines) => {
                 let already_timed = lines.iter().filter(|l| l.start.is_some()).count();
@@ -4574,13 +4797,11 @@ impl KaraokeApp {
                         format.label()
                     )
                 };
+                already_timed
             }
             Err(e) => {
-                self.status = format!(
-                    "Couldn't parse {} as {}: {e}",
-                    path.display(),
-                    format.label()
-                );
+                self.status = format!("Couldn't parse {from} as {}: {e}", format.label());
+                0
             }
         }
     }
@@ -4642,6 +4863,31 @@ impl KaraokeApp {
     /// file and a lyrics file together) are each routed independently.
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        #[cfg(feature = "host")]
+        let dropped = {
+            // On ▶ Just play, everything dropped goes in its playlist. In
+            // the editor, karaoke songs (zips, videos, folders) do too:
+            // the editor has no use for them, and playing them is surely
+            // what was meant.
+            let to_player = |p: &std::path::Path| {
+                let ext = p
+                    .extension()
+                    .map(|e| e.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                p.is_dir()
+                    || matches!(ext.as_str(), "zip" | "m3u" | "m3u8")
+                    || host::library::VIDEO_EXTS.contains(&ext.as_str())
+            };
+            let all = self.host.just_play_active();
+            let (songs, rest): (Vec<_>, Vec<_>) = dropped
+                .into_iter()
+                .partition(|f| all || to_player(f.path()));
+            if !songs.is_empty() {
+                let paths: Vec<_> = songs.iter().map(|f| f.path().to_path_buf()).collect();
+                self.host.just_play_files(&paths, true);
+            }
+            rest
+        };
         for file in dropped {
             let path = file.path().to_path_buf();
             if path.as_os_str().is_empty() {
@@ -4678,11 +4924,49 @@ impl KaraokeApp {
         }
     }
 
+    /// Files to open: given when the app starts (a double-clicked file, or
+    /// the command line), or later (`host::opened`). A project opens in the
+    /// editor; karaoke songs play in ▶ Just play.
+    fn open_files(&mut self, paths: Vec<PathBuf>) {
+        let (projects, songs): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(project::FILE_EXTENSION))
+        });
+        if let Some(p) = projects.into_iter().next() {
+            self.request_project_load(p);
+        }
+        // Not while the first-launch notice is up: it plays once that's
+        // read (▶ Play).
+        #[cfg(feature = "host")]
+        if !songs.is_empty() {
+            self.host
+                .just_play_files(&songs, !self.show_disclaimer_modal);
+        }
+        #[cfg(not(feature = "host"))]
+        if let Some(p) = songs.first() {
+            self.status = format!("\"{}\" can't be opened here.", p.display());
+        }
+    }
+
     /// Full-window "drop it here" overlay shown while a file is being
     /// dragged over the window (before it's actually dropped) - otherwise
     /// drag-and-drop would be an invisible feature nothing on screen hints
     /// at.
     fn draw_drop_hint(&self, ctx: &egui::Context) {
+        #[cfg(feature = "host")]
+        let text = if self.host.just_play_active() {
+            "Drop karaoke songs to add them to the list".to_string()
+        } else {
+            format!(
+                "Drop an audio, lyrics, or .{} project file - or a karaoke zip or video to play it",
+                project::FILE_EXTENSION
+            )
+        };
+        #[cfg(not(feature = "host"))]
+        let text = format!(
+            "Drop an audio, lyrics, or .{} project file",
+            project::FILE_EXTENSION
+        );
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("drop_hint_overlay"),
@@ -4692,10 +4976,7 @@ impl KaraokeApp {
         painter.text(
             screen.center(),
             egui::Align2::CENTER_CENTER,
-            format!(
-                "Drop an audio, lyrics, or .{} project file",
-                project::FILE_EXTENSION
-            ),
+            text,
             egui::FontId::proportional(24.0),
             egui::Color32::WHITE,
         );
@@ -5865,6 +6146,19 @@ impl KaraokeApp {
                 });
 
                 ui.checkbox(&mut self.export_ultrastar, "Lyrics (UltraStar .txt)");
+                ui.add_enabled_ui(self.export_ultrastar, |ui| {
+                    ui.indent("ultrastar_opts", |ui| {
+                        ui.checkbox(&mut self.ultrastar_melody, "With the melody")
+                            .on_hover_text(
+                                "Each note at the pitch it's sung, heard in the song's \
+                                 vocals, so singing games can score it. Takes the music \
+                                 out of the song first (slow - see \"Removing vocals\"), \
+                                 shared with any other vocal-removal export you've \
+                                 picked. Unticked, every note is the same placeholder \
+                                 pitch.",
+                            );
+                    });
+                });
 
                 ui.checkbox(&mut self.export_ass, "Karaoke subtitles (.ass)")
                     .on_hover_text(
@@ -6930,6 +7224,7 @@ impl KaraokeApp {
             zip: self.export_cdg_zip,
             zip_instrumental: self.zip_instrumental,
             lrc_enhanced: self.lrc_enhanced_words,
+            ultrastar_melody: self.ultrastar_melody,
             remove_vocals_for_video: self.remove_vocals_for_video,
             instrumental_ext: self.instrumental_format.extension(),
         }
@@ -6963,6 +7258,7 @@ impl KaraokeApp {
                 .and_then(|a| a.path())
                 .map(Path::to_path_buf),
             audio_duration: self.audio.as_ref().and_then(|a| a.duration()),
+            vocals_16k: None,
         }
     }
 
@@ -9460,7 +9756,13 @@ impl eframe::App for KaraokeApp {
     /// (phones, playback, auto-advance) has to keep going then.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(feature = "host")]
-        self.host.logic(ctx);
+        {
+            let opened = host::opened::take();
+            if !opened.is_empty() {
+                self.open_files(opened);
+            }
+            self.host.logic(ctx);
+        }
         #[cfg(not(feature = "host"))]
         let _ = ctx;
     }
@@ -9560,7 +9862,10 @@ impl eframe::App for KaraokeApp {
         // behind the Host screen.
         #[cfg(feature = "host")]
         {
-            self.host.draw_prompt(ctx, self.show_disclaimer_modal);
+            // Not over ▶ Just play: someone only playing songs needn't hear
+            // about Host mode there.
+            let blocked = self.show_disclaimer_modal || self.host.just_play_active();
+            self.host.draw_prompt(ctx, blocked);
             self.host.singer_screen(ctx);
         }
         self.draw_updates(ui, playing);
@@ -9580,6 +9885,16 @@ impl eframe::App for KaraokeApp {
                     }
                 }
                 self.draw_codex(ctx);
+                self.draw_disclaimer_modal(ctx);
+                return;
+            }
+            if self.host.just_play_active() {
+                if let Some(audio) = self.audio.as_mut() {
+                    if audio.is_playing() {
+                        audio.pause();
+                    }
+                }
+                self.host.just_play_ui(ui);
                 self.draw_disclaimer_modal(ctx);
                 return;
             }
@@ -9636,8 +9951,36 @@ impl eframe::App for KaraokeApp {
                 if ui.button("📖 Codex").clicked() {
                     self.codex_open = true;
                 }
+                let batch_label = if self.hands_off.busy() {
+                    "📂 Whole folder (working…)"
+                } else {
+                    "📂 Whole folder"
+                };
+                if ui
+                    .button(batch_label)
+                    .on_hover_text(
+                        "Turn a folder of songs into karaoke files, hands-off: music out, \
+                         lyrics found, words timed, exported.",
+                    )
+                    .clicked()
+                {
+                    self.hands_off.open = true;
+                }
+                self.hands_off_ui(ui.ctx());
                 #[cfg(feature = "host")]
-                self.host.top_bar_button(ui);
+                {
+                    if ui
+                        .button("▶ Just play")
+                        .on_hover_text(
+                            "Play karaoke songs you already have (MP3+G zips, .cdg files, \
+                             videos) on your TV. No setup: drop them in and press play.",
+                        )
+                        .clicked()
+                    {
+                        self.host.open_just_play();
+                    }
+                    self.host.top_bar_button(ui);
+                }
                 match &self.current_project_path {
                     Some(path) => {
                         let name = path
@@ -10182,36 +10525,93 @@ impl eframe::App for KaraokeApp {
             .default_size(360.0)
             .size_range(280.0..=560.0)
             .show(ui, |ui| {
-                ui.label("1. Paste the song lyrics (one line per line of text):");
+                // Scrolls: at the default window size (1350x800) the buttons
+                // below the box would be under the bottom panels.
                 egui::ScrollArea::vertical()
-                    .id_salt("lyrics_scroll")
-                    .max_height(300.0)
+                    .id_salt("lyrics_column")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let len_before = self.lyrics_raw.chars().count();
-                        let output = egui::TextEdit::multiline(&mut self.lyrics_raw)
-                            .desired_rows(14)
-                            .desired_width(f32::INFINITY)
-                            .show(ui);
-                        if output.response.changed() {
-                            if let Some(cursor) = output.cursor_range {
-                                let delta =
-                                    self.lyrics_raw.chars().count() as isize - len_before as isize;
-                                self.lyrics_edited_span = Some(track_lyrics_edit(
-                                    self.lyrics_edited_span.take(),
-                                    cursor.primary.index.0,
-                                    delta,
-                                ));
-                            }
+                        ui.label("1. Paste the song lyrics (one line per line of text):");
+                        egui::ScrollArea::vertical()
+                            .id_salt("lyrics_scroll")
+                            .max_height(300.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let len_before = self.lyrics_raw.chars().count();
+                                let output = egui::TextEdit::multiline(&mut self.lyrics_raw)
+                                    .desired_rows(14)
+                                    .desired_width(f32::INFINITY)
+                                    .show(ui);
+                                if output.response.changed() {
+                                    if let Some(cursor) = output.cursor_range {
+                                        let delta = self.lyrics_raw.chars().count() as isize
+                                            - len_before as isize;
+                                        self.lyrics_edited_span = Some(track_lyrics_edit(
+                                            self.lyrics_edited_span.take(),
+                                            cursor.primary.index.0,
+                                            delta,
+                                        ));
+                                    }
+                                }
+                            });
+                        if ui.button("Parse lyrics").clicked() {
+                            self.parse_lyrics();
                         }
-                    });
-                if ui.button("Parse lyrics").clicked() {
-                    self.parse_lyrics();
-                }
-                if ui.button("Load lyrics file…").clicked() {
-                    self.load_lyrics_file_dialog();
-                }
-                if ui
+                        if ui.button("Load lyrics file…").clicked() {
+                            self.load_lyrics_file_dialog();
+                        }
+                        if ui
+                            .button("🔎 Find the lyrics online…")
+                            .on_hover_text(
+                                "Looks the song up by artist and title on LRCLIB, a free lyrics \
+                         database, often with each line's time. Goes online only when you \
+                         press Search.",
+                            )
+                            .clicked()
+                        {
+                            let (artist, title) = self.artist_title_guess();
+                            self.find_lyrics.open_for(&artist, &title);
+                        }
+                        let song_secs = self.audio.as_ref().and_then(|a| a.duration());
+                        if let Some(picked) = self.find_lyrics.ui(ui.ctx(), song_secs) {
+                            self.use_found_lyrics(picked);
+                        }
+                        let writing = self.write_out.busy();
+                        if ui
+                            .add_enabled(
+                                self.audio.is_some() || writing,
+                                egui::Button::new(if writing {
+                                    "📝 Writing out the words…"
+                                } else {
+                                    "📝 Write out the words from the singing…"
+                                }),
+                            )
+                            .on_hover_text(
+                                "No lyrics anywhere? Listens to the singing and writes out what it \
+                                 hears, as timed lines to fix. Runs on this computer.",
+                            )
+                            .on_disabled_hover_text("Load the song's audio first.")
+                            .clicked()
+                        {
+                            self.write_out.open = true;
+                        }
+                        let audio_path = self
+                            .audio
+                            .as_ref()
+                            .and_then(|a| a.path())
+                            .map(Path::to_path_buf);
+                        let has_lyrics = !self.lyrics_raw.trim().is_empty();
+                        let vocal_model = self.align_vocal_model;
+                        if let Some(phrases) = self.write_out.ui(
+                            ui.ctx(),
+                            audio_path.as_deref(),
+                            has_lyrics,
+                            &mut self.align_language,
+                            vocal_model,
+                        ) {
+                            self.use_written_out(&phrases);
+                        }
+                        if ui
                     .add_enabled(
                         !self.lines.is_empty(),
                         egui::Button::new("Import timing from .cdg…"),
@@ -10231,8 +10631,8 @@ impl eframe::App for KaraokeApp {
                 {
                     self.import_cdg_timing_dialog();
                 }
-                if let Some(cdg) = self.song_cdg.clone() {
-                    if ui
+                        if let Some(cdg) = self.song_cdg.clone() {
+                            if ui
                         .add_enabled(
                             !self.lines.is_empty(),
                             egui::Button::new("Import timing from this song's .cdg"),
@@ -10249,51 +10649,52 @@ impl eframe::App for KaraokeApp {
                     {
                         self.import_cdg_timing(&cdg);
                     }
-                }
-                help_text(
-                    ui,
-                    self.prefs.show_tips,
-                    "LRC, UltraStar and KOK files are supported.",
-                    "Supports LRC (.lrc), UltraStar (.txt), and KOK - auto-detected.",
-                );
-                help_text(
-                    ui,
-                    self.prefs.show_tips,
-                    "Tip: beau|ti|ful times each syllable.",
-                    "Tip: split a long held word into syllables with | (e.g. beau|ti|ful) \
-                         to time each syllable on its own - it still shows as one word.",
-                );
-                ui.add_space(8.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.label("2. Tap along:");
-                    let mut words = self.prefs.word_tap_mode;
-                    ui.selectable_value(&mut words, false, "Lines")
-                        .on_hover_text(
-                            "Two presses per line - its start, then its end. Word timing \
-                         within each line is estimated until you fine-tune it.",
+                        }
+                        help_text(
+                            ui,
+                            self.prefs.show_tips,
+                            "LRC, UltraStar and KOK files are supported.",
+                            "Supports LRC (.lrc), UltraStar (.txt), and KOK - auto-detected.",
                         );
-                    ui.selectable_value(&mut words, true, "Words")
-                        .on_hover_text(
-                            "Hold Space for each word (or |syllable) while it's sung - press \
+                        help_text(
+                            ui,
+                            self.prefs.show_tips,
+                            "Tip: beau|ti|ful times each syllable.",
+                            "Tip: split a long held word into syllables with | (e.g. beau|ti|ful) \
+                         to time each syllable on its own - it still shows as one word.",
+                        );
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("2. Tap along:");
+                            let mut words = self.prefs.word_tap_mode;
+                            ui.selectable_value(&mut words, false, "Lines")
+                                .on_hover_text(
+                                    "Two presses per line - its start, then its end. Word timing \
+                         within each line is estimated until you fine-tune it.",
+                                );
+                            ui.selectable_value(&mut words, true, "Words")
+                                .on_hover_text(
+                                "Hold Space for each word (or |syllable) while it's sung - press \
                          when it starts, let go when it ends. Times every word and the \
                          line itself in one pass.",
-                        );
-                    if words != self.prefs.word_tap_mode {
-                        self.prefs.word_tap_mode = words;
-                        self.word_pass_held = None;
-                        if words {
-                            self.word_pass_cursor = lyrics::first_word_tap_cursor(&self.lines);
-                        }
-                        prefs::save(APP_ID, &self.prefs);
-                    }
-                });
-                if self.prefs.word_tap_mode {
-                    help_text(
-                        ui,
-                        self.prefs.show_tips,
-                        "Hold Space for each word while it's sung · Enter: redo line.",
-                        "Press Play, then hold Space down for each word while it's being \
+                            );
+                            if words != self.prefs.word_tap_mode {
+                                self.prefs.word_tap_mode = words;
+                                self.word_pass_held = None;
+                                if words {
+                                    self.word_pass_cursor =
+                                        lyrics::first_word_tap_cursor(&self.lines);
+                                }
+                                prefs::save(APP_ID, &self.prefs);
+                            }
+                        });
+                        if self.prefs.word_tap_mode {
+                            help_text(
+                                ui,
+                                self.prefs.show_tips,
+                                "Hold Space for each word while it's sung · Enter: redo line.",
+                                "Press Play, then hold Space down for each word while it's being \
                          sung - press the instant it starts, let go when it ends (a quick \
                          tap is fine for short words; the wipe just runs on into the next \
                          one). Words split with | (beau|ti|ful) get one press per syllable. \
@@ -10302,9 +10703,9 @@ impl eframe::App for KaraokeApp {
                          the line from 2 seconds before it; ◀ / ▶ pick another line. Slow \
                          the song down if it's fast. Backing lines are skipped - tap those \
                          from their row in the table.",
-                    );
-                } else {
-                    help_text(
+                            );
+                        } else {
+                            help_text(
                         ui,
                         self.prefs.show_tips,
                         "Space: tap each line's start, then its end · Shift+Space: end + start \
@@ -10319,10 +10720,10 @@ impl eframe::App for KaraokeApp {
                      line's voice (Male/Female/Duet/Screaming/Backing) without leaving the \
                      keyboard.",
                     );
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Tap latency:");
-                    let resp = ui
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Tap latency:");
+                            let resp = ui
                         .add(
                             egui::DragValue::new(&mut self.prefs.tap_latency_ms)
                                 .range(0.0..=prefs::MAX_TAP_LATENCY_MS)
@@ -10338,54 +10739,56 @@ impl eframe::App for KaraokeApp {
                              a bit late on the timeline, raise this. Saved on this computer, \
                              not in the project, and only affects new taps.",
                         );
-                    // Save when an edit finishes, not on every frame of a drag.
-                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-                        prefs::save(APP_ID, &self.prefs);
-                    }
-                });
-                if self.prefs.word_tap_mode {
-                    self.draw_word_pass_controls(ui);
-                } else {
-                    let can_tap = self.audio.as_ref().map(|a| a.is_playing()).unwrap_or(false)
-                        && self.next_untimed < self.lines.len();
-                    ui.add_enabled_ui(can_tap, |ui| {
-                        let label = if self.next_untimed < self.lines.len() {
-                            let phase = match self.tap_phase {
-                                TapPhase::Start => "start",
-                                TapPhase::End => "end",
-                            };
-                            format!(
-                                "⏱ Tap {} of line ({}/{})  [Space]",
-                                phase,
-                                self.next_untimed + 1,
-                                self.lines.len()
-                            )
+                            // Save when an edit finishes, not on every frame of a drag.
+                            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                                prefs::save(APP_ID, &self.prefs);
+                            }
+                        });
+                        if self.prefs.word_tap_mode {
+                            self.draw_word_pass_controls(ui);
                         } else {
-                            "⏱ Tap next line".to_string()
-                        };
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 48.0],
-                                egui::Button::new(
-                                    egui::RichText::new(label)
-                                        .color(egui::Color32::WHITE)
-                                        .strong(),
-                                )
-                                .fill(ACCENT),
-                            )
-                            .clicked()
-                        {
-                            self.tap_next();
-                        }
-                        // Back-to-back lines: one press ends this line and starts
-                        // the next at the same instant (see
-                        // `tap_end_and_start_next`). Only offered at an end tap
-                        // with another line still to go.
-                        let has_next_main = self.lines[self.next_untimed.min(self.lines.len())..]
-                            .iter()
-                            .skip(1)
-                            .any(|l| !l.is_backing);
-                        if self.tap_phase == TapPhase::End
+                            let can_tap =
+                                self.audio.as_ref().map(|a| a.is_playing()).unwrap_or(false)
+                                    && self.next_untimed < self.lines.len();
+                            ui.add_enabled_ui(can_tap, |ui| {
+                                let label = if self.next_untimed < self.lines.len() {
+                                    let phase = match self.tap_phase {
+                                        TapPhase::Start => "start",
+                                        TapPhase::End => "end",
+                                    };
+                                    format!(
+                                        "⏱ Tap {} of line ({}/{})  [Space]",
+                                        phase,
+                                        self.next_untimed + 1,
+                                        self.lines.len()
+                                    )
+                                } else {
+                                    "⏱ Tap next line".to_string()
+                                };
+                                if ui
+                                    .add_sized(
+                                        [ui.available_width(), 48.0],
+                                        egui::Button::new(
+                                            egui::RichText::new(label)
+                                                .color(egui::Color32::WHITE)
+                                                .strong(),
+                                        )
+                                        .fill(ACCENT),
+                                    )
+                                    .clicked()
+                                {
+                                    self.tap_next();
+                                }
+                                // Back-to-back lines: one press ends this line and starts
+                                // the next at the same instant (see
+                                // `tap_end_and_start_next`). Only offered at an end tap
+                                // with another line still to go.
+                                let has_next_main = self.lines
+                                    [self.next_untimed.min(self.lines.len())..]
+                                    .iter()
+                                    .skip(1)
+                                    .any(|l| !l.is_backing);
+                                if self.tap_phase == TapPhase::End
                             && has_next_main
                             && ui
                                 .add_sized(
@@ -10403,8 +10806,9 @@ impl eframe::App for KaraokeApp {
                         {
                             self.tap_end_and_start_next();
                         }
-                    });
-                }
+                            });
+                        }
+                    }); // the column scrolls
             });
 
         // Max width tracks the window so the panel can be dragged wide for a
@@ -11963,17 +12367,39 @@ impl eframe::App for KaraokeApp {
 const APP_ID: &str = "Abyssal CDG Creator";
 
 fn main() -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
+    // Files to open (a double-clicked song). Not the options some systems
+    // add ("-psn_…" on old Macs).
+    let files: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .filter(|a| !a.to_string_lossy().starts_with('-'))
+        .map(PathBuf::from)
+        .collect();
+    // Abyssal already open: the song goes to it, and this copy quits.
+    #[cfg(feature = "host")]
+    let _instance = match host::opened::start(host::settings::data_dir(APP_ID).as_deref(), &files) {
+        host::opened::Start::HandedOver => return Ok(()),
+        host::opened::Start::Run(i) => i,
+    };
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1350.0, 800.0]),
         ..Default::default()
     };
+    #[cfg(all(feature = "host", target_os = "macos"))]
+    {
+        options.event_loop_builder = Some(Box::new(|_| host::opened::mac::install()));
+    }
     eframe::run_native(
         APP_ID,
         options,
         Box::new(|cc| {
             // (`ensure_egui_font_installed` adds a chosen lyric font later.)
             cc.egui_ctx.set_fonts(ui_fonts::definitions(None));
-            Ok(Box::new(KaraokeApp::new()))
+            let mut app = KaraokeApp::new();
+            #[cfg(feature = "host")]
+            host::opened::set_context(&cc.egui_ctx);
+            app.open_files(files);
+            Ok(Box::new(app))
         }),
     )
 }
@@ -12310,9 +12736,151 @@ mod tests {
             zip: false,
             zip_instrumental: false,
             lrc_enhanced: true,
+            ultrastar_melody: false,
             remove_vocals_for_video: false,
             instrumental_ext: "mp3",
         }
+    }
+
+    #[test]
+    fn an_ultrastar_export_writes_the_sung_melody() {
+        let dir = std::env::temp_dir().join(format!("abyssal-melody-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut line = timed_line("do so", 1.0, 2.0);
+        line.word_overrides = vec![Some(1.0), Some(1.5)];
+        line.word_end_overrides = vec![Some(1.5), Some(2.0)];
+        let path = write_test_project(&dir, "m", "Tune", None, &[line]);
+        let mut inputs =
+            ExportInputs::from_project(project::ProjectFile::load_from_file(&path).unwrap());
+        // Vocals: a second of nothing, then C4 and G4 for half a second each.
+        let mut vocals = vec![0f32; 16_000];
+        for (midi, secs) in [(60.0f64, 0.5), (67.0, 0.5)] {
+            let hz = 440.0 * 2f64.powf((midi - 69.0) / 12.0);
+            for i in 0..(secs * 16_000.0) as usize {
+                let t = i as f64 / 16_000.0;
+                let s: f64 = (1..=5)
+                    .map(|h| (2.0 * std::f64::consts::PI * hz * h as f64 * t).sin() / h as f64)
+                    .sum();
+                vocals.push((0.2 * s) as f32);
+            }
+        }
+        vocals.extend(vec![0f32; 16_000]);
+        let opts = ExportOptions {
+            cdg: false,
+            lrc: false,
+            srt: false,
+            ultrastar: true,
+            ultrastar_melody: true,
+            ..text_only_options()
+        };
+        let run = |inputs: &ExportInputs| {
+            let outcomes = run_export(inputs, &opts, &dir, "m", &|_| {}, &AtomicBool::new(false));
+            let text = std::fs::read_to_string(dir.join("m.txt")).unwrap();
+            let pitches: Vec<String> = text
+                .lines()
+                .filter(|l| l.starts_with(": "))
+                .map(|l| l.split(' ').nth(3).unwrap().to_string())
+                .collect();
+            (outcomes, pitches)
+        };
+
+        inputs.vocals_16k = Some(std::sync::Arc::new(vocals));
+        let (outcomes, pitches) = run(&inputs);
+        assert!(
+            outcomes.iter().all(|o| o.result.is_ok()),
+            "{:?}",
+            outcomes.len()
+        );
+        assert_eq!(pitches, vec!["0", "7"]);
+
+        // No vocals and no audio to take them from: still written, at the
+        // placeholder pitch, and the reason given.
+        inputs.vocals_16k = None;
+        let (outcomes, pitches) = run(&inputs);
+        assert_eq!(pitches, vec!["0", "0"]);
+        let failed: Vec<_> = outcomes.iter().filter(|o| o.result.is_err()).collect();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].label, "UltraStar melody");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// How long the heavy jobs take on this computer, one per run (for
+    /// the system requirements): `JOB=separate|align|write
+    /// SONG=<folder/name>` (name.mp3, name.vocals.wav, name.txt lyrics).
+    #[test]
+    #[ignore]
+    fn heavy_job_timing() {
+        let song = std::env::var("SONG").unwrap();
+        let mp3 = PathBuf::from(format!("{song}.mp3"));
+        let wav = PathBuf::from(format!("{song}.vocals.wav"));
+        let t0 = std::time::Instant::now();
+        match std::env::var("JOB").unwrap().as_str() {
+            "separate" => {
+                let out = vocals::separate_vocals_to_temp_wav(&mp3, mdx::MdxModel::InstHq3, |_| {})
+                    .unwrap();
+                let _ = std::fs::remove_file(out);
+            }
+            "align" => {
+                let text = std::fs::read_to_string(format!("{song}.txt")).unwrap();
+                let words = lyrics::align_words(&text);
+                let refs: Vec<&str> = words.iter().map(|w| w.as_str()).collect();
+                let mut a = align::Aligner::load(&wav, align::AlignLanguage::Eng).unwrap();
+                a.align_song(&refs, &AtomicBool::new(false)).unwrap();
+            }
+            "write" => {
+                let samples = align::load_mono_16k(&wav).unwrap();
+                let mut m = write_out::load_model().unwrap();
+                m.transcribe(&samples, "en", |_| {}, &AtomicBool::new(false))
+                    .unwrap();
+            }
+            j => panic!("{j}?"),
+        }
+        eprintln!("TOOK {:.0}s", t0.elapsed().as_secs_f64());
+    }
+
+    /// `SONG=<folder/name>` (name.mp3 + name.lines.csv) `OUT=<folder>`:
+    /// an UltraStar export of a real song, separating its vocals itself.
+    #[test]
+    #[ignore]
+    fn ultrastar_melody_of_a_real_song() {
+        let song = std::env::var("SONG").unwrap();
+        let out = PathBuf::from(std::env::var("OUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let lines: Vec<LyricLine> = std::fs::read_to_string(format!("{song}.lines.csv"))
+            .unwrap()
+            .lines()
+            .skip(1)
+            .filter_map(|row| {
+                let mut f = row.splitn(3, ',');
+                let (s, e, t) = (f.next()?, f.next()?, f.next()?);
+                Some(timed_line(t, s.parse().ok()?, e.parse().ok()?))
+            })
+            .collect();
+        let mp3 = PathBuf::from(format!("{song}.mp3"));
+        let path = write_test_project(&out, "real", "Real", Some(&mp3), &lines);
+        let inputs =
+            ExportInputs::from_project(project::ProjectFile::load_from_file(&path).unwrap());
+        let opts = ExportOptions {
+            cdg: false,
+            lrc: false,
+            srt: false,
+            ultrastar: true,
+            ultrastar_melody: true,
+            ..text_only_options()
+        };
+        let t0 = std::time::Instant::now();
+        let outcomes = run_export(
+            &inputs,
+            &opts,
+            &out,
+            "real",
+            &|_| {},
+            &AtomicBool::new(false),
+        );
+        for o in &outcomes {
+            eprintln!("{}: {:?}", o.label, o.result);
+        }
+        eprintln!("{:.0}s", t0.elapsed().as_secs_f64());
     }
 
     #[test]
@@ -12995,6 +13563,9 @@ mod icon_coverage {
             ("onboarding.rs", include_str!("onboarding.rs")),
             ("checks.rs", include_str!("checks.rs")),
             ("update.rs", include_str!("update.rs")),
+            ("lyrics_find.rs", include_str!("lyrics_find.rs")),
+            ("write_out.rs", include_str!("write_out.rs")),
+            ("hands_off.rs", include_str!("hands_off.rs")),
             ("cdg_import.rs", include_str!("cdg_import.rs")),
             ("host/mod.rs", include_str!("host/mod.rs")),
             ("host/ui.rs", include_str!("host/ui.rs")),
@@ -13007,6 +13578,7 @@ mod icon_coverage {
             ("host/player.rs", include_str!("host/player.rs")),
             ("host/songbook.rs", include_str!("host/songbook.rs")),
             ("host/worker.rs", include_str!("host/worker.rs")),
+            ("host/just_play.rs", include_str!("host/just_play.rs")),
         ];
         let mut missing = Vec::new();
         for (file, src) in sources {

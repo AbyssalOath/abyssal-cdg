@@ -27,8 +27,9 @@
 //! has letters the pixel font can't draw (Cyrillic, Greek...): then this
 //! module draws that row too, rather than leave gaps.
 
-use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont};
+use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use crate::cdg::{TilePixels, BLANK_TILE, SAFE_COLS};
 
@@ -59,13 +60,32 @@ impl CdgFont {
         }
     }
 
-    /// The outline font, or `None` for the classic pixel font.
-    fn face(self) -> Option<FontRef<'static>> {
-        let bytes: &'static [u8] = match self {
-            CdgFont::Classic => return None,
-            CdgFont::DejaVuSansBold => crate::video::DEJAVU_BOLD,
-        };
-        FontRef::try_from_slice(bytes).ok()
+    /// The outline font (with Chinese, Japanese and Korean added, see
+    /// `font_fallback.rs`), or `None` for the classic pixel font.
+    fn face(self) -> Option<&'static FontArc> {
+        static DEJAVU: OnceLock<Option<FontArc>> = OnceLock::new();
+        match self {
+            CdgFont::Classic => None,
+            CdgFont::DejaVuSansBold => DEJAVU
+                .get_or_init(|| {
+                    FontArc::try_from_slice(crate::video::DEJAVU_BOLD)
+                        .ok()
+                        .map(crate::font_fallback::with_cjk)
+                })
+                .as_ref(),
+        }
+    }
+
+    /// The font `text` is actually drawn in: this one, except that the
+    /// classic pixel font hands a line with characters it can't draw
+    /// (Chinese, Japanese, Korean, Cyrillic, Greek...) to the smooth font,
+    /// rather than leave gaps.
+    pub fn for_text(self, text: &str) -> CdgFont {
+        if self.is_classic() && !crate::font::cdg_unsupported_chars(text).is_empty() {
+            CdgFont::DejaVuSansBold
+        } else {
+            self
+        }
     }
 
     pub fn is_classic(self) -> bool {
@@ -80,6 +100,21 @@ pub const MIN_BAND_PX: f32 = 13.0;
 const MIN_ROW_PX: f32 = 8.0;
 /// How much of a pixel a glyph has to cover for it to be drawn.
 const COVERAGE: f32 = 0.5;
+/// The same for Chinese, Japanese and Korean, whose strokes are thinner
+/// and more detailed: at 0.5 the voicing marks (が) and short strokes (う,
+/// ラ) were lost.
+/// (Compared at 0.5, 0.35, 0.25 and 0.15: 0.3 keeps every stroke without
+/// running them together.)
+const CJK_COVERAGE: f32 = 0.3;
+
+/// The coverage `ch` is drawn from.
+fn coverage_for(ch: char) -> f32 {
+    if ch as u32 >= 0x2E80 {
+        CJK_COVERAGE
+    } else {
+        COVERAGE
+    }
+}
 const SAFE_WIDTH: f32 = SAFE_COLS as f32 * 6.0;
 
 /// A line rasterized into tiles, ready for `export.rs`'s `LineLayout`.
@@ -95,7 +130,7 @@ pub struct RenderedLine {
 
 /// `face`'s glyph for `ch`, or for [`crate::font::fallback_char`]'s plain
 /// stand-in when the font has none (the same rule as the video export).
-fn glyph(face: &FontRef, ch: char) -> GlyphId {
+fn glyph(face: &FontArc, ch: char) -> GlyphId {
     let id = face.glyph_id(ch);
     if id.0 != 0 || ch.is_whitespace() {
         return id;
@@ -108,7 +143,7 @@ fn glyph(face: &FontRef, ch: char) -> GlyphId {
 
 /// Pen position of each character (whole pixels, relative to the line's
 /// first tile column) and the line's width, at `size`.
-fn layout(face: &FontRef, size: f32, text: &str) -> (Vec<f32>, f32) {
+fn layout(face: &FontArc, size: f32, text: &str) -> (Vec<f32>, f32) {
     let scale = PxScale::from(size);
     let sf = face.as_scaled(scale);
     let space = sf.h_advance(face.glyph_id(' '));
@@ -173,7 +208,7 @@ fn layout(face: &FontRef, size: f32, text: &str) -> (Vec<f32>, f32) {
 /// The biggest size `text` can be drawn at in a `rows`-tall band, and
 /// whether it fits the screen's width at that size (if not, it's the
 /// smallest size allowed, and the end will be clipped).
-fn pick_size(face: &FontRef, text: &str, rows: u8) -> (f32, bool) {
+fn pick_size(face: &FontArc, text: &str, rows: u8) -> (f32, bool) {
     let probe = face.as_scaled(PxScale::from(100.0));
     let height_per_px = (probe.ascent() - probe.descent()) / 100.0;
     let band = rows as f32 * 12.0;
@@ -196,26 +231,35 @@ fn pick_size(face: &FontRef, text: &str, rows: u8) -> (f32, bool) {
 /// Always true for the classic font, which `export.rs` measures itself.
 pub fn fits(font: CdgFont, text: &str, rows: u8) -> bool {
     match font.face() {
-        Some(face) => pick_size(&face, text, rows).1,
+        Some(face) => pick_size(face, text, rows).1,
         None => true,
     }
 }
 
 /// Characters of `text` that `font` can't draw, even with
 /// [`crate::font::fallback_char`]'s stand-ins - for the export checklist.
-/// For the classic font, see [`crate::font::cdg_unsupported_chars`].
+/// The classic font hands what it can't draw to the smooth font (see
+/// [`CdgFont::for_text`]).
 pub fn unsupported_chars(font: CdgFont, text: &str) -> Vec<char> {
-    let Some(face) = font.face() else {
+    let Some(face) = font.for_text(text).face() else {
         return crate::font::cdg_unsupported_chars(text);
     };
     let mut out = Vec::new();
     for ch in text.chars() {
-        if !ch.is_control() && glyph(&face, ch).0 == 0 && !ch.is_whitespace() && !out.contains(&ch)
-        {
+        if !ch.is_control() && glyph(face, ch).0 == 0 && !ch.is_whitespace() && !out.contains(&ch) {
             out.push(ch);
         }
     }
     out
+}
+
+/// Whether `text` should get a 2-row band even where the screen normally
+/// gives it one row (the next-line preview, the artist and the voices on
+/// the title card): Chinese, Japanese and Korean are barely readable 12
+/// pixels tall, a CD+G row's height.
+pub fn wants_two_rows(text: &str) -> bool {
+    text.chars()
+        .any(|c| c as u32 >= 0x2E80 && c.is_alphanumeric())
 }
 
 /// Draws `text` (normalized: single spaces) in a `rows`-tall band, centred
@@ -223,10 +267,10 @@ pub fn unsupported_chars(font: CdgFont, text: &str) -> Vec<char> {
 pub fn render(font: CdgFont, text: &str, rows: u8) -> Option<RenderedLine> {
     let face = font.face()?;
     let rows = rows.max(1);
-    let (size, _) = pick_size(&face, text, rows);
+    let (size, _) = pick_size(face, text, rows);
     let scale = PxScale::from(size);
     let sf = face.as_scaled(scale);
-    let (pens, width) = layout(&face, size, text);
+    let (pens, width) = layout(face, size, text);
     let cols = ((width / 6.0).ceil() as usize).clamp(1, SAFE_COLS as usize);
     let start_col = ((SAFE_COLS as usize - cols) / 2) as u8;
     let band_h = rows as usize * 12;
@@ -238,11 +282,12 @@ pub fn render(font: CdgFont, text: &str, rows: u8) -> Option<RenderedLine> {
     for (ch, &pen) in text.chars().zip(pens.iter()) {
         let mut ink = (usize::MAX, 0usize);
         if !ch.is_whitespace() {
-            let g = glyph(&face, ch).with_scale_and_position(scale, ab_glyph::point(pen, baseline));
+            let cover = coverage_for(ch);
+            let g = glyph(face, ch).with_scale_and_position(scale, ab_glyph::point(pen, baseline));
             if let Some(o) = face.outline_glyph(g) {
                 let b = o.px_bounds();
                 o.draw(|gx, gy, c| {
-                    if c < COVERAGE {
+                    if c < cover {
                         return;
                     }
                     let x = b.min.x as i32 + gx as i32;
@@ -338,15 +383,15 @@ mod tests {
     #[test]
     fn a_line_is_as_big_as_the_band_allows_and_shrinks_to_fit() {
         let face = SMOOTH.face().unwrap();
-        let (short, fits_short) = pick_size(&face, "Dancing in the neon rain", 2);
-        let (long, fits_long) = pick_size(&face, "We kept the radio on till the morning came", 2);
+        let (short, fits_short) = pick_size(face, "Dancing in the neon rain", 2);
+        let (long, fits_long) = pick_size(face, "We kept the radio on till the morning came", 2);
         assert!(fits_short && fits_long);
         assert!(short >= 20.0, "{short}");
         assert!(long < short && long >= MIN_BAND_PX, "{long}");
         // Far too long: the smallest size, and `fits` says wrap it.
         let huge = "word ".repeat(30);
         assert!(!fits(SMOOTH, huge.trim(), 2));
-        assert_eq!(pick_size(&face, huge.trim(), 2), (MIN_BAND_PX, false));
+        assert_eq!(pick_size(face, huge.trim(), 2), (MIN_BAND_PX, false));
     }
 
     #[test]
@@ -381,13 +426,38 @@ mod tests {
     }
 
     #[test]
+    fn chinese_japanese_and_korean_get_two_rows() {
+        for t in ["月亮", "by 邓丽君", "きょう", "사랑해"] {
+            assert!(wants_two_rows(t), "{t}");
+        }
+        for t in ["Hello", "Привет", "by Toto 🎤", "「」"] {
+            assert!(!wants_two_rows(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn how_many_chinese_characters_fit_a_row() {
+        let n = (1..60)
+            .take_while(|&n| fits(SMOOTH, &"爱".repeat(n), 2))
+            .last()
+            .unwrap();
+        // FEATURES.md says "about 25".
+        assert!((23..=27).contains(&n), "{n}");
+    }
+
+    #[test]
     fn the_smooth_font_draws_what_the_pixel_font_cannot() {
         assert_eq!(
             crate::font::cdg_unsupported_chars("Привет"),
             vec!['П', 'р', 'и', 'в', 'е', 'т']
         );
         assert!(unsupported_chars(SMOOTH, "Привет, Ελλάδα, Déjà").is_empty());
-        assert_eq!(unsupported_chars(SMOOTH, "愛 x"), vec!['愛']);
-        assert_eq!(unsupported_chars(CdgFont::Classic, "Привет").len(), 6);
+        assert!(unsupported_chars(SMOOTH, "愛してる 사랑해 x").is_empty());
+        // The classic font hands such lines to the smooth font.
+        assert!(unsupported_chars(CdgFont::Classic, "Привет 愛").is_empty());
+        assert_eq!(CdgFont::Classic.for_text("Привет"), SMOOTH);
+        assert_eq!(CdgFont::Classic.for_text("Hello"), CdgFont::Classic);
+        // Nothing draws these (emoji): still reported.
+        assert_eq!(unsupported_chars(CdgFont::Classic, "hi 🎤"), vec!['🎤']);
     }
 }

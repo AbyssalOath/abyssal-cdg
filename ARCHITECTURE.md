@@ -74,10 +74,26 @@ project.rs   Save/load for `.abyzl` project files (JSON, via serde) - everything
              resolution). Also owns the crash-recovery autosave slot (a fixed
              filename in the OS's per-user data directory, via `eframe::storage_dir`).
 ui_fonts.rs  The fonts of the app's own windows: egui's, then Noto Sans CJK for
-             Chinese, Japanese and Korean. The preview's lyrics don't use that
-             one, as exports can't either.
+             Chinese, Japanese and Korean, the preview's lyrics included.
+font_fallback.rs  A lyric font with Noto Sans CJK behind it, as one ab_glyph font,
+             for the video and the smooth .cdg text: CJK glyphs scaled to the
+             lyric font's capitals and numbered as they're first used.
 update.rs    The optional "a new version is out" notice: asks GitHub once a day if
              the user said yes, compares versions, builds the links itself.
+lyrics_find.rs  🔎 Find the lyrics: searches LRCLIB by artist and title (only on
+             Search), ranks by how close the length is to the audio, and hands
+             the words (or LRC with times) to the editor.
+whisper.rs   OpenAI's Whisper speech model through ONNX Runtime: the log-mel
+             features, the token decoding, and long audio window by window
+             with OpenAI's timestamp rules and repeat/silence guards.
+write_out.rs 📝 Write out the words: separates the vocals, runs Whisper,
+             starts each line where the voice comes in, hands LRC to the
+             editor. The model's files, pinned and hashed.
+hands_off.rs 📂 Whole folder: a background thread that does each song in a
+             folder (vocals, lyrics from a file / LRCLIB / Whisper, whole-song
+             alignment for lyrics without times, Auto-align, project, export)
+             and keeps a list of what to check. Reuses main.rs's export and
+             align helpers; the window reports and opens projects.
 recent.rs    A small persisted "recently opened" list (separate for projects and
              audio), stored next to the autosave slot.
 onboarding.rs  A tiny persisted "already shown" flag for one-time prompts -
@@ -193,6 +209,13 @@ mdx.rs       The MDX-Net separation algorithm itself: chunked overlap-add,
              outputs Instrumental directly; `KimVocal2` outputs Vocals
              directly instead, flipping which array `separate()` assigns
              which way.
+melody.rs    The sung melody for UltraStar files: YIN pitch tracking of the
+             separated vocals every 10 ms (only inside lines), stray
+             readings dropped or moved by an octave, the song's tuning
+             measured; then each timing unit's notes (its median pitch, or
+             several where the voice moves and stays), octave slips fixed
+             against neighbouring notes, quiet units given a neighbour's
+             note, nearly pitchless lines made freestyle.
 stft.rs      Short-time Fourier transform matching PyTorch's `torch.stft`/
              `torch.istft` conventions exactly (reflect-padding, windowed
              overlap-add with NOLA normalization) - mdx.rs's building block.
@@ -331,6 +354,17 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                rising numbers against copied messages.
   remote_ui.rs Its line in the Phones window, the remote code's window and
                the "Allow it?" question.
+  just_play.rs ▶ Just play: the simple player (no Host mode needed). Which
+               song a dropped file belongs to (`song_for`, `songs_from`),
+               the playlist (`Playlist`, pure), and its screen, with its own
+               `Player` and singer screen window; `just-play.json`.
+  opened.rs    Files the system opens while the app runs: the second copy's
+               hand-off to the first (lock file, 127.0.0.1 port, password),
+               and on a Mac `application:openURLs:` added to winit's app
+               delegate. One queue the app empties every frame.
+  file_types.rs Double-click to play: linking `.cdg` (and Open with for zips
+               and videos) to the app, for this user, only when asked;
+               Windows `reg.exe` commands and Linux files (pure, tested).
   names.rs     Names for guests whose name is taken: ideas, "(new phone)",
                and numbers for phone pages from before 0.5.3 (pure).
   phones_ui.rs The Phones window, its top-bar button and Host settings' Phones

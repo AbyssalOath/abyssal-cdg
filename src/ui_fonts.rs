@@ -4,9 +4,9 @@
 //! The same character can look a little different in China, Japan and
 //! Korea. Only one form fits in, and it's the Simplified Chinese one.
 //!
-//! Exports draw their lyrics themselves (`cdg_text.rs`, `video.rs`) and
-//! don't use this font. The preview shows what they'd show, so its lyrics
-//! and cards aren't drawn with it either ([`LYRICS`]).
+//! Exports draw their lyrics themselves (`cdg_text.rs`, `video.rs`), with
+//! this font for these characters too (`font_fallback.rs`), so the
+//! preview's lyrics and cards ([`LYRICS`]) have it as well.
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use std::sync::Arc;
@@ -31,11 +31,11 @@ pub fn definitions(lyric_font: Option<&[u8]>) -> FontDefinitions {
     };
     defs.font_data
         .insert(CJK_KEY.into(), Arc::new(FontData::from_static(CJK)));
+    defs.families
+        .insert(FontFamily::Name(LYRICS.into()), lyrics);
     for family in defs.families.values_mut() {
         family.push(CJK_KEY.into());
     }
-    defs.families
-        .insert(FontFamily::Name(LYRICS.into()), lyrics);
     defs
 }
 
@@ -45,7 +45,7 @@ mod tests {
     use eframe::egui;
 
     #[test]
-    fn chinese_japanese_and_korean_show_everywhere_but_in_the_preview() {
+    fn chinese_japanese_and_korean_show_everywhere() {
         let ctx = egui::Context::default();
         ctx.set_fonts(definitions(None));
         let mut out = ctx.run_ui(Default::default(), |_| {});
@@ -56,7 +56,7 @@ mod tests {
         for c in "月亮代表我的心繁體ひらカタ漢字사랑해「」".chars() {
             assert!(has(FontFamily::Proportional, c), "{c}");
             assert!(has(FontFamily::Monospace, c), "{c}");
-            assert!(!has(FontFamily::Name(LYRICS.into()), c), "{c}");
+            assert!(has(FontFamily::Name(LYRICS.into()), c), "{c}");
         }
         assert!(has(FontFamily::Name(LYRICS.into()), 'é'));
     }
@@ -65,7 +65,10 @@ mod tests {
     #[test]
     fn a_chosen_lyric_font_changes_only_the_preview() {
         let defs = definitions(Some(crate::video::DEJAVU_BOLD));
-        assert_eq!(defs.families[&FontFamily::Name(LYRICS.into())], [LYRIC_KEY]);
+        assert_eq!(
+            defs.families[&FontFamily::Name(LYRICS.into())],
+            [LYRIC_KEY, CJK_KEY]
+        );
         for f in [FontFamily::Proportional, FontFamily::Monospace] {
             assert_eq!(defs.families[&f].last().unwrap(), CJK_KEY);
         }

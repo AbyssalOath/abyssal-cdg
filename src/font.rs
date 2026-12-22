@@ -59,8 +59,16 @@ pub fn fallback_char(ch: char) -> Option<char> {
         // Narrow/thin/figure/ideographic spaces etc.
         c if c != ' ' && c.is_whitespace() => ' ',
         c => {
-            let base = c.nfd().next()?;
-            if base == c {
+            // Only accents come off Latin, Greek and Cyrillic letters. A
+            // Korean syllable also comes apart (사 into ᄉ and ᅡ), and so
+            // does Japanese が (か and its voicing mark), but those marks
+            // are part of the letter: without them it's another one.
+            let mut parts = c.nfd();
+            let base = parts.next()?;
+            if base == c
+                || base as u32 >= 0x0530
+                || !parts.all(unicode_normalization::char::is_combining_mark)
+            {
                 return None;
             }
             base
@@ -255,6 +263,20 @@ pub fn glyph_tile_scaled(ch: char, scale: u8) -> Vec<Vec<TilePixels>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_accents_come_off_for_a_stand_in() {
+        assert_eq!(fallback_char('ő'), Some('o'));
+        assert_eq!(fallback_char('Ñ'), Some('N'));
+        assert_eq!(fallback_char('\u{201C}'), Some('"'));
+        // A Korean syllable comes apart into letters, not a letter and
+        // accents: no stand-in (it was its first letter, ᄉ for 사).
+        assert_eq!(fallback_char('사'), None);
+        assert_eq!(fallback_char('が'), None);
+        assert_eq!(fallback_char('ä'), Some('a'));
+        assert_eq!(fallback_char('й'), Some('и'));
+        assert_eq!(fallback_char('月'), None);
+    }
 
     #[test]
     fn space_is_blank() {

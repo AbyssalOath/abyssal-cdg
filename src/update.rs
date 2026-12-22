@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const API: &str = "https://api.github.com";
-const REPO: &str = "AbyssalOath/abyssal-cdg";
+pub(crate) const REPO: &str = "AbyssalOath/abyssal-cdg";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 24 * 60 * 60;
 /// After a check that failed (no internet), how long until the next.

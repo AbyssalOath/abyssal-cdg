@@ -344,8 +344,9 @@ pub fn rolling_preview_lines(
 
 fn estimate_sing_duration(text: &str, window: f64, settings: &TimingSettings) -> f64 {
     // Whole words, not syllables - marking `beau|ti|ful` doesn't make the
-    // line take any longer to sing.
-    let word_count = text.split_whitespace().count().max(1);
+    // line take any longer to sing. A Chinese or Japanese character counts
+    // as a word (see `align_words`): a line of them has no spaces.
+    let word_count = align_words(text).len().max(1);
     let est = (word_count as f64 * settings.seconds_per_word).max(settings.min_sing_duration);
     est.min(window.max(0.0))
 }
@@ -872,7 +873,7 @@ fn merge_edited_line(old: &LyricLine, new: &LyricLine) -> (LyricLine, bool) {
     if same_word_count {
         // Per-word timing is indexed by timing unit (syllable), so walk
         // both lines word by word, tracking each word's first unit.
-        let units_in = |w: &str| w.split(SYLLABLE_MARK).filter(|p| !p.is_empty()).count();
+        let units_in = |w: &str| word_parts(w).len();
         let (mut oi, mut ni) = (0usize, 0usize);
         for (&ow, &nw) in old_words.iter().zip(new_words.iter()) {
             let (on, nn) = (units_in(ow), units_in(nw));
@@ -1580,6 +1581,63 @@ pub fn best_split_word(text: &str) -> Option<usize> {
         ws.iter().map(|w| w.chars().count()).sum::<usize>() + ws.len().saturating_sub(1)
     };
     (1..words.len()).min_by_key(|&k| len(&words[..k]).abs_diff(len(&words[k..])))
+}
+
+/// Where a line can be broken inside a word, for Chinese and Japanese,
+/// which are written without spaces: between two timing units that meet
+/// Chinese or Japanese character to character ([`is_syllable_char`]),
+/// nearest the middle of the line, preferring right after punctuation
+/// (、，。！？」...) when there's one near it. Returns the word's index and
+/// the byte offset in it where the second part starts. `None` when there's
+/// no such place.
+pub fn best_split_in_word(text: &str) -> Option<(usize, usize)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let shown_len = |w: &str| w.chars().filter(|&c| c != SYLLABLE_MARK).count();
+    let total = words.iter().map(|w| shown_len(w)).sum::<usize>() + words.len().saturating_sub(1);
+    let middle = total as f64 / 2.0;
+    let mut best: Option<(f64, usize, usize)> = None;
+    let mut before = 0usize; // shown chars before this word
+    for (wi, word) in words.iter().enumerate() {
+        let parts = word_parts(word);
+        let mut pos = before;
+        for pair in parts.windows(2) {
+            pos += pair[0].chars().count();
+            let last = pair[0].chars().rev().find(|c| c.is_alphanumeric());
+            let first = pair[1].chars().find(|c| c.is_alphanumeric());
+            let meets = matches!((last, first), (Some(a), Some(b))
+                if is_syllable_char(a) && is_syllable_char(b));
+            if !meets {
+                continue;
+            }
+            // Punctuation at the end of the first part: a natural break,
+            // worth moving a fifth of the line for.
+            let after_punct = pair[0].chars().last().is_some_and(|c| !c.is_alphanumeric());
+            let score =
+                (pos as f64 - middle).abs() - if after_punct { total as f64 * 0.2 } else { 0.0 };
+            let offset = pair[1].as_ptr() as usize - word.as_ptr() as usize;
+            if best.is_none_or(|(b, _, _)| score < b) {
+                best = Some((score, wi, offset));
+            }
+        }
+        before += shown_len(word) + 1;
+    }
+    best.map(|(_, wi, off)| (wi, off))
+}
+
+/// `text` cut in two inside word `word_idx` at byte `offset` (see
+/// [`best_split_in_word`]): the two texts, with the syllable mark at the
+/// cut (if any) dropped, so each re-parses to the same timing units.
+pub fn split_text_in_word(text: &str, word_idx: usize, offset: usize) -> (String, String) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let word = words[word_idx];
+    let (a, b) = word.split_at(offset);
+    let a = a.trim_end_matches(SYLLABLE_MARK);
+    let b = b.trim_start_matches(SYLLABLE_MARK);
+    let mut first: Vec<&str> = words[..word_idx].to_vec();
+    first.push(a);
+    let mut second = vec![b];
+    second.extend(&words[word_idx + 1..]);
+    (first.join(" "), second.join(" "))
 }
 
 /// Splits line `idx` into two lines before whole word `at_word` (see
@@ -2515,16 +2573,134 @@ pub const SYLLABLE_MARK: char = '|';
 pub fn timing_units(text: &str) -> Vec<(&str, bool)> {
     let mut out = Vec::new();
     for word in text.split_whitespace() {
-        let parts: Vec<&str> = word
-            .split(SYLLABLE_MARK)
-            .filter(|p| !p.is_empty())
-            .collect();
+        let parts = word_parts(word);
         let n = parts.len();
         for (k, part) in parts.into_iter().enumerate() {
             out.push((part, k + 1 == n));
         }
     }
     out
+}
+
+/// Whether `c` is sung as a syllable of its own: a Chinese character, or
+/// Japanese kana. Chinese and Japanese are written without spaces, so each
+/// of these is a timing unit by itself, as if it had a [`SYLLABLE_MARK`]
+/// either side: `月亮代表我的心` wipes character by character. (Korean is
+/// written with spaces between words, so it's timed by word, as before.)
+pub fn is_syllable_char(c: char) -> bool {
+    matches!(c,
+        '\u{3400}'..='\u{4DBF}'      // CJK Extension A
+        | '\u{4E00}'..='\u{9FFF}'    // CJK Unified Ideographs
+        | '\u{F900}'..='\u{FAFF}'    // CJK Compatibility Ideographs
+        | '\u{20000}'..='\u{3134F}'  // CJK Extensions B-G
+        | '\u{3040}'..='\u{309F}'    // Hiragana
+        | '\u{30A0}'..='\u{30FF}'    // Katakana
+        | '\u{31F0}'..='\u{31FF}'    // Katakana Phonetic Extensions
+        | '\u{FF66}'..='\u{FF9D}'    // Halfwidth Katakana
+        | '\u{3005}' | '\u{3007}') // 々 〇
+}
+
+/// Characters sung together with the one before: small kana (きょ, って),
+/// the long-vowel mark ー, the repeat marks ゝゞヽヾ, halfwidth ｰ and the
+/// sound marks ﾞﾟ.
+fn joins_previous(c: char) -> bool {
+    matches!(
+        c,
+        'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'っ' | 'ゃ' | 'ゅ' | 'ょ' | 'ゎ' | 'ゕ' | 'ゖ'
+            | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ'
+            | 'ー' | 'ゝ' | 'ゞ' | 'ヽ' | 'ヾ' | 'ｰ' | 'ﾞ' | 'ﾟ'
+            | '\u{3099}'..='\u{309C}'
+            | '\u{31F0}'..='\u{31FF}'
+            | '\u{FF67}'..='\u{FF6F}'
+    )
+}
+
+/// Opening brackets and quotes, which go with the character after them.
+fn opens(c: char) -> bool {
+    matches!(
+        c,
+        '「' | '『' | '（' | '(' | '[' | '【' | '〈' | '《' | '“' | '‘' | '"' | '\'' | '〔' | '［'
+    )
+}
+
+/// `word` (no whitespace, no syllable marks) cut before each character
+/// sung as a syllable of its own ([`is_syllable_char`]), and between those
+/// and other letters: "愛してる" is 愛, し, て, る; "LOVEです" is LOVE, で,
+/// す. Small kana and punctuation stay with the character before them,
+/// opening brackets with the one after.
+pub fn script_parts(word: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    // What the current part has: a syllable character, other letters.
+    let (mut has_syllable, mut has_letters) = (false, false);
+    for (i, c) in word.char_indices() {
+        let cut = if is_syllable_char(c) && !joins_previous(c) {
+            has_syllable || has_letters
+        } else if c.is_alphanumeric() && !is_syllable_char(c) {
+            has_syllable
+        } else {
+            false
+        };
+        // An opening bracket right before the cut goes with what follows.
+        let at = if cut {
+            let before = &word[start..i];
+            let mut at = i;
+            for (j, b) in before.char_indices().rev() {
+                if opens(b) {
+                    at = start + j;
+                } else {
+                    break;
+                }
+            }
+            at
+        } else {
+            i
+        };
+        if cut && at > start {
+            out.push(&word[start..at]);
+            start = at;
+            has_syllable = false;
+            has_letters = false;
+        }
+        if is_syllable_char(c) {
+            has_syllable = true;
+        } else if c.is_alphanumeric() {
+            has_letters = true;
+        }
+    }
+    if start < word.len() {
+        out.push(&word[start..]);
+    }
+    out
+}
+
+/// One whitespace word's timing units: split at its [`SYLLABLE_MARK`]s if
+/// it has any (a word someone marked up, or a word-timed file imported:
+/// `き|ょう` is two timed pieces, not three), else by [`script_parts`].
+fn word_parts(word: &str) -> Vec<&str> {
+    if word.contains(SYLLABLE_MARK) {
+        word.split(SYLLABLE_MARK)
+            .filter(|p| !p.is_empty())
+            .collect()
+    } else {
+        script_parts(word)
+    }
+}
+
+/// The words the speech model aligns, in order: whitespace words with
+/// their syllable marks removed, and Chinese and Japanese cut into
+/// characters ([`script_parts`]), so each gets its own time.
+pub fn align_words(text: &str) -> Vec<String> {
+    normalize_text(text)
+        .split(' ')
+        .filter(|w| !w.is_empty())
+        .flat_map(|w| {
+            script_parts(w)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 /// The text as displayed: words re-joined with a single space and
@@ -2554,27 +2730,47 @@ pub fn word_char_spans(raw_text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-/// Expands per-*word* `(start, end)` times (one per whitespace word of
-/// `text` - e.g. from auto-align, which aligns whole words) into per-unit
-/// times (see [`timing_units`]): a word split into syllables has its span
-/// divided among them in proportion to their letter counts. Returns one
-/// entry per unit; words beyond `word_times` get none (the result is
-/// shorter), the same as a short alignment result.
+/// Expands `(start, end)` times for each of [`align_words`]`(text)` (as
+/// auto-align gives them) into per-unit times (see [`timing_units`]): a
+/// word split into syllables has its span divided among them in proportion
+/// to their letter counts. Returns one entry per unit; units beyond
+/// `word_times` get none (the result is shorter), the same as a short
+/// alignment result.
 pub fn spread_word_timing(text: &str, word_times: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
-    for (word, &(start, end)) in text.split_whitespace().zip(word_times) {
-        let parts: Vec<usize> = word
-            .split(SYLLABLE_MARK)
-            .filter(|p| !p.is_empty())
-            .map(|p| p.chars().count().max(1))
-            .collect();
-        let total = parts.iter().sum::<usize>().max(1) as f64;
-        let mut acc = 0usize;
-        for len in parts {
-            let a = start + (end - start) * acc as f64 / total;
-            acc += len;
-            let b = start + (end - start) * acc as f64 / total;
-            out.push((a, b));
+    let mut times = word_times.iter();
+    for word in text.split_whitespace() {
+        // The align words' char ranges and times, within this word.
+        let plain = word.replace(SYLLABLE_MARK, "");
+        let mut spans: Vec<(usize, usize, f64, f64)> = Vec::new();
+        let mut at = 0;
+        for part in script_parts(&plain) {
+            let len = part.chars().count();
+            let Some(&(a, b)) = times.next() else { break };
+            spans.push((at, at + len, a, b));
+            at += len;
+        }
+        // Time at char `pos`, looking right (a unit's start) or left (its end).
+        let time_at = |pos: usize, right: bool| -> Option<f64> {
+            spans
+                .iter()
+                .find(|&&(s0, s1, _, _)| {
+                    if right {
+                        pos >= s0 && pos < s1
+                    } else {
+                        pos > s0 && pos <= s1
+                    }
+                })
+                .map(|&(s0, s1, a, b)| a + (b - a) * (pos - s0) as f64 / (s1 - s0).max(1) as f64)
+        };
+        let mut pos = 0;
+        for part in word_parts(word) {
+            let len = part.chars().count().max(1);
+            match (time_at(pos, true), time_at(pos + len, false)) {
+                (Some(a), Some(b)) => out.push((a, b)),
+                _ => return out,
+            }
+            pos += len;
         }
     }
     out
@@ -2585,7 +2781,7 @@ pub fn spread_word_timing(text: &str, word_times: &[(f64, f64)]) -> Vec<(f64, f6
 pub fn first_unit_of_word(text: &str, word_idx: usize) -> usize {
     text.split_whitespace()
         .take(word_idx)
-        .map(|w| w.split(SYLLABLE_MARK).filter(|p| !p.is_empty()).count())
+        .map(|w| word_parts(w).len())
         .sum()
 }
 
@@ -2752,6 +2948,93 @@ pub fn hide_upcoming_lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_and_japanese_are_timed_character_by_character() {
+        fn units(t: &str) -> Vec<&str> {
+            timing_units(t).into_iter().map(|u| u.0).collect()
+        }
+        assert_eq!(
+            units("月亮代表我的心"),
+            ["月", "亮", "代", "表", "我", "的", "心"]
+        );
+        // Small kana and the long-vowel mark go with the kana before them;
+        // punctuation with what's before it, an opening bracket with what's after.
+        assert_eq!(
+            units("きょうはラーメン"),
+            ["きょ", "う", "は", "ラー", "メ", "ン"]
+        );
+        assert_eq!(units("「愛」、ね。"), ["「愛」、", "ね。"]);
+        // Letters stay together; words with spaces still end where they did.
+        assert_eq!(units("I LOVEです"), ["I", "LOVE", "で", "す"]);
+        // Marks someone put in (or a word-timed file's) are kept as they are.
+        assert_eq!(units("き|ょう 月亮|代表"), ["き", "ょう", "月亮", "代表"]);
+        let ends: Vec<bool> = timing_units("我 爱你").into_iter().map(|u| u.1).collect();
+        assert_eq!(ends, [true, false, true]);
+        // Korean is written with spaces: timed by word.
+        assert_eq!(units("사랑해 너를"), ["사랑해", "너를"]);
+        // Shown as written, with the character offsets the wipe uses.
+        assert_eq!(normalize_text("我 爱你"), "我 爱你");
+        assert_eq!(word_char_spans("我 爱你"), [(0, 1), (2, 1), (3, 1)]);
+        assert_eq!(LyricLine::new("月亮代表").word_overrides.len(), 4);
+        // Auto-align gets each character on its own.
+        assert_eq!(align_words("beau|ti|ful 月亮"), ["beautiful", "月", "亮"]);
+    }
+
+    #[test]
+    fn chinese_and_japanese_lines_break_between_characters() {
+        let text = "月亮代表我的心你问我爱你有多深";
+        assert_eq!(best_split_word(text), None);
+        let (w, off) = best_split_in_word(text).unwrap();
+        assert_eq!(
+            split_text_in_word(text, w, off),
+            ("月亮代表我的心".into(), "你问我爱你有多深".into())
+        );
+        // Right after punctuation, when it's near the middle.
+        let text = "我爱你，月亮代表我的心啊";
+        let (w, off) = best_split_in_word(text).unwrap();
+        assert_eq!(split_text_in_word(text, w, off).0, "我爱你，");
+        // Never inside a word of letters, nor before small kana.
+        assert_eq!(best_split_in_word("supercalifragilistic"), None);
+        let (w, off) = best_split_in_word("きょうきょう").unwrap();
+        assert_eq!(
+            split_text_in_word("きょうきょう", w, off),
+            ("きょう".into(), "きょう".into())
+        );
+        // A marked word breaks at a mark, which is dropped.
+        let (w, off) = best_split_in_word("き|ょう|は|ね").unwrap();
+        let (a, b) = split_text_in_word("き|ょう|は|ね", w, off);
+        assert_eq!((a.as_str(), b.as_str()), ("き|ょう", "は|ね"));
+        // The units on either side add up to the line's.
+        for t in ["月亮代表我的心你问我爱你有多深", "き|ょう|は|ね"] {
+            let (w, off) = best_split_in_word(t).unwrap();
+            let (a, b) = split_text_in_word(t, w, off);
+            assert_eq!(
+                timing_units(&a).len() + timing_units(&b).len(),
+                timing_units(t).len()
+            );
+        }
+    }
+
+    #[test]
+    fn aligned_characters_keep_their_own_times() {
+        // One time per align word; syllables of a marked word share theirs.
+        let t = spread_word_timing("月亮 beau|ty", &[(1.0, 1.5), (2.0, 2.5), (3.0, 4.0)]);
+        assert_eq!(t[0], (1.0, 1.5));
+        assert_eq!(t[1], (2.0, 2.5));
+        // "beau" is 4 of "beauty"'s 6 letters.
+        let split = 3.0 + 4.0 / 6.0;
+        assert!(t[2].0 == 3.0 && (t[2].1 - split).abs() < 1e-9, "{t:?}");
+        assert!((t[3].0 - split).abs() < 1e-9 && t[3].1 == 4.0, "{t:?}");
+        // Short results stop where the times run out.
+        assert_eq!(spread_word_timing("月亮代", &[(1.0, 2.0)]).len(), 1);
+        // A syllable mark inside Chinese changes nothing.
+        assert_eq!(
+            spread_word_timing("月|亮", &[(1.0, 2.0), (2.0, 3.0)]),
+            [(1.0, 2.0), (2.0, 3.0)]
+        );
+        assert_eq!(first_unit_of_word("我爱 你", 1), 2);
+    }
 
     #[test]
     fn offset_all_timing_moves_every_timed_field_and_skips_untimed_lines() {

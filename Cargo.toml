@@ -1,6 +1,6 @@
 [package]
 name = "abyssal-cdg"
-version = "0.5.5"
+version = "0.5.6"
 edition = "2021"
 # Strictest MSRV among dependencies (egui/eframe 0.37) - see
 # BUILD_TROUBLESHOOTING.md.
@@ -146,6 +146,13 @@ windows = { version = "0.54", optional = true, features = [
     "Win32_System_Threading",
 ] }
 
+# Mac, Host mode only: hearing about karaoke files opened from the Finder
+# while the app runs (see src/host/opened.rs). The same versions egui-winit
+# already uses, so no new crate.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", optional = true }
+block2 = { version = "0.6", optional = true }
+
 [features]
 default = ["host"]
 # Host mode (beta): the karaoke player side - song library, playback,
@@ -153,7 +160,7 @@ default = ["host"]
 # by default since v0.3.5, so release builds include it; users still turn
 # it on in the app (it's opt-in there). `--no-default-features` builds the
 # editor alone, which CI checks too.
-host = ["dep:notify", "dep:notify-debouncer-full", "dep:egui_extras", "dep:tungstenite", "dep:aes-gcm", "dep:if-addrs", "dep:base64", "dep:getrandom", "dep:qrcodegen", "dep:subsetter", "dep:keyring", "dep:chrono", "dep:zbus", "dep:windows"]
+host = ["dep:notify", "dep:notify-debouncer-full", "dep:egui_extras", "dep:tungstenite", "dep:aes-gcm", "dep:if-addrs", "dep:base64", "dep:getrandom", "dep:qrcodegen", "dep:subsetter", "dep:keyring", "dep:chrono", "dep:zbus", "dep:windows", "dep:objc2", "dep:block2"]
 
 # Only does anything when targeting Windows (see build.rs) - embeds the app
 # icon into the compiled .exe itself, since `cargo packager` only sets the
@@ -251,6 +258,13 @@ depends = ["libgtk-3-0", "libasound2", "libx11-6", "libxkbcommon0", "libfontconf
 # Abyssal to control Spotify?" prompt shows the usage text - without it
 # the request is refused outright. Nothing is sent unless the user picks
 # that option.
+#
+# `CFBundleDocumentTypes` (same Info.plist): double-clicking karaoke files
+# (src/host/opened.rs). `.cdg` files can open in Abyssal (it declares the
+# type, as macOS has none for it); zips and videos only get "Open With"
+# (`LSHandlerRank` "Alternate": never the app they open in unless the user
+# picks it). No XML comments in that file: the packager reads it with the
+# `plist` crate and writes it back.
 [package.metadata.packager.macos]
 signing-identity = "-"
 entitlements = "assets/macos/entitlements.plist"

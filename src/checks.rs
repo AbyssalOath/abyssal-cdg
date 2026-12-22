@@ -62,6 +62,8 @@ pub fn run(
     if targets.cdg {
         if targets.cdg_font.is_classic() {
             cdg_line_length(lines, false, &mut issues);
+            // Lines the pixel font hands to the smooth one.
+            cdg_line_length_smooth_main(lines, targets.cdg_font, &mut issues);
         } else {
             cdg_line_length_smooth(lines, targets.cdg_font, &mut issues);
         }
@@ -120,6 +122,11 @@ fn cdg_line_length(lines: &[LyricLine], backing_only: bool, issues: &mut Vec<Iss
         if len <= SAFE_COLS as usize {
             continue;
         }
+        // Drawn in the smooth font: measured there (see
+        // `cdg_line_length_smooth_main`).
+        if !line.is_backing && !crate::export::CdgFont::Classic.for_text(&text).is_classic() {
+            continue;
+        }
         let wraps = !line.is_backing
             && line
                 .text
@@ -171,19 +178,31 @@ fn cdg_line_length_smooth(
     issues: &mut Vec<Issue>,
 ) {
     cdg_line_length(lines, true, issues);
+    cdg_line_length_smooth_main(lines, font, issues);
+}
+
+/// The main lines' part of [`cdg_line_length_smooth`]: those drawn in a
+/// smooth font (with the classic font, only the lines it hands over).
+fn cdg_line_length_smooth_main(
+    lines: &[LyricLine],
+    font: crate::export::CdgFont,
+    issues: &mut Vec<Issue>,
+) {
     for (i, line) in lines.iter().enumerate() {
         if line.is_backing {
             continue;
         }
         let text = lyrics::normalize_text(&line.text);
-        if crate::cdg_text::fits(font, &text, 2) {
+        let font = font.for_text(&text);
+        if font.is_classic() || crate::cdg_text::fits(font, &text, 2) {
             continue;
         }
-        let wraps = line
-            .text
-            .split_whitespace()
-            .all(|w| crate::cdg_text::fits(font, &lyrics::normalize_text(w), 2))
-            && lyrics::best_split_word(&line.text).is_some();
+        // Every word fits, or is Chinese or Japanese it can break inside.
+        let wraps = line.text.split_whitespace().all(|w| {
+            crate::cdg_text::fits(font, &lyrics::normalize_text(w), 2)
+                || lyrics::best_split_in_word(w).is_some()
+        }) && (lyrics::best_split_word(&line.text).is_some()
+            || lyrics::best_split_in_word(&line.text).is_some());
         let (severity, message) = if wraps {
             (
                 Severity::Note,
@@ -467,10 +486,14 @@ mod tests {
             "{}",
             issues[0].message
         );
-        // Cyrillic is fine; CJK isn't in the bundled font.
+        // A long line of Chinese with no spaces wraps between characters.
+        let long = "月亮代表我的心你问我爱你有多深".repeat(2);
+        let issues = run_smooth(&[timed(&long, 1.0, 5.0)]);
+        assert_eq!(issues.len(), 1, "{issues:?}");
+        assert_eq!(issues[0].severity, Severity::Note, "{issues:?}");
+        // Cyrillic, Chinese, Japanese and Korean are all drawn.
         assert!(run_smooth(&[timed("Привет мой друг", 1.0, 3.0)]).is_empty());
-        let issues = run_smooth(&[timed("愛してる", 1.0, 3.0)]);
-        assert!(issues[0].message.contains("DejaVu Sans Bold"), "{issues:?}");
+        assert!(run_smooth(&[timed("愛してる 사랑해", 1.0, 3.0)]).is_empty());
     }
 
     #[test]
@@ -499,10 +522,24 @@ mod tests {
 
     #[test]
     fn undrawable_chars_are_one_warning() {
-        let issues = check(&[timed("愛 してる", 1.0, 3.0)], None);
+        // No font here has emoji.
+        let issues = check(&[timed("sing 🎤 🎶", 1.0, 3.0)], None);
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| i.message.contains("can't draw"))
+                .count(),
+            1
+        );
         assert!(issues
             .iter()
             .any(|i| i.message.contains("can't draw") && i.line == Some(0)));
+        // Chinese, Japanese and Korean are drawn (in the smooth font).
+        let issues = check(&[timed("愛 してる 사랑해", 1.0, 3.0)], None);
+        assert!(
+            !issues.iter().any(|i| i.message.contains("can't draw")),
+            "{issues:?}"
+        );
     }
 
     #[test]

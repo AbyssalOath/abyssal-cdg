@@ -318,7 +318,11 @@ const FULLSCREEN_SETTLES: Duration = Duration::from_secs(2);
 
 /// Whether the singer screen is fullscreen: what we `asked` for (at `set`),
 /// unless the window has since said otherwise.
-fn really_full(asked: bool, set: Option<Instant>, window: Option<(bool, Instant)>) -> bool {
+pub(super) fn really_full(
+    asked: bool,
+    set: Option<Instant>,
+    window: Option<(bool, Instant)>,
+) -> bool {
     match window {
         Some((full, at))
             if set.is_none_or(|s| at.saturating_duration_since(s) > FULLSCREEN_SETTLES) =>
@@ -1557,6 +1561,11 @@ impl Night {
 
     /// The singer screen's window, while it's open. Drawing: only from
     /// the app's `ui`, after [`Self::logic`].
+    /// A karaoke song is loading, playing or paused.
+    pub fn song_on(&self) -> bool {
+        self.playing.is_some()
+    }
+
     pub fn show_singer_screen(&mut self, ctx: &egui::Context) {
         if self.screen_open {
             self.singer_screen(ctx);
