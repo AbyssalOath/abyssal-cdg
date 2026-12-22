@@ -21,9 +21,11 @@ yours. See [Song requests from phones](#song-requests-from-phones).
 - [Your song library](#your-song-library)
 - [Running a night](#running-a-night)
 - [The singer screen](#the-singer-screen)
+- [The audience screen](#the-audience-screen)
 - [Song requests from phones](#song-requests-from-phones)
 - [Background music](#background-music)
 - [The songbook](#the-songbook)
+- [Venues: settings for each place you host](#venues-settings-for-each-place-you-host)
 - [Settings and your data](#settings-and-your-data)
 - [Known limitations](#known-limitations)
 
@@ -242,6 +244,7 @@ Guests can also ask each other from their phones: see
 | **N** | Start the next singer. While someone is singing, press it twice (within 3 seconds), so a stray press can't cut them off |
 | **←** / **→** | Back or ahead 10 seconds |
 | **−** / **+** | Key down or up a semitone (**=** works as **+** too) |
+| **F1** to **F8** | The sound board's first eight pads |
 | **F11** (Mac: **Ctrl+Cmd+F**) / **Esc** | On the singer screen: fullscreen on or off / off |
 
 They work on the Host screen and when the singer screen's window is the
@@ -398,6 +401,42 @@ called Ann count as one, so give one of them another name ("Ann K").
 The list stays on your computer. A guest's phone gets only their own songs
 from it, after they ask and you say it's them.
 
+### Bringing singers in from other software, and backups
+
+Moving from other karaoke software? **📥 Bring in singers…** in **👥 Known
+singers** reads your regulars from a file:
+
+- **OpenKJ**: in OpenKJ, open **Regular singers** and press **Export**.
+  That makes a file called `KhRegularSingersExport.json`: pick it here.
+  The older `.xml` export works too.
+- **A spreadsheet** (CSV), for other software or a list you keep: a row
+  for each song a singer sings. Name the columns in the first row
+  (**Singer**, **Artist**, **Title**, and **Key** if you like, as `+2` or
+  `-1`), in any order; or leave the names out and put them in that order.
+  Most karaoke software, and any spreadsheet app, can save a CSV.
+- **A backup** made here (below).
+
+Before anything changes you see what the file brings: how many singers
+and songs, who's already known here, and how many of the songs are in
+your library. **Bring them in** adds them; **Cancel** doesn't.
+
+Then they're like anyone who's sung here: their names come up when you
+type them, and **Sing it again** offers their songs in their key, found in
+your library by artist and title. Until they sing here, they're marked
+"from OpenKJ" (or "from a spreadsheet"). Someone already known keeps
+what's known about them, and gets the file's other songs added.
+
+**📤 Export…** saves your singers three ways:
+
+- **A backup**: your known singers, their songs and keys, and the recaps
+  of past nights, in one file. Bring it in on another computer (or this
+  one, after a reinstall) with **📥 Bring in singers…**. Bringing the same
+  backup in twice doesn't add anything twice. (Regulars' photos and
+  favorites from the phones aren't in it.)
+- **A spreadsheet** (CSV): a row for each song each singer sang, with the
+  key, tempo, how often and when last.
+- **For OpenKJ**: a file OpenKJ's **Regular singers → Import** reads.
+
 ### Popular here
 
 **🔥 Popular here**, next to the library's search box, shows only the songs
@@ -444,6 +483,106 @@ close the window. It works between songs only, it holds off the countdown
 to the next singer while it's up, and it never changes the rotation by
 itself: a song it picks only goes in if you add it.
 
+### The sound board
+
+**🔊 Sound board** at the top of the Host screen opens big pads that play
+a sound over whatever's on: the song, the background music, or nothing.
+It starts with **Applause**, **Air horn**, **Drum roll**, **Ba-dum-tss**,
+**Ding** and **Fanfare**. The app makes these itself, so they're free to
+use anywhere. They're all equally loud to the ear, a little under the
+songs, so no pad jumps out.
+
+- Click a pad to play it. Click it again to start it over. Several can
+  play at once, and a pad lights up while it plays. **⏹ Stop all** stops
+  them.
+- **F1** to **F8** play the first eight pads (on a Mac, you may need to
+  hold **fn**). They work like the other shortcuts: not while you're
+  typing in a box.
+- Each pad has its own volume (the slider under it), and **Board volume**
+  sets them all. Both are under the main volume.
+- **✏ Change the pads** lets you rename them, move them (◀ ▶, which also
+  changes their F key), take them off (🗑), bring a built-in one back,
+  and **➕ Add your own sound…**: any sound file (MP3, WAV, OGG, FLAC,
+  M4A...) up to 25 MB, of which the first minute plays. A copy is kept,
+  so the file can move. Up to 24 pads. Your sounds play as loud as the
+  built-in ones, turned down or up (but never so far up that they
+  distort). Your file itself isn't changed.
+- That evenness is only where they start: the pad and board volumes
+  then set them as loud as your room and mixer need.
+- The pads are on your phone remote too, with **Stop the sounds** (untick
+  **On the KJ's phone remote too** to take them off it).
+
+The board is yours, the same at every venue. The music doesn't dip under
+a pad.
+
+### Tips
+
+Have a tip page: a payment app's link, or your own page? Put its address
+in **⚙ Host settings → 📱 Phones → Tips**, and:
+
+- Its QR code goes on the singer screen, captioned **Tip the KJ** (write
+  other words if you like, up to 30 letters). It takes a corner like the
+  other codes, and looks like them (size, brightness, color). It's on
+  the audience screen too, when that shows codes.
+- Guests get a big **Tip the KJ** button on their phones, under the cheer
+  buttons on the Line-up tab. It opens your page.
+
+Untick either to leave it out. No money goes through the app: guests tip
+on your page, as they would anyway. Each venue has its own tip link, so
+leave it empty where the venue doesn't want tips asked for.
+
+**💵 Tips** at the top of the Host screen is your own note of what came
+in. Type an amount (`20`, `12.50` or `12,50`) and where from (tip jar, an
+app...), and press **Add** or Enter. It's noted for tonight at the venue
+in use, and the window shows each night's total by venue (a tip after
+midnight counts to the evening before), all venues' totals, and all
+together. Click a night to see its tips, or to delete one. **Money sign**
+sets what's shown before amounts ($, €, £...), and **📤 Export (CSV)…**
+saves them all for a spreadsheet. It stays on this computer.
+
+### Recording performances
+
+Turn on **⏺ Record each song** in **⚙ Host settings → ⏺ Recording**, and
+each singer's song is saved as its own MP3: from when it starts to when
+it ends, with any paused part left out. It's off unless you turn it on.
+
+**What it records** is whatever the sound input you pick hears:
+
+- **With a mixer** (most setups): the mics go into the mixer, not the
+  computer, so the computer needs a feed back from it. Connect the
+  mixer's record out, aux out or USB out to the computer (its line in, or
+  a USB sound card), and pick that input. You get the singing and the
+  music, mixed as the room hears them.
+- **With no mixer**: pick the computer's own microphone. It records the
+  room: the speakers and the singer.
+
+The **Level** bar shows how loud the input is. Sing, or play a song, and
+set the feed so the bar moves well but doesn't turn red (red means it
+may distort). If it doesn't move at all: on a Mac, allow the microphone
+when macOS asks (or in System Settings → Privacy & Security →
+Microphone); on Windows, check Settings → Privacy → Microphone.
+
+**Where they go**: a folder called "Abyssal recordings" in your Music
+folder (or pick another with **Change…**), with a folder for each night
+and a file for each song, named for when, who and what, like
+`21-34 Ann - Africa (Toto).mp3`. **📂 Open** opens it. The app never
+deletes them, not even **Turn off Host mode and remove its data**: they're
+yours. A song stopped within 5 seconds isn't kept (it was started by
+mistake).
+
+**While a song is recorded**, the Host screen shows **⏺ Recording** next
+to the transport buttons, and **Don't keep this one** throws that song's
+recording away when it ends (**↩ Keep it** changes your mind). The singer
+screen shows a small **● Recording** in a corner, so singers know; untick
+**Show ● Recording on the singer screen** to hide it.
+
+Let your singers know you're recording, and in some places you need their
+OK to record them. If the input stops working (unplugged), the app says
+so, keeps playing the show, and tries the input again by itself.
+
+Each venue keeps its own recording settings, since what's plugged in
+changes from place to place.
+
 ## The singer screen
 
 **📺 Singer screen** opens a second window for the TV or projector. Drag
@@ -466,8 +605,9 @@ pixels, so the lyrics stay crisp on a big TV.
 
 QR codes can show in the corners, so guests can join any time: the
 phone room's (**Scan to sign up**, or **2. Sign up** next to **1. Join
-the Wi-Fi**), a Wi-Fi code and your own song request page (see
-[Song requests from phones](#song-requests-from-phones)). **QR codes on
+the Wi-Fi**), a Wi-Fi code, your own song request page (see
+[Song requests from phones](#song-requests-from-phones)) and your tip
+page (see [Tips](#tips)). **QR codes on
 the singer screen**, in **⚙ Host settings → 📱 Phones**, sets their look:
 
 - **Size** of each code: from 10% to 35% of the screen's height (22% to
@@ -553,6 +693,21 @@ A video that fills the screen has no black bars: there the labels show
 for the first 8 seconds only, before most songs' words begin. The same
 goes for `.cdg` songs on an old square-ish (4:3) TV.
 
+### Who's coming up, scrolling during songs
+
+**A scrolling line of who's coming up, along the bottom** (also under
+"During songs", off to begin with) runs a line along the bottom all
+through each song: "Up next: Bo • Then: Cy, Dee…", then your own text
+from the scrolling line's settings, if you wrote some. It follows the
+rotation as people sign up or change places. With nobody waiting it
+says "You could be next!" (or, with a phone room open, to pick a song on
+your phone), so the line is always there.
+
+So that it never covers the words, the song is made a little smaller
+(about 6% of the screen's height) to fit above it. The QR codes, labels
+and cheers stay above it too. The preview in the settings shows how it
+looks.
+
 ### If your TV cuts off the edges
 
 Some TVs enlarge the picture a little, and its edges are lost. First look
@@ -569,6 +724,20 @@ the edges; your own picture still goes all the way out.
 - **Sound output**: the system default, or a specific device (for example
   the TV over HDMI, or a mixer's USB input). **🔄 Look for devices again**
   after plugging one in.
+- **Background music output** (the same as the songs, to begin with):
+  background music from your folders can play through another output,
+  for example a second sound card or the other outputs of a USB audio
+  interface. Plug that into its own mixer channel and the music has a
+  fader of its own, apart from the songs. Fades still work the same way.
+  Spotify and other music apps play through whatever output they're set
+  to themselves.
+- **Stereo or mono** (stereo to begin with): stereo plays left and right
+  as the song has them, for a pair of speakers. Mono gives the same sound
+  from both sides, left and right mixed together. For one speaker, or a mixer channel that only
+  takes one side of the computer's sound: nothing played on just one side
+  of a song (some old recordings put a guitar or the backing singers
+  there) is lost. Songs, music and sound effects alike; it applies at
+  once, even mid-song. Also in ▶ Just play.
 - **Screen delay** (0 to 500 ms, 0 to begin with): holds the lyrics back
   for speakers that play late. Bluetooth speakers often lag by 150-250 ms,
   so the lyrics run ahead of the music. Play a song you know, stand where
@@ -597,6 +766,15 @@ the edges; your own picture still goes all the way out.
   one may still be a bit quieter. It also keeps a song you turn up with
   **This song** from distorting. Switch it off if a song you know sounds
   squashed; you'll hear the difference straight away.
+- **Songs' tone** (off to begin with): bass, middle and treble for the
+  karaoke songs, 12 dB up or down each, like the tone knobs on a mixer
+  channel. Set it by ear at the venue with a song playing (less bass in an
+  echoey room, a little more treble for dull speakers); it changes as you
+  move it, and **Flat** puts them back. Background music, sound effects
+  and the microphones aren't changed. Turned up, the loudest moments are
+  rounded off gently instead of cracking. Also in ▶ Just play. Not here on
+  purpose: a full equalizer, or echo and other microphone effects. That's
+  the mixer's job, and a computer adds delay to a microphone.
 - **How loud are your songs?**: listens through your library, silently,
   and says how many songs leveling turns down or up, how many need their
   loudest moments softened, and which stay quieter than the rest. With
@@ -612,6 +790,41 @@ the edges; your own picture still goes all the way out.
   once. A paused song is already quiet, so it just stops.
 - **Video quality**: 1080p, or **720p (lighter on older computers)** if
   videos stutter.
+
+## The audience screen
+
+Have a second TV the room watches, besides the one the singer reads the
+words from? The **audience screen** is a window for it: who's singing
+and what, a big line-up of who's next with about how long until each one
+is up ("in ~5 min"), the QR codes to sign up, and your own title,
+picture and scrolling line.
+
+It's **off until you turn it on**: tick **Use an audience screen** in
+**⚙ Host settings → 👥 Audience screen**. With just one TV, leave it
+off; nothing about it shows. Once it's on, **👥 Audience screen** in the
+Host screen opens it. Drag it onto its TV and double-click it for
+fullscreen (Esc leaves fullscreen), the same as the singer screen. It
+opens there next time.
+
+It has **settings of its own**, the same kinds as the singer screen's,
+so the two can differ:
+
+- **What it says**: what's being sung (on to begin with), how long until
+  each one is up (on), and the songs of the people in line (off, so the
+  next songs stay a surprise).
+- **A title** at the top.
+- **Its own background picture**, filled or whole, and its brightness
+  (dimmer reads better).
+- **QR codes**: the same codes as the singer screen (the phone room's,
+  the Wi-Fi's and your request page's), down the right-hand side, at a
+  size of their own, and during songs too if you like, whatever the
+  singer screen does with them.
+- **A scrolling line** with who's coming up and your own text, on here
+  and off on the singer screen if you like.
+- **A margin** for a TV that cuts off the edges.
+
+Each venue keeps its own audience screen settings. The keyboard
+shortcuts work in its window too.
 
 ## Song requests from phones
 
@@ -869,7 +1082,7 @@ control the show**: press **Allow**. That's it.
 The remote shows who's singing and what, with big buttons: **Pause** /
 **Resume**, **Stop**, **Next singer** (or **Start next singer** when
 nobody's on), the volume, this song's own volume, music between singers,
-and the line-up, where ↑ and ↓ move a singer. **Stop** and **Next singer**
+the sound board's pads, and the line-up, where ↑ and ↓ move a singer. **Stop** and **Next singer**
 ask first while someone is singing. Singers with no song yet are listed
 last, without arrows (they're not in the rotation yet).
 
@@ -1021,6 +1234,38 @@ down.
 
 A 16,000-song library makes a 311-page PDF in under half a second.
 
+## Venues: settings for each place you host
+
+Host at more than one place? Each **venue** keeps its own settings, so
+you don't have to set the sound up again every time you move. The venue
+bar is at the top of **⚙ Host settings**:
+
+- **🏠 Venue** shows the venue in use. Pick another and its settings are
+  used straight away, even mid-song: the sound moves to its output and
+  the singer screen changes to its look.
+- **➕ New venue…** makes one with the same settings as the venue in use.
+  Then change what's different there.
+- **✏ Rename** and **🗑 Remove** (it asks first; the last venue can't be
+  removed).
+
+What each venue has its own of: everything in **🔈 Playback** (sound
+output, background music output, volume, screen delay, stereo or mono,
+bass/middle/treble), **📺 Singer screen** (pictures, title, scrolling
+line, margin), **👥 Audience screen**, **🎵 Background music**, **📱 Phones** (how phones
+connect, the Wi-Fi code, what guests can do, the tip link) and
+**⏺ Recording** (the sound input and folder). Your 💵 Tips note is one
+for all venues, each tip marked with where it came in. The same everywhere: your
+karaoke folders, the songbook, tonight's singers, the singers you know
+and a Cloudflare relay you set up.
+
+Your settings from before venues became the first venue, called "My
+venue". With more than one, the Host screen shows which venue is in use
+next to its name.
+
+If phones are connected when you switch to a venue that connects phones
+another way (its own relay, or this computer's Wi-Fi only), they stay
+connected: the new way is used the next time you open the room.
+
 ## Settings and your data
 
 Host mode keeps a few files in the app's own data folder, next to the
@@ -1028,13 +1273,15 @@ editor's preferences:
 
 | File | What's in it |
 |---|---|
-| `host.json` | Host settings: library folders, sound output, music, songbook and phone options (including the Wi-Fi name and password, if you set up a Wi-Fi code). |
+| `host.json` | Host settings: library folders, songbook, and each venue's sound output, music, singer and audience screens and phone options (including the Wi-Fi name and password, if you set up a Wi-Fi code). If it ever can't all be read, Host mode keeps a copy of it as `host-unreadable-<date>.json`, uses every part that still reads, and tells you. |
 | `host-library.json` | Song numbers and the names you fixed by hand. |
 | `host-library-cache.json` | The remembered library, for a quick start. Safe to delete: it's rebuilt. |
 | `show.json` | Tonight's singers, queues and history. |
 | `host-song-volumes.json` | The volumes you set for single songs. |
-| `host-screen-picture.jpg` | The background picture you chose for the singer screen. |
+| `host-screen-picture-….jpg` | The background pictures you chose for the singer screen (one for each venue that has one). |
 | `host-screen-pictures/` | The pictures you put on top of it. |
+| `host-sounds/` | Copies of your own sound board sounds. |
+| `host-tips.json` | Your note of tips (💵 Tips). |
 | `host-nights/` | The recaps of past nights (one small file each): the songs, who sang them and the cheers. |
 | `host-people.json` | The singers you know from earlier nights: their names, the songs they sang, and in which key. |
 | `host-phones.json` | The phone room (its address and key) and its guests' names. |

@@ -279,6 +279,11 @@ try {
   // Cheers for the walk-up singer, added up and sent together.
   assert.ok(await zoe.visible("cheer"));
   assert.equal(await zoe.text("cheer-who"), "Cheer for Walk Up!");
+  // The KJ's tip page, opening in a new tab.
+  assert.ok(await zoe.visible("tip-link"));
+  assert.equal(await zoe.text("tip-link"), "Tip the KJ!");
+  assert.equal(await zoe.eval(`$("tip-link").href`), "https://example.com/tip?kj=1");
+  assert.equal(await zoe.eval(`$("tip-link").target`), "_blank");
   for (const k of ["clap", "clap", "heart", "clap"]) await zoe.click(`[data-cheer=${k}]`);
   await zoe.shot("5-line.png");
   await sleep(1200); // (the cheers go out within a second)
@@ -681,6 +686,12 @@ try {
   await kj.shot("21-remote-ask.png");
   await kj.click("#rm-confirm-no");
   assert.equal(await kj.visible("rm-confirm"), false);
+  // The sound board: its pads, and stopping them.
+  assert.equal(await kj.visible("rm-board"), true);
+  assert.equal(await kj.text("rm-pads"), "ApplauseAir horn");
+  await kj.click("#rm-pads button:nth-child(2)");
+  await kj.click("#rm-pads-stop");
+  await kj.shot("22-remote-pads.png");
   await kj.click("#rm-next");
   await kj.click("#rm-confirm-yes");
   await kj.click("#rm-db-down");
@@ -730,7 +741,7 @@ try {
   assert.match(result.remote_asked, /^(A phone|Android phone|iPhone)$/);
   assert.equal(result.remote_ready, 2);
   assert.deepEqual(result.remote_cmds, [
-    "Ready", "Volume { v: 105 }", "Pause", "Next", "SongDb { db: -1 }",
+    "Ready", "Volume { v: 105 }", "Pause", "Pad { id: 4 }", "PadsStop", "Next", "SongDb { db: -1 }",
     "Move { singer: 7, up: false }", "Ready",
   ]);
   assert.deepEqual(result.cheers, [3, 0, 1, 0, 0]);

@@ -218,6 +218,28 @@ fn load(dir: &Path, id: u64) -> Option<egui::ColorImage> {
         .then(|| egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()))
 }
 
+/// Every picture `pics` show.
+pub fn ids_of(pics: &[Picture]) -> impl Iterator<Item = u64> + '_ {
+    pics.iter().flat_map(|p| p.ids())
+}
+
+/// Deletes our copies no venue shows any more (`keep`: those they do).
+pub fn tidy(dir: &Path, keep: &[u64]) {
+    for f in std::fs::read_dir(dir.join(FOLDER))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = f.path();
+        let stem = path.file_stem().and_then(|s| s.to_str());
+        if let Some(id) = stem.and_then(|s| s.parse::<u64>().ok()) {
+            if !keep.contains(&id) {
+                remove(dir, id);
+            }
+        }
+    }
+}
+
 fn remove(dir: &Path, id: u64) {
     for kind in ["png", "jpg", "tmp"] {
         let _ = std::fs::remove_file(file(dir, id, kind));
@@ -614,11 +636,9 @@ impl Night {
                 });
             }
             if let Some(id) = out {
+                // (Its file goes when no venue shows it: `tidy`.)
                 p.take_out(id);
                 c.selected = Some(Item::Picture(p.at.id));
-                if let Some(d) = &dir {
-                    remove(d, id);
-                }
             }
         }
         if let Some(to) = add {
@@ -638,7 +658,6 @@ impl Night {
     /// Under the preview: how to use it, or what can be done with the
     /// selected one.
     pub(super) fn arrange_settings(&mut self, ui: &mut egui::Ui) {
-        let dir = self.data_dir().map(Path::to_path_buf);
         let c = &mut self.collage;
         let pics = &mut self.look.pictures;
         let words = &mut self.look.words;
@@ -678,11 +697,8 @@ impl Night {
                     .on_hover_text("Takes it off the screen. Your own files aren't touched.")
                     .clicked()
                 {
-                    let p = pics.remove(i);
+                    pics.remove(i);
                     c.selected = None;
-                    if let Some(d) = &dir {
-                        p.ids().for_each(|id| remove(d, id));
-                    }
                 }
             } else {
                 ui.label(

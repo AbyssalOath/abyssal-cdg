@@ -17,6 +17,7 @@ use super::keyshift::{self, Adjust};
 use super::library::SongFiles;
 use super::limiter::{Drive, Limited};
 use super::loudness::{self, Level};
+use super::sound::{Shape, Shaped, Tone};
 use super::zipread;
 use crate::cdg_decode::{self, CdgPlayback};
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink, Source};
@@ -634,6 +635,12 @@ pub struct Player {
     output: Option<(OutputStream, OutputStreamHandle)>,
     /// The output device by name (`None` = the system default).
     device: Option<String>,
+    /// Background music's own output (`sound.rs`), for its own fader on
+    /// a mixer: the device by name, `None` = the songs' output.
+    music_device: Option<String>,
+    music_output: Option<(OutputStream, OutputStreamHandle)>,
+    /// Mono and the songs' tone, applied to everything played.
+    shape: Shape,
     sink: Option<Sink>,
     /// The song playing (id), its audio (kept for device switches) and
     /// picture.
@@ -675,6 +682,8 @@ pub struct Player {
     /// A sound effect over everything else: the wheel's ticks
     /// (`wheel.rs`).
     effect: Option<Sink>,
+    /// The sound board's pads playing (by pad id), over everything else.
+    pads: Vec<(u32, Sink)>,
 }
 
 impl Default for Player {
@@ -682,6 +691,9 @@ impl Default for Player {
         Player {
             output: None,
             device: None,
+            music_device: None,
+            music_output: None,
+            shape: Shape::default(),
             sink: None,
             song: None,
             media_audio: None,
@@ -707,6 +719,7 @@ impl Default for Player {
             fading: None,
             clicks: None,
             effect: None,
+            pads: Vec::new(),
         }
     }
 }
@@ -721,6 +734,24 @@ fn spawn_load(files: SongFiles, video_height: usize) -> Receiver<Result<Media, S
             let _ = tx.send(result);
         });
     rx
+}
+
+/// Opens the output device called `name` (`None`, or one not there any
+/// more: the system default).
+fn open_device(
+    name: Option<&str>,
+) -> Result<(OutputStream, OutputStreamHandle), rodio::StreamError> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let dev = name.and_then(|name| {
+        rodio::cpal::default_host()
+            .output_devices()
+            .ok()
+            .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name)))
+    });
+    match dev {
+        Some(d) => OutputStream::try_from_device(&d),
+        None => OutputStream::try_default(),
+    }
 }
 
 /// Output device names, the system default first.
@@ -935,15 +966,29 @@ impl Player {
         if device == self.device && self.output.is_some() {
             return Ok(());
         }
+        let unused = self.sink.is_none()
+            && self.music.is_none()
+            && self.clicks.is_none()
+            && self.effect.is_none()
+            && self.pads.is_empty()
+            && self.playing_audio.is_none();
+        if self.output.is_none() && unused {
+            // Nothing's open or playing yet: the first sound opens this one.
+            self.device = device;
+            return Ok(());
+        }
         self.device = device;
         let pos = self.position();
         let paused = self.is_paused();
         self.sink = None;
         self.fading = None;
-        // Background music moves on to a new track on the new device.
-        self.music = None;
+        // Background music on this output moves on to a new track there.
+        if self.music_device.is_none() {
+            self.music = None;
+        }
         self.clicks = None;
         self.effect = None;
+        self.pads.clear();
         self.output = None;
         self.open_output()?;
         if let (Some((_, ch, rate)), Some(audio)) =
@@ -960,6 +1005,42 @@ impl Player {
         Ok(())
     }
 
+    /// Both speakers get the same mix, or not. Applies at once.
+    pub fn set_mono(&mut self, on: bool) {
+        self.shape.set_mono(on);
+    }
+
+    /// The songs' bass, middle and treble. Applies at once.
+    pub fn set_tone(&mut self, tone: Tone) {
+        self.shape.set_tone(tone);
+    }
+
+    /// Plays background music on its own output (`None`: the songs').
+    /// Music playing moves on to a new track there.
+    pub fn set_music_device(&mut self, device: Option<String>) {
+        if device == self.music_device {
+            return;
+        }
+        self.music_device = device;
+        self.music = None;
+        self.music_output = None;
+    }
+
+    fn open_music_output(&mut self) -> Result<(), String> {
+        if self.music_output.is_some() {
+            return Ok(());
+        }
+        if cfg!(test) && std::env::var_os("ABYSSAL_TEST_REAL_SOUND").is_none() {
+            return Err("No sound output in tests".into());
+        }
+        let name = self.music_device.clone().unwrap_or_default();
+        self.music_output = Some(
+            open_device(Some(&name))
+                .map_err(|e| format!("No sound output for the music ({name}): {e}"))?,
+        );
+        Ok(())
+    }
+
     fn open_output(&mut self) -> Result<(), String> {
         if self.output.is_some() {
             return Ok(());
@@ -967,23 +1048,10 @@ impl Player {
         // Tests never open the computer's sound output: on a machine with no
         // sound device (Windows CI) the audio library can crash the whole
         // test run instead of returning an error.
-        if cfg!(test) {
+        if cfg!(test) && std::env::var_os("ABYSSAL_TEST_REAL_SOUND").is_none() {
             return Err("No sound output in tests".into());
         }
-        use rodio::cpal::traits::{DeviceTrait, HostTrait};
-        let opened = match &self.device {
-            Some(name) => {
-                let dev = rodio::cpal::default_host()
-                    .output_devices()
-                    .ok()
-                    .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name)));
-                match dev {
-                    Some(d) => OutputStream::try_from_device(&d),
-                    None => OutputStream::try_default(),
-                }
-            }
-            None => OutputStream::try_default(),
-        };
+        let opened = open_device(self.device.as_deref());
         self.output = Some(opened.map_err(|e| format!("No sound output: {e}"))?);
         Ok(())
     }
@@ -996,7 +1064,8 @@ impl Player {
         // (Its own: a song fading out keeps the last one.)
         self.drive = Drive::default();
         self.set_drive();
-        sink.append(Limited::new(audio, ch, rate, self.drive.clone()));
+        let limited = Limited::new(audio, ch, rate, self.drive.clone());
+        sink.append(Shaped::new(limited, self.shape.clone(), true));
         self.sink = Some(sink);
         Ok(())
     }
@@ -1123,7 +1192,8 @@ impl Player {
         let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
         sink.set_volume(self.volume);
         let pcm = super::tap_test::clicks();
-        sink.append(SamplesBuffer::new(1, super::tap_test::RATE, pcm));
+        let clicks = SamplesBuffer::new(1, super::tap_test::RATE, pcm);
+        sink.append(Shaped::new(clicks, self.shape.clone(), false));
         self.clicks = Some(sink);
         Ok(())
     }
@@ -1151,7 +1221,8 @@ impl Player {
         let (_, handle) = self.output.as_ref().expect("opened");
         let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
         sink.set_volume(self.volume);
-        sink.append(SamplesBuffer::new(1, rate, pcm));
+        let effect = SamplesBuffer::new(1, rate, pcm);
+        sink.append(Shaped::new(effect, self.shape.clone(), false));
         self.effect = Some(sink);
         Ok(())
     }
@@ -1167,6 +1238,39 @@ impl Player {
 
     pub fn effect_stop(&mut self) {
         self.effect = None;
+    }
+
+    /// Plays a sound board pad over everything else, at `gain` (its own
+    /// and the board's volume) under the main volume. Pressed again, it
+    /// starts over; other pads carry on.
+    pub fn pad_play(
+        &mut self,
+        id: u32,
+        clip: &super::soundboard::Clip,
+        gain: f32,
+    ) -> Result<(), String> {
+        self.pads.retain(|(p, s)| *p != id && !s.empty());
+        self.open_output()?;
+        let (_, handle) = self.output.as_ref().expect("opened");
+        let sink = Sink::try_new(handle).map_err(|e| format!("No sound output: {e}"))?;
+        sink.set_volume(self.volume * gain);
+        let src = SamplesBuffer::new(clip.channels, clip.rate, clip.pcm.to_vec());
+        sink.append(Shaped::new(src, self.shape.clone(), false));
+        self.pads.push((id, sink));
+        Ok(())
+    }
+
+    /// The pads still playing.
+    pub fn pads_playing(&self) -> Vec<u32> {
+        self.pads
+            .iter()
+            .filter(|(_, s)| !s.empty())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub fn pads_stop(&mut self) {
+        self.pads.clear();
     }
 
     /// How far the picture runs behind the sound (see
@@ -1228,11 +1332,21 @@ impl Player {
         };
         m.title = title;
         m.level = level;
-        if let Err(e) = self.open_output() {
+        let opened = if self.music_device.is_some() {
+            self.open_music_output()
+        } else {
+            self.open_output()
+        };
+        if let Err(e) = opened {
             self.music = None;
             return Some(e);
         }
-        let (_, handle) = self.output.as_ref().expect("opened");
+        let (_, handle) = self
+            .music_output
+            .as_ref()
+            .filter(|_| self.music_device.is_some())
+            .or(self.output.as_ref())
+            .expect("opened");
         let sink = match Sink::try_new(handle) {
             Ok(s) => s,
             Err(e) => {
@@ -1246,9 +1360,12 @@ impl Player {
         // Set before there's anything to hear.
         self.apply_music_volume();
         if let Some(sink) = self.music.as_ref().and_then(|m| m.sink.as_ref()) {
+            let shape = self.shape.clone();
             match src {
-                MusicSource::Stream(d) => sink.append(d),
-                MusicSource::Pcm(pcm, ch, rate) => sink.append(SamplesBuffer::new(ch, rate, pcm)),
+                MusicSource::Stream(d) => sink.append(Shaped::new(d, shape, false)),
+                MusicSource::Pcm(pcm, ch, rate) => {
+                    sink.append(Shaped::new(SamplesBuffer::new(ch, rate, pcm), shape, false))
+                }
             }
         }
         None
@@ -1413,6 +1530,93 @@ impl Player {
 mod tests {
     use super::*;
     use crate::host::library::tests::TempDir;
+
+    /// Plays through the real sound output (`ABYSSAL_TEST_REAL_SOUND=1`,
+    /// record the default output while it runs): a song with 60 Hz on the
+    /// left and 3 kHz on the right, plain for 2 s, mono for 2 s, then the
+    /// bass down 12 dB for 2 s; then 1 kHz background music on its own
+    /// output (`MUSIC_DEVICE`) over the song for 2 s.
+    #[test]
+    #[ignore]
+    fn real_sound_mono_tone_and_music_output() {
+        eprintln!("devices: {:?}", output_devices());
+        let rate = 44_100u32;
+        let sine = |hz: f64, i: usize| {
+            (0.3 * 32767.0 * (2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin())
+                as i16
+        };
+        let song: Vec<i16> = (0..rate as usize * 9)
+            .flat_map(|i| [sine(60.0, i), sine(3000.0, i)])
+            .collect();
+        let dir = TempDir::new("real-sound");
+        let track = dir.0.join("music.wav");
+        let pcm: Vec<i16> = (0..rate as usize * 4).map(|i| sine(1000.0, i)).collect();
+        let mut wav = Vec::new();
+        let data = (pcm.len() * 2) as u32;
+        wav.extend(b"RIFF");
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes()); // PCM
+        wav.extend(1u16.to_le_bytes()); // mono
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        pcm.iter().for_each(|s| wav.extend(s.to_le_bytes()));
+        std::fs::write(&track, wav).unwrap();
+
+        let mut p = Player::default();
+        let audio = Arc::new(song);
+        p.media_audio = Some((audio.clone(), 2, rate));
+        p.playing_audio = Some(audio.clone());
+        p.duration = 9.0;
+        p.start_sink(audio, 2, rate).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        p.set_mono(true);
+        std::thread::sleep(Duration::from_secs(2));
+        p.set_mono(false);
+        p.set_tone(Tone {
+            on: true,
+            bass: -12,
+            middle: 0,
+            treble: 0,
+        });
+        std::thread::sleep(Duration::from_secs(2));
+        p.set_music_device(std::env::var("MUSIC_DEVICE").ok());
+        p.music_play(track, 1.0, 1.0);
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            if let Some(e) = p.music_poll() {
+                panic!("{e}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.music_output.is_some(), "the music has its own output");
+        std::thread::sleep(Duration::from_secs(2));
+    }
+
+    #[test]
+    fn background_music_moves_to_its_own_output_and_stays_there() {
+        let mut p = Player::default();
+        p.music_play(PathBuf::from("/no/such/track.mp3"), 1.0, 1.0);
+        assert!(p.music_active());
+        // Its own output: the track playing moves on (a new one there).
+        p.set_music_device(Some("Desk 3/4".into()));
+        assert_eq!(p.music_device.as_deref(), Some("Desk 3/4"));
+        assert!(!p.music_active());
+        // The songs changing output leaves music on its own alone.
+        p.music_play(PathBuf::from("/no/such/track.mp3"), 1.0, 1.0);
+        let _ = p.set_device(Some("Speakers".into()));
+        assert!(p.music_active());
+        // Back on the songs' output, it moves with them.
+        p.set_music_device(None);
+        p.music_play(PathBuf::from("/no/such/track.mp3"), 1.0, 1.0);
+        let _ = p.set_device(Some("Headphones".into()));
+        assert!(!p.music_active());
+    }
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

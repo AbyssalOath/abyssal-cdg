@@ -42,7 +42,56 @@ pub struct HostSettings {
     /// The singer screen while nobody's up. Added in 0.4.9.
     #[serde(default)]
     pub screen: super::look::ScreenPrefs,
+    /// The sound board (the same at every venue). Added in 0.5.7.
+    #[serde(default)]
+    pub soundboard: super::soundboard::BoardPrefs,
+    /// The places the host runs nights at, each with its own copy of the
+    /// four above (see [`Venue`]); `venue` is the one in use, whose
+    /// settings are `player`, `music`, `screen` and `phones`. Added in
+    /// 0.5.7: until then there was one set, which becomes the first venue.
+    #[serde(default)]
+    pub venues: Vec<Venue>,
+    #[serde(default)]
+    pub venue: usize,
+    /// `host.json` couldn't all be read when it was loaded: where a copy
+    /// of it was kept (not saved).
+    #[serde(skip)]
+    pub unreadable: Option<Unreadable>,
 }
+
+/// A settings file that couldn't all be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The copy kept of it.
+    pub copy: Option<PathBuf>,
+    /// The parts that couldn't be read (their names in the file); empty:
+    /// none of it.
+    pub lost: Vec<String>,
+}
+
+/// The copies of unreadable settings files start with this.
+const UNREADABLE_PREFIX: &str = "host-unreadable-";
+
+/// A place the host runs nights at, and its own settings: the sound
+/// output, volumes, screen delay and the rest of Playback, background
+/// music, the singer screen and the phones (Wi-Fi code included). The
+/// library, the songbook and the Cloudflare relay are the same
+/// everywhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Venue {
+    pub name: String,
+    #[serde(default)]
+    pub player: PlayerPrefs,
+    #[serde(default)]
+    pub music: MusicPrefs,
+    #[serde(default)]
+    pub screen: super::look::ScreenPrefs,
+    #[serde(default)]
+    pub phones: PhonePrefs,
+}
+
+/// The first venue's name, for settings from before there were venues.
+pub const FIRST_VENUE: &str = "My venue";
 
 /// Song requests from guests' phones.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +127,17 @@ pub struct PhonePrefs {
     pub ask_link_on_screen: bool,
     /// The caption under that code.
     pub ask_link_caption: String,
+    /// The host's own tip page (a payment app's link...), if they have
+    /// one: its QR code on the singer screen, and a button on phones.
+    /// Added in 0.5.7.
+    #[serde(default)]
+    pub tip_link: String,
+    #[serde(default = "tip_caption")]
+    pub tip_caption: String,
+    #[serde(default = "yes")]
+    pub tip_on_screen: bool,
+    #[serde(default = "yes")]
+    pub tip_on_phones: bool,
     /// How the QR codes look on the singer screen.
     pub qr: QrLook,
     /// Guests can add a photo from their phone (shown in the rotation and
@@ -238,6 +298,10 @@ impl Default for PhonePrefs {
             ask_link: String::new(),
             ask_link_on_screen: true,
             ask_link_caption: DEFAULT_ASK_CAPTION.to_string(),
+            tip_link: String::new(),
+            tip_caption: tip_caption(),
+            tip_on_screen: true,
+            tip_on_phones: true,
             qr: QrLook::default(),
             photos: true,
             lineup_songs: true,
@@ -253,6 +317,20 @@ impl Default for PhonePrefs {
 }
 
 pub const DEFAULT_ASK_CAPTION: &str = "Can't find a song?";
+
+/// The tip link's caption, unless the host writes another.
+pub const DEFAULT_TIP_CAPTION: &str = "Tip the KJ";
+
+/// The longest tip caption, in characters.
+pub const MAX_TIP_CAPTION_CHARS: usize = 30;
+
+fn tip_caption() -> String {
+    DEFAULT_TIP_CAPTION.to_string()
+}
+
+fn yes() -> bool {
+    true
+}
 /// The default caption until 0.4.1: settings that still have it get the
 /// new one.
 const OLD_ASK_CAPTION: &str = "Request a song";
@@ -277,6 +355,28 @@ impl PhonePrefs {
         self.asks
             .then(|| super::protocol::web_link(&self.ask_link))
             .flatten()
+    }
+
+    /// The host's tip page, if it's set and a usable web address.
+    pub fn tip_link(&self) -> Option<String> {
+        super::protocol::web_link(&self.tip_link)
+    }
+
+    /// The tip link's caption (the usual one if it's left empty).
+    pub fn tip_caption(&self) -> String {
+        let c: String = self
+            .tip_caption
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(MAX_TIP_CAPTION_CHARS)
+            .collect();
+        if c.is_empty() {
+            tip_caption()
+        } else {
+            c
+        }
     }
 
     /// The "join the Wi-Fi" QR code's text, if the host set one up.
@@ -384,6 +484,9 @@ pub struct PlayerPrefs {
     /// doesn't); there it opens where the system puts it.
     #[serde(default)]
     pub screen_pos: Option<[f32; 2]>,
+    /// Where the audience screen was last, like `screen_pos` (0.5.7).
+    #[serde(default)]
+    pub audience_pos: Option<[f32; 2]>,
     /// Milliseconds the singer screen runs behind the audio, for speakers
     /// that play late (Bluetooth), by sound output: the name in `device`,
     /// or "" for the system default. None for an output: no delay.
@@ -400,6 +503,19 @@ pub struct PlayerPrefs {
     /// others (`limiter.rs`). Added in 0.5.2.
     #[serde(default = "on")]
     pub soften_peaks: bool,
+    /// The same sound from both sides (`sound.rs`). Added in 0.5.7.
+    #[serde(default)]
+    pub mono: bool,
+    /// The songs' bass, middle and treble. Added in 0.5.7.
+    #[serde(default)]
+    pub tone: super::sound::Tone,
+    /// Background music's own sound output, by name (`None`: the songs').
+    /// Added in 0.5.7.
+    #[serde(default)]
+    pub music_device: Option<String>,
+    /// Recording each song (off unless turned on). Added in 0.5.7.
+    #[serde(default)]
+    pub record: super::recorder::RecordPrefs,
 }
 
 /// The longest fade offered, in seconds.
@@ -457,12 +573,61 @@ impl Default for PlayerPrefs {
             device: None,
             video_height: 720,
             screen_pos: None,
+            audience_pos: None,
             stop_fade_secs: stop_fade(),
             level_songs: true,
             soften_peaks: true,
             screen_delay_ms: BTreeMap::new(),
+            mono: false,
+            tone: super::sound::Tone::default(),
+            music_device: None,
+            record: Default::default(),
         }
     }
+}
+
+/// What can still be read of a settings file that doesn't all read: each
+/// part that does (a hand edit or a newer version's value spoils only its
+/// own part), and the names of those that don't. Not JSON at all: none.
+fn salvage(text: &str) -> (HostSettings, Vec<String>) {
+    let Ok(serde_json::Value::Object(all)) = serde_json::from_str(text) else {
+        return (HostSettings::default(), Vec::new());
+    };
+    let mut good = serde_json::Map::new();
+    let mut lost = Vec::new();
+    for (key, value) in all {
+        let alone = serde_json::json!({ key.clone(): value.clone() });
+        if serde_json::from_value::<HostSettings>(alone).is_ok() {
+            good.insert(key, value);
+        } else {
+            lost.push(key);
+        }
+    }
+    let s = serde_json::from_value(serde_json::Value::Object(good)).unwrap_or_default();
+    (s, lost)
+}
+
+/// What a part of the settings file is called in the app.
+pub fn part_name(key: &str) -> &str {
+    match key {
+        "enabled" | "prompt_shown" => "whether Host mode is on",
+        "roots" => "your karaoke folders",
+        "player" => "Playback",
+        "music" => "Background music",
+        "songbook" => "the songbook",
+        "phones" => "Phones",
+        "screen" => "Singer screen and Audience screen",
+        "venues" | "venue" => "venues",
+        "soundboard" => "the sound board",
+        other => other,
+    }
+}
+
+/// Keeps a copy of an unreadable settings file, before it's saved over.
+fn keep_copy(dir: &Path, text: &str) -> Option<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S");
+    let path = dir.join(format!("{UNREADABLE_PREFIX}{stamp}.json"));
+    std::fs::write(&path, text).ok().map(|_| path)
 }
 
 /// Where host mode keeps its files (`None` if the OS has no data folder).
@@ -472,14 +637,133 @@ pub fn data_dir(app_id: &str) -> Option<PathBuf> {
 
 impl HostSettings {
     pub fn load_from(dir: Option<&Path>) -> HostSettings {
-        let mut s: HostSettings = dir
-            .and_then(|d| std::fs::read_to_string(d.join(SETTINGS_FILENAME)).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let text = dir.and_then(|d| std::fs::read_to_string(d.join(SETTINGS_FILENAME)).ok());
+        let mut s = match (&text, dir) {
+            (Some(t), Some(dir)) => match serde_json::from_str::<HostSettings>(t) {
+                Ok(s) => s,
+                Err(_) => {
+                    let (mut s, lost) = salvage(t);
+                    s.unreadable = Some(Unreadable {
+                        copy: keep_copy(dir, t),
+                        lost,
+                    });
+                    // It was there, so they were asked about Host mode.
+                    s.prompt_shown = true;
+                    s
+                }
+            },
+            _ => HostSettings::default(),
+        };
         if s.phones.ask_link_caption.trim() == OLD_ASK_CAPTION {
             s.phones.ask_link_caption = DEFAULT_ASK_CAPTION.to_string();
         }
-        s
+        s.soundboard = s.soundboard.clamped();
+        s.with_a_venue()
+    }
+
+    /// At least one venue, with the settings in use (the first venue, for
+    /// settings from before 0.5.7).
+    fn with_a_venue(mut self) -> HostSettings {
+        let s = &mut self;
+        if s.venues.is_empty() {
+            s.venues.push(Venue {
+                name: FIRST_VENUE.into(),
+                ..Default::default()
+            });
+            s.venue = 0;
+        }
+        s.venue = s.venue.min(s.venues.len() - 1);
+        s.keep_venue();
+        self
+    }
+
+    /// The venue in use.
+    pub fn venue_name(&self) -> &str {
+        self.venues.get(self.venue).map_or("", |v| v.name.as_str())
+    }
+
+    /// Copies the settings in use into their venue (and the Cloudflare
+    /// relay, which is the host's own, into every venue).
+    pub fn keep_venue(&mut self) {
+        let relay = self.phones.cloudflare.clone();
+        for v in &mut self.venues {
+            v.phones.cloudflare = relay.clone();
+        }
+        if let Some(v) = self.venues.get_mut(self.venue) {
+            v.player = self.player.clone();
+            v.music = self.music.clone();
+            v.screen = self.screen.clone();
+            v.phones = self.phones.clone();
+        }
+    }
+
+    /// Uses venue `i`'s settings from now on.
+    pub fn switch_venue(&mut self, i: usize) {
+        if i >= self.venues.len() {
+            return;
+        }
+        self.keep_venue();
+        self.venue = i;
+        self.use_venue();
+    }
+
+    /// The venue in use's settings become the ones in use.
+    fn use_venue(&mut self) {
+        let v = self.venues[self.venue].clone();
+        self.player = v.player;
+        self.music = v.music;
+        self.screen = v.screen;
+        self.phones = v.phones;
+    }
+
+    /// A new venue called `name`, starting from the settings in use, and
+    /// switched to. Returns its number.
+    pub fn add_venue(&mut self, name: &str) -> usize {
+        self.keep_venue();
+        self.venues.push(Venue {
+            name: name.trim().to_string(),
+            ..Default::default()
+        });
+        self.venue = self.venues.len() - 1;
+        self.keep_venue();
+        self.venue
+    }
+
+    pub fn rename_venue(&mut self, i: usize, name: &str) {
+        if let Some(v) = self.venues.get_mut(i) {
+            v.name = name.trim().to_string();
+        }
+    }
+
+    /// Removes venue `i` (not the last one left). The one in use going
+    /// switches to the first.
+    pub fn remove_venue(&mut self, i: usize) {
+        if self.venues.len() < 2 || i >= self.venues.len() {
+            return;
+        }
+        self.keep_venue();
+        self.venues.remove(i);
+        if i == self.venue {
+            // (Not `switch_venue`: that would keep the removed one's
+            // settings in the first.)
+            self.venue = 0;
+            self.use_venue();
+        } else if i < self.venue {
+            self.venue -= 1;
+        }
+    }
+
+    /// Every singer screen picture any venue shows (`look.rs`,
+    /// `collage.rs`), so the others' can be tidied away.
+    pub fn pictures_in_use(&self) -> (Vec<u64>, Vec<u64>) {
+        let screens = std::iter::once(&self.screen).chain(self.venues.iter().map(|v| &v.screen));
+        let (mut backdrops, mut pieces) = (Vec::new(), Vec::new());
+        for s in screens {
+            backdrops.extend(s.picture);
+            backdrops.extend(s.audience.picture);
+            pieces.extend(super::collage::ids_of(&s.pictures));
+        }
+        (backdrops, pieces)
     }
 
     /// Best-effort save (temp file + rename). A failed save only means the
@@ -518,12 +802,21 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
         super::look::remove(dir);
         super::collage::remove_all(dir);
         super::loudness::remove(dir);
+        super::soundboard::remove_all(dir);
+        super::tips::remove(dir);
+        for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            if name.starts_with(UNREADABLE_PREFIX) && name.ends_with(".json") {
+                let _ = std::fs::remove_file(f.path());
+            }
+        }
     }
     let kept = HostSettings {
         enabled: false,
         prompt_shown: true,
         ..Default::default()
-    };
+    }
+    .with_a_venue();
     kept.save_to(dir);
     kept
 }
@@ -532,6 +825,170 @@ pub fn remove_data(dir: Option<&Path>) -> HostSettings {
 mod tests {
     use super::*;
     use crate::host::library::tests::TempDir;
+
+    /// Settings from before venues become the first venue, unchanged.
+    #[test]
+    fn the_tip_link_is_checked_and_its_words_kept_short() {
+        let mut p = PhonePrefs::default();
+        assert_eq!(
+            (p.tip_link(), p.tip_caption()),
+            (None, DEFAULT_TIP_CAPTION.to_string())
+        );
+        assert!(p.tip_on_screen && p.tip_on_phones);
+        p.tip_link = " https://cash.app/$someone ".into();
+        assert_eq!(p.tip_link().as_deref(), Some("https://cash.app/$someone"));
+        for bad in ["javascript:alert(1)", "cash.app/x", "https://a b"] {
+            p.tip_link = bad.into();
+            assert_eq!(p.tip_link(), None, "{bad}");
+        }
+        p.tip_caption = "  Buy   me a drink  ".into();
+        assert_eq!(p.tip_caption(), "Buy me a drink");
+        p.tip_caption = "x".repeat(99);
+        assert_eq!(p.tip_caption().chars().count(), MAX_TIP_CAPTION_CHARS);
+        p.tip_caption = " ".into();
+        assert_eq!(p.tip_caption(), DEFAULT_TIP_CAPTION);
+        // Older settings: on, with the usual words.
+        let old: PhonePrefs = serde_json::from_str("{}").unwrap_or_default();
+        assert!(old.tip_on_screen && old.tip_on_phones);
+        assert_eq!(old.tip_caption(), DEFAULT_TIP_CAPTION);
+    }
+
+    #[test]
+    fn settings_from_before_become_the_first_venue() {
+        let d = TempDir::new("settings-first-venue");
+        let mut old = serde_json::json!({
+            "enabled": true,
+            "player": {"volume": 0.5, "device": "USB Audio"},
+            "phones": {"wifi_name": "Pub"},
+            "screen": {"title": "Fri karaoke"}
+        });
+        std::fs::write(d.0.join(SETTINGS_FILENAME), old.to_string()).unwrap();
+        let s = HostSettings::load_from(Some(&d.0));
+        assert_eq!(s.venues.len(), 1);
+        assert_eq!(s.venue_name(), FIRST_VENUE);
+        let v = &s.venues[0];
+        assert_eq!(v.player.volume, 0.5);
+        assert_eq!(v.player.device.as_deref(), Some("USB Audio"));
+        assert_eq!(v.phones.wifi_name, "Pub");
+        assert_eq!(v.screen.title, "Fri karaoke");
+        assert_eq!((s.player.volume, s.phones.wifi_name.as_str()), (0.5, "Pub"));
+        // A venue number past the end (a hand-edited file) is brought in.
+        old["venues"] = serde_json::to_value(&s.venues).unwrap();
+        old["venue"] = 7.into();
+        std::fs::write(d.0.join(SETTINGS_FILENAME), old.to_string()).unwrap();
+        assert_eq!(HostSettings::load_from(Some(&d.0)).venue, 0);
+        // Nothing at all: one venue with the usual settings.
+        let fresh = HostSettings::load_from(None);
+        assert_eq!(fresh.venues.len(), 1);
+        assert_eq!(fresh.venues[0].player, PlayerPrefs::default());
+    }
+
+    #[test]
+    fn each_venue_keeps_its_own_settings() {
+        let mut s = HostSettings::load_from(None);
+        s.player.volume = 0.4;
+        s.player.mono = true;
+        s.music.wait_secs = 3;
+        s.phones.wifi_name = "Home".into();
+        s.screen.title = "Home".into();
+        s.phones.cloudflare = Some(CloudflareRelay {
+            account_id: "a".into(),
+            account_name: "me".into(),
+            script: "w".into(),
+            url: "https://w.example".into(),
+            custom_domain: None,
+            deployed_by: String::new(),
+        });
+        // A new one starts as a copy, then goes its own way.
+        assert_eq!(s.add_venue("  The Crown "), 1);
+        assert_eq!(s.venue_name(), "The Crown");
+        assert_eq!(
+            (s.player.volume, s.phones.wifi_name.as_str()),
+            (0.4, "Home")
+        );
+        s.player.volume = 0.9;
+        s.player.mono = false;
+        s.phones.wifi_name = "Crown".into();
+        s.screen.title = "Crown".into();
+        s.switch_venue(0);
+        assert_eq!(s.player.volume, 0.4);
+        assert!(s.player.mono);
+        assert_eq!(s.music.wait_secs, 3);
+        assert_eq!(
+            (s.phones.wifi_name.as_str(), s.screen.title.as_str()),
+            ("Home", "Home")
+        );
+        s.switch_venue(1);
+        assert_eq!(s.player.volume, 0.9);
+        assert_eq!(s.phones.wifi_name, "Crown");
+        // The Cloudflare relay is the host's own, the same everywhere.
+        s.phones.cloudflare.as_mut().unwrap().url = "https://new.example".into();
+        s.switch_venue(0);
+        assert_eq!(
+            s.phones.cloudflare.as_ref().unwrap().url,
+            "https://new.example"
+        );
+        s.switch_venue(5);
+        assert_eq!(s.venue, 0, "no such venue: nothing changes");
+        // Renamed; then one removed: the one in use stays in use.
+        s.rename_venue(1, " Crown & Anchor ");
+        assert_eq!(s.venues[1].name, "Crown & Anchor");
+        s.add_venue("Third");
+        s.switch_venue(2);
+        s.remove_venue(0);
+        assert_eq!((s.venue, s.venue_name()), (1, "Third"));
+        s.remove_venue(1);
+        assert_eq!(s.venue_name(), "Crown & Anchor");
+        assert_eq!(s.player.volume, 0.9);
+        s.remove_venue(0);
+        assert_eq!(s.venues.len(), 1, "the last one stays");
+    }
+
+    #[test]
+    fn every_venues_pictures_are_kept() {
+        let mut s = HostSettings::load_from(None);
+        s.screen.picture = Some(1);
+        s.add_venue("Two");
+        s.screen.picture = Some(2);
+        s.screen.pictures.push(crate::host::collage::Picture {
+            also: vec![30],
+            ..Default::default()
+        });
+        s.keep_venue();
+        let (backdrops, pieces) = s.pictures_in_use();
+        assert!(backdrops.contains(&1) && backdrops.contains(&2));
+        assert!(pieces.contains(&30));
+    }
+
+    /// A settings file that doesn't all read: a copy is kept, and every
+    /// part that still reads is used.
+    #[test]
+    fn an_unreadable_settings_file_is_kept_and_what_reads_is_used() {
+        let d = TempDir::new("settings-unreadable");
+        let path = d.0.join(SETTINGS_FILENAME);
+        let broken = r#"{"enabled": true, "roots": [{"path": "/k", "order": "auto"}],
+            "player": {"volume": 0.4}, "screen": {"title": "Fri"}}"#;
+        std::fs::write(&path, broken).unwrap();
+        let s = HostSettings::load_from(Some(&d.0));
+        assert!(s.enabled && s.prompt_shown);
+        assert_eq!((s.player.volume, s.screen.title.as_str()), (0.4, "Fri"));
+        assert!(s.roots.is_empty());
+        let u = s.unreadable.clone().unwrap();
+        assert_eq!(u.lost, vec!["roots".to_string()]);
+        let copy = u.copy.unwrap();
+        assert_eq!(std::fs::read_to_string(&copy).unwrap(), broken);
+        // Saved again: it reads, with no note.
+        s.save_to(Some(&d.0));
+        assert!(HostSettings::load_from(Some(&d.0)).unreadable.is_none());
+        // Not JSON at all: the usual settings, and a copy.
+        std::fs::write(&path, "{\"enabled\": tr").unwrap();
+        let s = HostSettings::load_from(Some(&d.0));
+        assert!(!s.enabled && s.prompt_shown);
+        assert!(s.unreadable.unwrap().lost.is_empty());
+        // Removing Host data takes the copies too.
+        remove_data(Some(&d.0));
+        assert!(!copy.exists());
+    }
 
     /// The old default caption under the request page's code becomes the
     /// new one; one the host typed stays.
@@ -572,9 +1029,30 @@ mod tests {
     }
 
     #[test]
+    fn mono_tone_and_the_music_output_are_kept_and_start_off() {
+        // Settings from before 0.5.7.
+        let old: PlayerPrefs = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert!(!old.mono && !old.tone.on && old.music_device.is_none());
+        let d = TempDir::new("settings");
+        let mut s = HostSettings::default();
+        s.player.mono = true;
+        s.player.tone = super::super::sound::Tone {
+            on: true,
+            bass: -4,
+            middle: 0,
+            treble: 3,
+        };
+        s.player.music_device = Some("USB Audio 3/4".into());
+        s.save_to(Some(&d.0));
+        assert_eq!(HostSettings::load_from(Some(&d.0)).player, s.player);
+    }
+
+    #[test]
     fn round_trip_and_defaults() {
         let d = TempDir::new("settings");
-        assert_eq!(HostSettings::load_from(Some(&d.0)), HostSettings::default());
+        // Nothing saved: the usual settings, as the first venue.
+        let usual = HostSettings::default().with_a_venue();
+        assert_eq!(HostSettings::load_from(Some(&d.0)), usual);
         let s = HostSettings {
             enabled: true,
             prompt_shown: true,
@@ -584,12 +1062,18 @@ mod tests {
                 confirmed: true,
             }],
             ..Default::default()
-        };
+        }
+        .with_a_venue();
         s.save_to(Some(&d.0));
         assert_eq!(HostSettings::load_from(Some(&d.0)), s);
         std::fs::write(d.0.join(SETTINGS_FILENAME), "garbage").unwrap();
-        assert_eq!(HostSettings::load_from(Some(&d.0)), HostSettings::default());
-        assert_eq!(HostSettings::load_from(None), HostSettings::default());
+        // (A copy of it kept, and the note about that: see
+        // `an_unreadable_settings_file_is_kept_and_what_reads_is_used`.)
+        let mut back = HostSettings::load_from(Some(&d.0));
+        assert!(back.unreadable.take().is_some() && back.prompt_shown);
+        back.prompt_shown = false;
+        assert_eq!(back, usual);
+        assert_eq!(HostSettings::load_from(None), usual);
     }
 
     #[test]

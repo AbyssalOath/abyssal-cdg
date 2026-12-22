@@ -5,7 +5,68 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project follows [Semantic Versioning](https://semver.org/) once it reaches 1.0.
 
-## [Unreleased]
+## [0.5.7] - 2026-12-21
+
+### Added
+- **Sound settings for a venue with a mixer** (⚙ Host settings → Playback):
+  - **Background music on its own output**, for example a second sound
+    card or the other outputs of a USB audio interface, so it can have
+    its own fader on the mixer.
+  - **Stereo or mono**: mono gives the same sound from both sides, for one
+    speaker or one mixer channel; stereo, as before, stays the default.
+    Applies at once, to songs, music and effects.
+  - **Bass, middle and treble** for the songs only, off to begin with.
+  Mono and the tone work in ▶ Just play too.
+- **Who's coming up, scrolling during songs** (Singer screen → During
+  songs): a line along the bottom all through the song, with your own
+  text after it. The song is made a little smaller so it never covers the
+  words.
+- **Audience screen** (off until you turn it on, in ⚙ Host settings →
+  👥 Audience screen): a second window for a TV the room watches, with
+  who's singing and what, who's next and about how long until they're
+  up, the codes to sign up, and its own title, picture and scrolling
+  line. Its settings are its own, so it can differ from the singer
+  screen.
+- **Tips** (⚙ Host settings → 📱 Phones → Tips): your own tip page as a
+  "Tip the KJ" QR code on the singer screen and a big button on guests'
+  phones, set for each venue. **💵 Tips** on the Host screen is your own
+  note of what came in, with totals by night and venue. No money goes
+  through the app.
+- **Bring in singers from other software** (👥 Known singers → 📥 Bring
+  in singers…): OpenKJ's regular singers (its export, JSON or the older
+  XML) or a spreadsheet (CSV), with their songs and keys, so "sing it
+  again" works for them from the first night. You see what a file brings
+  before anything changes.
+- **Export and back up your singers** (👥 Known singers → 📤 Export…): a
+  backup of your singers and past nights to bring back on another
+  computer, a spreadsheet, or a file for OpenKJ.
+- **Recording performances** (⚙ Host settings → ⏺ Recording, off unless
+  you turn it on): each singer's song saved as its own MP3, from your
+  mixer's feed or the computer's microphone, a folder for each night. A
+  level meter to set it up, "● Recording" on the singer screen so singers
+  know, and "Don't keep this one".
+- **Sound board** (🔊 at the top of the Host screen): pads that play over
+  the song or the music, with a volume each and one for the board.
+  Applause, an air horn, a drum roll, "ba-dum-tss", a ding and a
+  fanfare, all made by the app, and your own sounds, all equally loud
+  to start with. F1 to F8 play the first eight, and the pads are on the
+  phone remote too.
+- **Venues** (top of ⚙ Host settings): each place you host keeps its own
+  Playback, Singer screen, Audience screen, Background music, Phones and
+  Recording settings (sound output, volume, screen delay, pictures, Wi-Fi
+  code, tip link...). Switch and
+  they're used straight away. Your settings so far become the first
+  venue.
+
+### Fixed
+- A Host settings file that can't all be read no longer means starting
+  over: every part that still reads is used, a copy of the file is kept,
+  and the app says so. (Before, all of Host mode's settings went back to
+  how they start, and the file was saved over.)
+
+If you use your own Cloudflare relay, press **Update the relay** in the
+📱 Phones window: phones get the tip button, and your phone remote the
+sound board.
 
 ## [0.5.6] - 2026-12-21
 

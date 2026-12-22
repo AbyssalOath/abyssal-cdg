@@ -512,6 +512,8 @@ pub struct RoomLogic {
     /// The host's own song request page (checked with
     /// `protocol::web_link`), which phones open instead of asking here.
     pub ask_link: Option<String>,
+    /// The host's tip page and its button's words, for phones.
+    pub tip: Option<(String, String)>,
     /// For the Line-up's waits.
     pub timing: Timing,
     ask_buckets: HashMap<GuestId, Bucket>,
@@ -566,6 +568,7 @@ impl RoomLogic {
             library: None,
             room_name: room_name.to_string(),
             ask_link: None,
+            tip: None,
             timing: Timing::default(),
             ask_buckets: HashMap::new(),
             asked: Vec::new(),
@@ -1864,6 +1867,8 @@ impl RoomLogic {
             paused: !rules.accepting,
             ask: rules.asks && self.ask_link.is_none(),
             ask_link: self.ask_link.clone().filter(|_| rules.asks),
+            tip_link: self.tip.as_ref().map(|t| t.0.clone()),
+            tip_label: self.tip.as_ref().map(|t| t.1.clone()),
             photos: rules.photos,
             stars: true,
             notes: true,
@@ -4554,11 +4559,12 @@ pub(crate) mod tests {
         let out = t.send("a", r#"{"t":"ask","r":"o1","title":"X"}"#);
         assert_eq!(acks(&out), vec![(false, Some(Why::AsksOff))]);
         t.rules.asks = true;
+        t.logic.tip = Some(("https://example.com/tip".into(), "Tip me".into()));
         t.logic.ask_link = Some("https://example.com/req".into());
         let rot = t.logic.refresh(&t.show, t.rules);
         assert!(rot.iter().any(|o| matches!(o,
-            Out::Send(To::All, ToPhone::Rotation { ask: false, ask_link: Some(l), .. })
-                if l == "https://example.com/req")));
+            Out::Send(To::All, ToPhone::Rotation { ask: false, ask_link: Some(l), tip_link: Some(tl), tip_label: Some(tw), .. })
+                if l == "https://example.com/req" && tl == "https://example.com/tip" && tw == "Tip me")));
         let out = t.send("a", r#"{"t":"ask","r":"o2","title":"X"}"#);
         assert_eq!(acks(&out), vec![(false, Some(Why::AsksOff))]);
     }
@@ -5023,6 +5029,16 @@ pub(crate) mod tests {
                     volume: remote_volume,
                     song_db: Some(0),
                     max_db: 12,
+                    pads: vec![
+                        remote::Pad {
+                            id: 3,
+                            name: "Applause".into(),
+                        },
+                        remote::Pad {
+                            id: 4,
+                            name: "Air horn".into(),
+                        },
+                    ],
                     up: vec![
                         remote::Up {
                             id: 7,
@@ -5056,6 +5072,7 @@ pub(crate) mod tests {
                 }
             }
             p.logic.cheer_for = show.current().map(|c| c.singer).into_iter().collect();
+            p.logic.tip = Some(("https://example.com/tip?kj=1".into(), "Tip the KJ!".into()));
             // As the night would: Bo sang Africa here before, two up. The
             // KJ says yes to that, and no to anyone who says they're Zoë.
             p.logic.earlier = std::sync::Arc::new(["bo".to_string()].into());

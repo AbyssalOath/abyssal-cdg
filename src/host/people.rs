@@ -34,6 +34,10 @@ pub struct Person {
     pub last: u64,
     #[serde(default)]
     pub songs: Vec<PersonSong>,
+    /// Brought in from other software or a spreadsheet ("OpenKJ"), until
+    /// they sing here. Added in 0.5.7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// A song they've sung.
@@ -117,6 +121,7 @@ fn add_song(people: &mut Vec<Person>, name: &str, s: &RecapSong, at: u64) {
         }
     };
     p.name = name.to_string();
+    p.from = None;
     if p.nights == 0 || at >= p.last.saturating_add(recap::GAP) {
         p.nights += 1;
     }
@@ -231,6 +236,60 @@ impl People {
             p.name = to.to_string();
             self.changed();
         }
+    }
+
+    /// Adds singers from elsewhere (`bring_in.rs`): new ones as they are,
+    /// and the songs of someone already known added to theirs (a song they
+    /// both have keeps the higher count and the later date, and the key
+    /// known here). Returns how many were new and how many known.
+    pub fn bring_in(&mut self, incoming: Vec<Person>) -> (usize, usize) {
+        let (mut new, mut known) = (0, 0);
+        for inc in incoming {
+            match self
+                .file
+                .people
+                .iter_mut()
+                .find(|p| same_name(&p.name, &inc.name))
+            {
+                Some(p) => {
+                    known += 1;
+                    for s in inc.songs {
+                        match p
+                            .songs
+                            .iter_mut()
+                            .find(|x| super::bring_in::same_song(x, &s))
+                        {
+                            Some(x) => {
+                                x.times = x.times.max(s.times);
+                                x.last = x.last.max(s.last);
+                                if x.adjust.is_none() {
+                                    x.adjust = s.adjust;
+                                }
+                                if x.id.is_none() {
+                                    x.id = s.id;
+                                }
+                            }
+                            None => p.songs.push(s),
+                        }
+                    }
+                    p.songs.sort_by_key(|s| s.last);
+                    let extra = p.songs.len().saturating_sub(MAX_SONGS);
+                    p.songs.drain(..extra);
+                    p.last = p.last.max(inc.last);
+                }
+                None => {
+                    new += 1;
+                    let mut p = inc;
+                    let extra = p.songs.len().saturating_sub(MAX_SONGS);
+                    p.songs.drain(..extra);
+                    self.file.people.push(p);
+                }
+            }
+        }
+        self.file.people.sort_by_key(|p| std::cmp::Reverse(p.last));
+        self.file.people.truncate(MAX_PEOPLE);
+        self.changed();
+        (new, known)
     }
 
     /// Everyone known, the show's songs included, the latest here first.
@@ -399,6 +458,84 @@ mod tests {
     use crate::host::rotation::Who;
 
     const DAY: u64 = 86400;
+
+    /// Singers from elsewhere: new ones added, and a known one's songs
+    /// added to theirs, keeping the key and count known here.
+    #[test]
+    fn singers_brought_in_join_those_known() {
+        let song = |title: &str, key: i8, times: u32, last: u64| PersonSong {
+            id: None,
+            number: 0,
+            artist: "X".into(),
+            title: title.into(),
+            times,
+            last,
+            adjust: Adjust { key, tempo: 100 },
+        };
+        let mut p = People::default();
+        p.file.people.push(Person {
+            name: "Ann".into(),
+            nights: 3,
+            last: NINE_PM,
+            songs: vec![song("One", 2, 5, NINE_PM)],
+            from: None,
+        });
+        let incoming = vec![
+            Person {
+                name: "ann".into(),
+                last: NINE_PM + DAY,
+                songs: vec![
+                    song("one", -1, 2, NINE_PM - DAY),
+                    song("Two", 1, 1, NINE_PM + DAY),
+                ],
+                from: Some("OpenKJ".into()),
+                ..Default::default()
+            },
+            Person {
+                name: "Bo".into(),
+                songs: vec![song("Three", 0, 1, 0)],
+                from: Some("OpenKJ".into()),
+                ..Default::default()
+            },
+        ];
+        let before = p.changes();
+        assert_eq!(p.bring_in(incoming), (1, 1));
+        assert!(p.changes() > before && p.dirty);
+        let list = p.list(&[]);
+        let ann = list.iter().find(|x| x.name == "Ann").unwrap();
+        assert_eq!((ann.nights, ann.from.as_deref()), (3, None), "still ours");
+        assert_eq!(ann.last, NINE_PM + DAY);
+        let titles: Vec<&str> = ann.songs.iter().map(|s| s.title.as_str()).collect();
+        assert_eq!(titles, ["One", "Two"], "the latest last");
+        assert_eq!((ann.songs[0].adjust.key, ann.songs[0].times), (2, 5));
+        let bo = list.iter().find(|x| x.name == "Bo").unwrap();
+        assert_eq!((bo.nights, bo.from.as_deref()), (0, Some("OpenKJ")));
+        // Once they sing here, they're ours.
+        let mut people = list.clone();
+        let night = crate::host::recap::Recap {
+            start: NINE_PM + 2 * DAY,
+            end: NINE_PM + 2 * DAY + 3600,
+            songs: vec![crate::host::recap::RecapSong {
+                at: NINE_PM + 2 * DAY,
+                secs: 200,
+                who: vec![Who {
+                    id: 1,
+                    name: "Bo".into(),
+                }],
+                artist: "X".into(),
+                title: "Three".into(),
+                number: 1,
+                completed: true,
+                cheers: [0; 5],
+                waited: None,
+                id: None,
+                adjust: Adjust::default(),
+            }],
+        };
+        add(&mut people, &[night], |_, _| false);
+        let bo = people.iter().find(|x| x.name == "Bo").unwrap();
+        assert_eq!((bo.nights, bo.from.as_deref()), (1, None));
+    }
 
     fn sang(who: &[(SingerId, &str)], title: &str, at: u64) -> RecapSong {
         RecapSong {

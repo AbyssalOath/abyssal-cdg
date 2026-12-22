@@ -18,7 +18,15 @@ use std::time::{Duration, Instant};
 
 /// The host's picture: our own copy, so it's still there when the original
 /// is moved or on a drive that isn't plugged in.
+/// The one picture of settings from before 0.5.7. Since then each picture
+/// has a file of its own ([`picture_file`]), so venues can each show
+/// theirs.
 const PICTURE_FILENAME: &str = "host-screen-picture.jpg";
+const PICTURE_PREFIX: &str = "host-screen-picture-";
+
+fn picture_file(dir: &Path, stamp: u64) -> PathBuf {
+    dir.join(format!("{PICTURE_PREFIX}{stamp}.jpg"))
+}
 /// The copy covers a 1080p screen, with no side longer than this (a size
 /// every graphics card can show).
 const COVER: [f32; 2] = [1920.0, 1080.0];
@@ -58,6 +66,11 @@ pub struct ScreenPrefs {
     /// Small labels during songs: who's singing, and who's next.
     pub song_singer: bool,
     pub song_next: bool,
+    /// The audience screen's own settings (added in 0.5.7).
+    pub audience: super::audience::AudiencePrefs,
+    /// A scrolling line of who's coming up along the bottom during songs,
+    /// the song made a little smaller to fit above it (added in 0.5.7).
+    pub song_ticker: bool,
     /// Keeps everything this far from the screen's edges (percent), for a
     /// TV that cuts them off.
     pub margin_pct: u8,
@@ -81,6 +94,8 @@ impl Default for ScreenPrefs {
             between_singers: false,
             song_singer: false,
             song_next: false,
+            song_ticker: false,
+            audience: Default::default(),
             margin_pct: 0,
             box_pct: display::BOX_PCT,
         }
@@ -105,6 +120,37 @@ impl ScreenPrefs {
             parts.push(own.join(" "));
         }
         (!parts.is_empty()).then(|| parts.join("   •   "))
+    }
+
+    /// The line along the bottom during songs: who's up next and after,
+    /// then the host's own text. Never empty while it's on, so the song
+    /// doesn't change size when someone signs up. `room_open`: guests can
+    /// sign up from their phones.
+    pub fn ticker(&self, names: &[String], room_open: bool) -> Option<String> {
+        if !self.song_ticker {
+            return None;
+        }
+        let mut parts = Vec::new();
+        match names {
+            [] if room_open => parts.push("Pick a song on your phone to sing next!".to_string()),
+            [] => parts.push("Want to sing? You could be next!".to_string()),
+            [next, rest @ ..] => {
+                parts.push(format!("Up next: {next}"));
+                if !rest.is_empty() {
+                    let then: Vec<&str> = rest
+                        .iter()
+                        .take(LINE_NAMES - 1)
+                        .map(String::as_str)
+                        .collect();
+                    parts.push(format!("Then: {}", then.join(", ")));
+                }
+            }
+        }
+        let own: Vec<&str> = self.line_text.split_whitespace().collect();
+        if !own.is_empty() {
+            parts.push(own.join(" "));
+        }
+        Some(parts.join("   •   "))
     }
 }
 
@@ -148,7 +194,7 @@ pub fn read(from: &Path) -> Result<DynamicImage, String> {
 }
 
 /// Copies the picture at `from` into the data folder. Returns its stamp.
-fn import(dir: &Path, from: &Path) -> Result<u64, String> {
+pub(super) fn import(dir: &Path, from: &Path) -> Result<u64, String> {
     let img = read(from)?;
     // See-through parts (a logo's) show the screen's black.
     let mut flat =
@@ -158,28 +204,67 @@ fn import(dir: &Path, from: &Path) -> Result<u64, String> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
         .encode_image(&DynamicImage::ImageRgba8(flat).to_rgb8())
         .map_err(|e| format!("Couldn't copy that picture: {e}"))?;
-    let path = dir.join(PICTURE_FILENAME);
+    let mut stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0);
+    while picture_file(dir, stamp).exists() {
+        stamp += 1;
+    }
+    let path = picture_file(dir, stamp);
     let tmp = path.with_extension("jpg.tmp");
     std::fs::create_dir_all(dir)
         .and_then(|_| std::fs::write(&tmp, jpeg))
         .and_then(|_| std::fs::rename(&tmp, &path))
         .map_err(|e| format!("Couldn't save a copy of that picture: {e}"))?;
-    Ok(std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_micros() as u64)
-        .unwrap_or(0))
+    Ok(stamp)
 }
 
-/// The saved copy, to show.
-fn load(dir: &Path) -> Option<egui::ColorImage> {
-    let img = image::open(dir.join(PICTURE_FILENAME)).ok()?.to_rgb8();
+/// The saved copy of picture `stamp`, to show (an older one's, from its
+/// one file).
+fn load(dir: &Path, stamp: u64) -> Option<egui::ColorImage> {
+    let img = image::open(picture_file(dir, stamp))
+        .or_else(|_| image::open(dir.join(PICTURE_FILENAME)))
+        .ok()?
+        .to_rgb8();
     let (w, h) = img.dimensions();
     (w.max(h) as f32 <= MAX_SIDE)
         .then(|| egui::ColorImage::from_rgb([w as usize, h as usize], img.as_raw()))
 }
 
-/// Deletes the picture (also part of "remove Host data").
+/// The stamps of the pictures saved in `dir`.
+fn saved(dir: &Path) -> Vec<u64> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|f| {
+            let name = f.file_name().into_string().ok()?;
+            name.strip_prefix(PICTURE_PREFIX)?
+                .strip_suffix(".jpg")?
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+/// Deletes the pictures no venue shows any more (`keep`: those they do).
+/// The one picture from before 0.5.7 goes once every picture shown has a
+/// file of its own.
+pub fn tidy(dir: &Path, keep: &[u64]) {
+    for stamp in saved(dir) {
+        if !keep.contains(&stamp) {
+            let _ = std::fs::remove_file(picture_file(dir, stamp));
+        }
+    }
+    if keep.iter().all(|&s| picture_file(dir, s).exists()) {
+        let _ = std::fs::remove_file(dir.join(PICTURE_FILENAME));
+    }
+}
+
+/// Deletes every picture (part of "remove Host data").
 pub fn remove(dir: &Path) {
+    tidy(dir, &[]);
     let path = dir.join(PICTURE_FILENAME);
     let _ = std::fs::remove_file(path.with_extension("jpg.tmp"));
     let _ = std::fs::remove_file(path);
@@ -199,8 +284,8 @@ impl Backdrop {
         }
         self.stamp = stamp;
         self.tex = stamp
-            .and(dir)
-            .and_then(load)
+            .zip(dir)
+            .and_then(|(stamp, dir)| load(dir, stamp))
             .map(|img| ctx.load_texture("host_backdrop", img, egui::TextureOptions::LINEAR));
     }
 }
@@ -210,6 +295,9 @@ impl Backdrop {
 /// The line's height, its letters' and how far it moves a second, as shares
 /// of the screen's height.
 pub const LINE_HEIGHT: f32 = 0.085;
+/// The line of who's coming up during songs: as tall as its letters need,
+/// so the song gives up as little room as it can.
+pub const TICKER_HEIGHT: f32 = 0.062;
 const LETTERS: f32 = 0.045;
 const SPEED: f32 = 0.13;
 /// Between the end of the text and its start coming round again.
@@ -267,10 +355,19 @@ impl Scroller {
 
     /// Draws it in `band`, along the bottom of the `screen`.
     pub fn draw(&mut self, painter: &Painter, band: Rect, screen: Rect, now: Instant) {
+        self.draw_sized(painter, band, band.height() / LINE_HEIGHT, screen, now);
+    }
+
+    /// Draws it in the thinner band during songs (the same size letters).
+    pub fn draw_ticker(&mut self, painter: &Painter, band: Rect, screen: Rect, now: Instant) {
+        self.draw_sized(painter, band, band.height() / TICKER_HEIGHT, screen, now);
+    }
+
+    /// `h`: the height everything is measured in.
+    fn draw_sized(&mut self, painter: &Painter, band: Rect, h: f32, screen: Rect, now: Instant) {
         if !self.is_on() {
             return;
         }
-        let h = band.height() / LINE_HEIGHT;
         let font = FontId::proportional((h * LETTERS).max(5.0));
         let width = |t: &str| {
             let g = painter.layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE);
@@ -363,7 +460,6 @@ impl Night {
         ui.add_space(8.0);
 
         ui.strong("Background");
-        let dir = self.data_dir().map(Path::to_path_buf);
         let p = &mut self.look;
         let mut picked: Option<PathBuf> = None;
         ui.horizontal(|ui| {
@@ -383,11 +479,9 @@ impl Night {
                 picked = picture_dialog().pick_file();
             }
             if p.picture.is_some() && ui.button("Remove").clicked() {
+                // (Its file goes when no venue shows it: `tidy`.)
                 p.picture = None;
                 self.look_tab.error = None;
-                if let Some(d) = &dir {
-                    remove(d);
-                }
             }
         });
         if let Some(from) = picked {
@@ -483,13 +577,9 @@ impl Night {
         ui.separator();
 
         ui.strong("During songs");
-        let before = (p.song_singer, p.song_next);
+        let before = (p.song_singer, p.song_next, p.song_ticker);
         ui.checkbox(&mut p.song_singer, "Say who's singing");
         ui.checkbox(&mut p.song_next, "Say who's up next");
-        if (p.song_singer, p.song_next) != before {
-            // Show what it does.
-            self.look_tab.song = true;
-        }
         ui.label(
             egui::RichText::new(
                 "In the black bars beside the words. A video that fills the screen has no bars: \
@@ -497,6 +587,21 @@ impl Night {
             )
             .weak(),
         );
+        ui.checkbox(
+            &mut p.song_ticker,
+            "A scrolling line of who's coming up, along the bottom",
+        );
+        ui.label(
+            egui::RichText::new(
+                "All through the song, with your own text from the scrolling line above. The \
+                 song is made a little smaller so the line never covers the words.",
+            )
+            .weak(),
+        );
+        if (p.song_singer, p.song_next, p.song_ticker) != before {
+            // Show what it does.
+            self.look_tab.song = true;
+        }
         ui.add_space(8.0);
         ui.separator();
 
@@ -554,14 +659,20 @@ impl Night {
                 intro: true,
             },
         };
-        let (codes, look) = (self.owned_codes(), self.owned_look());
-        let at = display::draw(
-            painter,
-            rect,
-            &screen,
-            &codes.borrowed(),
-            &look.borrowed(false),
-        );
+        let (codes, own) = (self.owned_codes(), self.owned_look());
+        let mut look = own.borrowed(false);
+        static SAMPLE: LazyLock<[String; 3]> =
+            LazyLock::new(|| ["Bo & Cy", "Dee", "Eve"].map(Into::into));
+        let ticker = self.look.ticker(&SAMPLE[..], codes.room_open);
+        look.ticker = ticker.is_some();
+        let at = display::draw(painter, rect, &screen, &codes.borrowed(), &look);
+        self.look_tab.scroller.set(ticker.as_deref());
+        if look.ticker {
+            let band = display::ticker_band(rect, &look);
+            self.look_tab
+                .scroller
+                .draw_ticker(painter, band, rect, Instant::now());
+        }
         painter.text(
             at.inside.center(),
             Align2::CENTER_CENTER,
@@ -668,6 +779,28 @@ mod tests {
     }
 
     #[test]
+    fn the_ticker_says_whos_next_and_is_never_empty() {
+        let mut p = ScreenPrefs::default();
+        let names: Vec<String> = (1..=20).map(|i| format!("S{i}")).collect();
+        assert_eq!(p.ticker(&names, false), None, "off to begin with");
+        p.song_ticker = true;
+        assert_eq!(p.ticker(&names[..1], false).unwrap(), "Up next: S1");
+        assert_eq!(
+            p.ticker(&names[..3], false).unwrap(),
+            "Up next: S1   •   Then: S2, S3"
+        );
+        assert!(p.ticker(&names, false).unwrap().ends_with("S8"));
+        assert!(p.ticker(&[], true).unwrap().contains("phone"));
+        assert!(p.ticker(&[], false).unwrap().contains("could be next"));
+        // The host's own text too (from the scrolling line's settings).
+        p.line_text = "Happy hour till 9".into();
+        assert_eq!(
+            p.ticker(&names[..1], false).unwrap(),
+            "Up next: S1   •   Happy hour till 9"
+        );
+    }
+
+    #[test]
     fn the_line_fills_the_screen_and_new_text_follows_on() {
         let mut s = Scroller::default();
         let width = |t: &str| t.len() as f32 * 0.02;
@@ -717,22 +850,48 @@ mod tests {
         }
         img.save(&from).unwrap();
         let data = d.0.join("data");
-        import(&data, &from).unwrap();
+        let first = import(&data, &from).unwrap();
         std::fs::remove_file(&from).unwrap();
-        let got = load(&data).unwrap();
+        let got = load(&data, first).unwrap();
         assert_eq!(got.size, [1920, 1440]);
         let at = |x: usize, y: usize| got.pixels[y * 1920 + x];
         assert!(at(5, 5).r() < 10 && at(960, 720).r() > 240);
         // Tall: no side over the limit. Small: left as it is.
         for (size, want) in [([1500, 6000], [512, 2048]), ([300, 200], [300, 200])] {
             image::RgbImage::new(size[0], size[1]).save(&from).unwrap();
-            import(&data, &from).unwrap();
-            assert_eq!(load(&data).unwrap().size, want);
+            let stamp = import(&data, &from).unwrap();
+            assert_eq!(load(&data, stamp).unwrap().size, want);
         }
         std::fs::write(&from, "not a picture").unwrap();
         assert!(import(&data, &from).is_err());
-        assert!(load(&data).is_some(), "the one before is kept");
+        assert!(load(&data, first).is_some(), "the ones before are kept");
         remove(&data);
-        assert!(load(&data).is_none());
+        assert!(load(&data, first).is_none());
+    }
+
+    #[test]
+    fn each_venue_keeps_its_own_picture_until_none_shows_it() {
+        let d = TempDir::new("look-venues");
+        let from = d.0.join("pic.png");
+        image::RgbImage::new(64, 48).save(&from).unwrap();
+        let data = d.0.join("data");
+        let (a, b) = (import(&data, &from).unwrap(), import(&data, &from).unwrap());
+        assert_ne!(a, b);
+        tidy(&data, &[a, b]);
+        assert!(load(&data, a).is_some() && load(&data, b).is_some());
+        tidy(&data, &[b]);
+        assert!(load(&data, a).is_none() && load(&data, b).is_some());
+        // Settings from before: one picture file, shown until a new one.
+        let old = data.join(PICTURE_FILENAME);
+        std::fs::copy(picture_file(&data, b), &old).unwrap();
+        tidy(&data, &[b, 12345]);
+        assert!(load(&data, 12345).is_some(), "the old picture stays");
+        tidy(&data, &[b]);
+        assert!(!old.exists(), "then goes");
+        // Someone else's file in the folder is never touched.
+        let theirs = data.join("notes.txt");
+        std::fs::write(&theirs, "hi").unwrap();
+        remove(&data);
+        assert!(theirs.exists() && load(&data, b).is_none());
     }
 }

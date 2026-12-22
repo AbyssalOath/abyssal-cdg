@@ -1144,6 +1144,49 @@ impl PhonesWindow {
         });
 
         ui.add_space(8.0);
+        ui.strong("Tips");
+        ui.label(
+            RichText::new(
+                "Have a tip page (a payment app's link, or your own page)? Enter its address: \
+                 guests get a button for it on their phones, and its QR code can go on the \
+                 singer screen. No money goes through the app. Each venue has its own, so \
+                 leave it empty where tips aren't welcome.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut prefs.tip_link)
+                .hint_text("https://example.com/your-name")
+                .desired_width(300.0),
+        );
+        if !prefs.tip_link.trim().is_empty() && prefs.tip_link().is_none() {
+            ui.label(
+                RichText::new("That isn't a web address (it should start with https://).")
+                    .color(AMBER),
+            );
+        }
+        ui.add_enabled_ui(prefs.tip_link().is_some(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Its words");
+                ui.add(
+                    egui::TextEdit::singleline(&mut prefs.tip_caption)
+                        .hint_text(crate::host::settings::DEFAULT_TIP_CAPTION)
+                        .char_limit(crate::host::settings::MAX_TIP_CAPTION_CHARS)
+                        .desired_width(160.0),
+                );
+            });
+            ui.checkbox(
+                &mut prefs.tip_on_screen,
+                "Show its QR code on the singer screen",
+            );
+            ui.checkbox(
+                &mut prefs.tip_on_phones,
+                "A button for it on guests' phones",
+            );
+        });
+
+        ui.add_space(8.0);
         ui.strong("QR codes on the singer screen");
         let q = &mut prefs.qr;
         egui::Grid::new("qr_look").num_columns(2).show(ui, |ui| {

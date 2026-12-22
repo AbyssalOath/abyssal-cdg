@@ -1,6 +1,7 @@
 //! The singer's name box with known names under it, and the "Known
 //! singers" window.
 
+use super::bring_in::{self, Incoming};
 use super::keyshift::Adjust;
 use super::night::Night;
 use super::people::{self, Again, Known, Person};
@@ -158,6 +159,128 @@ pub struct PeopleWindow {
     confirm_all: bool,
     /// Whose songs are listed.
     expanded: Option<String>,
+    /// A file of singers read, waiting for "Bring them in".
+    incoming: Option<(Incoming, Preview)>,
+    /// What happened last (bringing in or exporting), and if it went wrong.
+    note: Option<(String, bool)>,
+}
+
+/// What bringing in a file would do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// Singers already known here.
+    pub known: usize,
+    /// Songs in the library now.
+    pub in_library: usize,
+    /// Past nights not here yet.
+    pub new_nights: usize,
+}
+
+/// The three ways singers are exported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Export {
+    Backup,
+    Spreadsheet,
+    OpenKj,
+}
+
+impl Night {
+    /// What bringing `inc` in would do.
+    pub fn bring_in_preview(&self, inc: &Incoming, index: &LibraryIndex) -> Preview {
+        let names: std::collections::HashSet<String> = self
+            .known_people()
+            .iter()
+            .map(|p| p.name.to_lowercase())
+            .collect();
+        let finder = people::Finder::new(index);
+        let kept: std::collections::HashSet<u64> = self
+            .data_dir()
+            .map(|d| {
+                super::recap::kept(d)
+                    .into_iter()
+                    .map(|(_, r)| r.start)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Preview {
+            known: inc
+                .people
+                .iter()
+                .filter(|p| names.contains(&p.name.to_lowercase()))
+                .count(),
+            in_library: inc
+                .people
+                .iter()
+                .flat_map(|p| people::again(p, &finder, index))
+                .filter(|a| a.song.is_some())
+                .count(),
+            new_nights: inc
+                .nights
+                .iter()
+                .filter(|n| !kept.contains(&n.start))
+                .count(),
+        }
+    }
+
+    /// Brings `inc` in: the singers merged into those known, and a
+    /// backup's nights not here yet kept with ours. Says what it did.
+    pub fn bring_in(&mut self, inc: Incoming) -> Result<String, String> {
+        let mut nights = 0;
+        if !inc.nights.is_empty() {
+            let dir = self
+                .data_dir()
+                .ok_or("There's no folder to keep past nights in.")?
+                .to_path_buf();
+            let kept: std::collections::HashSet<u64> = super::recap::kept(&dir)
+                .into_iter()
+                .map(|(_, r)| r.start)
+                .collect();
+            let now = super::night::unix_now();
+            for n in inc.nights.iter().filter(|n| !kept.contains(&n.start)) {
+                super::recap::keep(&dir, n, now)
+                    .map_err(|e| format!("Couldn't keep a past night: {e}"))?;
+                nights += 1;
+            }
+            self.past_nights_changed();
+        }
+        let (new, known) = self.people.bring_in(inc.people);
+        let mut said = vec![format!(
+            "Brought in {}",
+            super::recap::count_of(new, "new singer")
+        )];
+        if known > 0 {
+            said.push(format!(
+                "{} already known got their songs added",
+                super::recap::count_of(known, "singer")
+            ));
+        }
+        if nights > 0 {
+            said.push(format!(
+                "and {}",
+                super::recap::count_of(nights, "past night")
+            ));
+        }
+        Ok(format!("{}.", said.join(", ")))
+    }
+
+    /// Writes the singers known (and, for a backup, the nights kept) to
+    /// `path`.
+    pub fn export_singers(&self, kind: Export, path: &std::path::Path) -> std::io::Result<()> {
+        let people = self.people.list(&self.recaps());
+        let text = match kind {
+            Export::Backup => {
+                let mut nights: Vec<_> = self
+                    .data_dir()
+                    .map(|d| super::recap::kept(d).into_iter().map(|(_, r)| r).collect())
+                    .unwrap_or_default();
+                nights.reverse();
+                bring_in::backup(&people, &nights, super::night::unix_now())
+            }
+            Export::Spreadsheet => bring_in::to_csv(&people),
+            Export::OpenKj => bring_in::to_openkj(&people),
+        };
+        std::fs::write(path, text)
+    }
 }
 
 impl PeopleWindow {
@@ -208,6 +331,7 @@ impl PeopleWindow {
             .small()
             .weak(),
         );
+        self.bring_in_ui(ui, night, index);
         let people = night.known_people();
         if people.is_empty() {
             ui.separator();
@@ -271,6 +395,137 @@ impl PeopleWindow {
         });
     }
 
+    /// Bringing singers in from a file, and exporting them.
+    fn bring_in_ui(&mut self, ui: &mut egui::Ui, night: &mut Night, index: &LibraryIndex) {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        ui.horizontal(|ui| {
+            if ui
+                .button("📥 Bring in singers…")
+                .on_hover_text(
+                    "From OpenKJ (in OpenKJ: Regular singers, Export), a spreadsheet (CSV: singer, \
+                     artist, title, and a key if you like), or a backup made here. You see what \
+                     it brings before anything changes.",
+                )
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Singers", &["json", "xml", "csv", "txt"])
+                    .pick_file()
+                {
+                    match bring_in::read(&path) {
+                        Ok(inc) => {
+                            let preview = night.bring_in_preview(&inc, index);
+                            self.incoming = Some((inc, preview));
+                            self.note = None;
+                        }
+                        Err(e) => self.note = Some((e, true)),
+                    }
+                }
+            }
+            ui.menu_button("📤 Export…", |ui| {
+                let choices = [
+                    (
+                        Export::Backup,
+                        "A backup (singers and past nights)",
+                        format!("Abyssal backup {today}.json"),
+                        "json",
+                    ),
+                    (
+                        Export::Spreadsheet,
+                        "A spreadsheet (CSV)",
+                        format!("Abyssal singers {today}.csv"),
+                        "csv",
+                    ),
+                    (
+                        Export::OpenKj,
+                        "For OpenKJ",
+                        format!("Abyssal singers for OpenKJ {today}.json"),
+                        "json",
+                    ),
+                ];
+                for (kind, label, name, ext) in choices {
+                    if ui.button(label).clicked() {
+                        ui.close();
+                        if let Some(path) = rfd::FileDialog::new()
+                            .set_file_name(&name)
+                            .add_filter(ext, &[ext])
+                            .save_file()
+                        {
+                            self.note = Some(match night.export_singers(kind, &path) {
+                                Ok(()) => (format!("Saved {}.", path.display()), false),
+                                Err(e) => (format!("Couldn't save it: {e}"), true),
+                            });
+                        }
+                    }
+                }
+            });
+        });
+        if let Some((text, bad)) = &self.note {
+            let color = if *bad {
+                egui::Color32::from_rgb(230, 120, 90)
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            ui.label(RichText::new(text).small().color(color));
+        }
+        let Some((inc, preview)) = &self.incoming else {
+            return;
+        };
+        let mut done = None;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.strong(format!(
+                "From {}: {}, {}.",
+                inc.from,
+                count_of(inc.people.len(), "singer"),
+                count_of(inc.songs(), "song")
+            ));
+            if preview.known > 0 {
+                let (n, are) = match preview.known {
+                    1 => ("1 of them".to_string(), "is"),
+                    n => (format!("{n} of them"), "are"),
+                };
+                ui.label(format!(
+                    "{n} {are} known here already: their songs are added to what's known about them."
+                ));
+            }
+            if inc.songs() > 0 {
+                ui.label(format!(
+                    "{} of the songs are in your library now; the rest can be sung again once they are.",
+                    preview.in_library
+                ));
+            }
+            if preview.new_nights > 0 {
+                ui.label(format!("And {}, for 📊 Recap and Popular here.", count_of(preview.new_nights, "past night")));
+            }
+            if !night.people.is_on() {
+                ui.label(
+                    RichText::new("Remembering singers is off: they're kept, but their names come up only when it's on.")
+                        .small()
+                        .weak(),
+                );
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Bring them in").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+        match done {
+            Some(true) => {
+                let (inc, _) = self.incoming.take().expect("shown");
+                self.note = Some(match night.bring_in(inc) {
+                    Ok(said) => (said, false),
+                    Err(e) => (e, true),
+                });
+            }
+            Some(false) => self.incoming = None,
+            None => {}
+        }
+    }
+
     fn row(&mut self, ui: &mut egui::Ui, p: &Person, forget: &mut Option<String>) {
         let open = self.expanded.as_ref() == Some(&p.name);
         let arrow = match (p.songs.is_empty(), open) {
@@ -317,6 +572,14 @@ impl PeopleWindow {
 /// "3 nights · 7 songs · last here 19 Dec 2026"
 pub fn about(p: &Person) -> String {
     if p.nights == 0 {
+        if let Some(from) = &p.from {
+            let mut parts = vec![format!("from {from}"), count_of(p.songs.len(), "song")];
+            let day = day(p.last);
+            if !day.is_empty() {
+                parts.push(format!("last sang {day}"));
+            }
+            return parts.join(" · ");
+        }
         // A regular who hasn't sung.
         return "kept as a regular".into();
     }

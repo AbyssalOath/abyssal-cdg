@@ -477,6 +477,9 @@ async function onApp(m) {
       state.paused = !!m.paused;
       state.ask = !!m.ask;
       state.askLink = webLink(m.ask_link);
+      state.tipLink = webLink(m.tip_link);
+      state.tipLabel = typeof m.tip_label === "string" && m.tip_label.trim() ? m.tip_label.trim().slice(0, 30) : "Tip the KJ";
+      renderTip();
       renderLine();
       renderStatus();
       renderAsk();
@@ -1653,6 +1656,17 @@ function webLink(s) {
     const u = new URL(s);
     return u.protocol === "https:" || u.protocol === "http:" ? u.href : null;
   } catch { return null; }
+}
+/** The KJ's tip page, if they have one (opens in a new tab). */
+function renderTip() {
+  const a = $("tip-link");
+  a.hidden = !state.tipLink;
+  if (state.tipLink) {
+    a.href = state.tipLink;
+    a.textContent = state.tipLabel;
+  } else {
+    a.removeAttribute("href");
+  }
 }
 function renderAsk() {
   const on = state.ask || !!state.askLink;

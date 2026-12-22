@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>In Host mode, Abyssal CDG Creator can record each singer's song from a sound input (your mixer's feed, or a microphone). It only does this if you turn on Record each song.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>In Host mode, Abyssal CDG Creator can pause Spotify or Apple Music while someone sings and play them again afterwards. It only does this if you choose "My music app" for background music.</string>
 	<key>CFBundleDocumentTypes</key>

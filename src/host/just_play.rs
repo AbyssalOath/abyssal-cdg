@@ -576,12 +576,15 @@ impl JustPlay {
         }
     }
 
-    /// Host settings' sound output, screen delay and leveling.
+    /// Host settings' sound output, screen delay, leveling, mono and the
+    /// songs' tone.
     pub fn use_prefs(&mut self, prefs: &PlayerPrefs) {
         self.player.prefer_device(prefs.device.clone());
         self.player.set_screen_delay(prefs.screen_delay());
         self.player.set_leveling(prefs.level_songs);
         self.player.set_softening(prefs.soften_peaks);
+        self.player.set_mono(prefs.mono);
+        self.player.set_tone(prefs.tone);
         self.player.set_video_height(prefs.video_height as usize);
         if self.saved.screen_pos.is_none() {
             self.saved.screen_pos = prefs.screen_pos;
@@ -809,11 +812,11 @@ impl JustPlay {
             let changed = st.view != view || st.look != look;
             st.view = view;
             st.look = look;
-            st.fullscreen = self.fullscreen;
+            st.chrome.fullscreen = self.fullscreen;
             if changed && self.screen_open {
                 ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
             }
-            std::mem::take(&mut st.events)
+            std::mem::take(&mut st.chrome.events)
         };
         if !self.screen_open {
             return;
@@ -826,13 +829,13 @@ impl JustPlay {
         let full = super::night::really_full(self.fullscreen, self.fullscreen_set, events.is_full);
         if full != self.fullscreen {
             self.fullscreen = full;
-            self.screen.state().fullscreen = full;
+            self.screen.state().chrome.fullscreen = full;
         }
         if events.close {
             self.screen_open = false;
             self.fullscreen = false;
             self.screen_opened_at = None;
-            self.screen.state().fullscreen = false;
+            self.screen.state().chrome.fullscreen = false;
             self.dirty = true; // where it was
         } else if events.toggle_full {
             self.set_fullscreen(ctx, !self.fullscreen);
@@ -850,8 +853,8 @@ impl JustPlay {
         self.fullscreen_set = Some(Instant::now());
         {
             let mut st = self.screen.state();
-            st.hint_until = None;
-            st.fullscreen = on;
+            st.chrome.hint_until = None;
+            st.chrome.fullscreen = on;
         }
         ctx.send_viewport_cmd_to(
             egui::ViewportId::from_hash_of(SCREEN_ID),

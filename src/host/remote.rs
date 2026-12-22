@@ -86,6 +86,12 @@ pub enum Command {
         singer: u32,
         up: bool,
     },
+    /// Play a sound board pad (added in 0.5.7).
+    Pad {
+        id: u32,
+    },
+    /// Stop the sound board's pads.
+    PadsStop,
 }
 
 /// What the remote shows: sent when it changes.
@@ -107,6 +113,14 @@ pub struct State {
     /// The rotation, next up first; then singers with no song yet (no
     /// `title`), who can't be moved.
     pub up: Vec<Up>,
+    /// The sound board's pads (none if it isn't on the remote).
+    pub pads: Vec<Pad>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Pad {
+    pub id: u32,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

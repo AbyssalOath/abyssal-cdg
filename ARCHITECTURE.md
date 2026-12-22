@@ -276,6 +276,9 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                loads (BS.1770), and keeps what the host set for single songs, by song number.
   limiter.rs   Eases down the peaks of a song turned up past them, as it
                plays.
+  sound.rs     Mono and the songs' bass/middle/treble (three biquads), as a
+               wrapper every sound the player plays goes through, reading
+               shared settings so changes are heard at once.
   loud_report.rs The loudness report: measures many songs in the
                background and sums up what leveling does to them.
   player.rs    Plays a song: CD+G via cdg_decode.rs (zips via zipread.rs) or
@@ -308,7 +311,9 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
                fades; matching song requests to new songs.
   look.rs      The host's own singer screen: picture, title and scrolling line
                while nobody's up, labels during songs, the margin, and their
-               settings tab.
+               settings tab. Also the line of who's coming up during songs
+               (`ticker`, drawn in `display::ticker_band`, the song fitted
+               above it).
   collage.rs   The host's own pictures on the singer screen: our copies of
                them, where each goes (shares of the screen), and moving and
                sizing them on the settings' preview.
@@ -320,7 +325,28 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   screen_window.rs The singer screen as a window of its own (an egui deferred
                viewport that draws itself, so it keeps playing when the main
                window is covered), sharing its state with night.rs; CD+G
-               upscaling.
+               upscaling. `Chrome`: what any of our screen windows has
+               (fullscreen, double-click, keys, where it is).
+  tips.rs      The host's note of tips (host-tips.json): amounts in
+               cents, by night (from 6 am) and venue. tips_ui.rs: its
+               window. The tip link itself is PhonePrefs.tip_link: a QR
+               card in Night::owned_codes, and ToPhone::Rotation's
+               tip_link/tip_label for the phones' button.
+  recorder.rs  Recording performances: the sound input (cpal, through
+               rodio) stays open while recording is on; a writer thread
+               writes a WAV per song (header flushed every 5 s), then an
+               MP3 through the app's ffmpeg. Night::record_tick follows
+               the song (Current::started is the take's key).
+               recording_ui.rs: its settings tab and transport part.
+  soundboard.rs The sound board: pads and their settings (HostSettings,
+               not per venue), the built-in sounds made from sines and
+               noise (nothing to license), the host's own sounds copied to
+               host-sounds/. soundboard_ui.rs: its window. Played by
+               Player::pad_play (any number at once, over everything).
+  audience.rs  The audience screen: its own settings (in each venue's
+               ScreenPrefs), layout and drawing, its window (a deferred
+               viewport like the singer screen's) and the night's handle on
+               it. audience_ui.rs: its settings tab.
   music.rs     Background music from folders (shuffle, fade, own thread).
   mediactl.rs  Background music from the user's own app: pause/resume/volume
                through MPRIS + PulseAudio/PipeWire (Linux), SMTC + WASAPI
@@ -329,7 +355,12 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   pdf.rs       A small PDF writer (embedded DejaVu, Type0/Identity-H, flate;
                the characters used from Noto Sans CJK, cut out by `subsetter`).
   zipread.rs   A minimal zip reader for MP3+G zips.
-  settings.rs  `host.json`, and "Turn off and remove Host data".
+  settings.rs  `host.json`, and "Turn off and remove Host data". Venues: the
+               settings in use are `player`/`music`/`screen`/`phones`, and
+               `venues[venue]` keeps a copy (`keep_venue` on every save);
+               switching copies the other way. Pictures any venue shows
+               are kept, the rest tidied away (`look::tidy`, `collage::tidy`).
+  venues_ui.rs The venue bar at the top of Host settings.
   Phone requests (guests' phones -> a relay on the internet -> the desktop;
   the relay and the phone page are in `relay/`, see relay/README.md):
   protocol.rs  The versioned messages: the relay's envelope and the encrypted
@@ -387,7 +418,11 @@ host/        Host mode (beta) - running a karaoke night. Behind the `host`
   people.rs    Singers remembered between nights (`host-people.json`), and
                which known names fit what's typed.
   people_ui.rs The singer's name box with those names under it, and the
-               Known singers window.
+               Known singers window (with bringing in and exporting).
+  bring_in.rs  Singers from elsewhere: OpenKJ's regular-singer export
+               (JSON; the older XML), a CSV, or our backup (people +
+               kept recaps) read into Persons for People::bring_in; and
+               the backup, CSV and OpenKJ files written.
   photos.rs    Guests' photos (checked and re-encoded with size limits,
                saved in `host-photos/`) and regulars (`host-regulars.json`),
                kept when the host closes a room.

@@ -38,7 +38,22 @@ pub struct ScreenState {
     pub look: OwnedLook,
     /// The scrolling line's text, if there's one between songs.
     pub line: Option<String>,
+    /// The line of who's coming up, if there's one during songs.
+    pub ticker: Option<String>,
     scroller: Scroller,
+    /// Fullscreen, clicks and keys: what any of our screen windows has.
+    pub chrome: Chrome,
+    /// Guests' cheers on their way up the sides.
+    pub floats: Floats,
+    /// "● Recording" in a corner during songs.
+    pub recording: bool,
+}
+
+/// What a screen window of ours (the singer screen, the audience screen)
+/// has besides what it shows: fullscreen, the hint about it, clicks and
+/// keys, and what happened, for the night to act on.
+#[derive(Default)]
+pub struct Chrome {
     pub fullscreen: bool,
     /// Show "double-click for fullscreen" until then.
     pub hint_until: Option<Instant>,
@@ -47,8 +62,75 @@ pub struct ScreenState {
     /// From the window, for the night to act on (then cleared).
     pub events: ScreenEvents,
     keys: Shortcuts,
-    /// Guests' cheers on their way up the sides.
-    pub floats: Floats,
+}
+
+impl Chrome {
+    /// The window, black, with `draw` painting the screen into it: a
+    /// double-click or the key toggles fullscreen, Esc leaves it, the
+    /// mouse is hidden over it, and where it is gets noted.
+    pub fn frame(&mut self, ui: &mut egui::Ui, draw: impl FnOnce(&egui::Painter, egui::Rect)) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::BLACK))
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                let r = ui.allocate_rect(rect, egui::Sense::click());
+                draw(ui.painter(), rect);
+                if r.clicked() {
+                    // Both clicks can land in one (slow) frame.
+                    let (now, clicks) = ctx.input(|i| (i.time, releases(&i.events)));
+                    for _ in 0..clicks {
+                        self.events.toggle_full |= second_click(&mut self.clicked_at, now);
+                    }
+                }
+                if r.hovered() {
+                    ctx.set_cursor_icon(egui::CursorIcon::None);
+                    // Moving the mouse over the screen shows how to go
+                    // fullscreen (or leave it), briefly.
+                    if ctx.input(|i| i.pointer.is_moving()) {
+                        self.hint_until = Some(Instant::now() + Duration::from_secs(2));
+                    }
+                }
+                if let Some(until) = self.hint_until {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if !left.is_zero() {
+                        let alpha = (left.as_secs_f32() / 0.5).min(1.0);
+                        draw_screen_hint(ui.painter(), rect, self.fullscreen, alpha);
+                        ctx.request_repaint_after(Duration::from_millis(50));
+                    }
+                }
+            });
+        // Remember where the window is (not while fullscreen, where it's
+        // the whole monitor), to open there next time.
+        let is_full = ctx.input(|i| i.viewport().fullscreen);
+        if let Some(full) = is_full {
+            self.events.is_full = Some((full, Instant::now()));
+            if full != self.fullscreen {
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
+        }
+        if !self.fullscreen && is_full != Some(true) {
+            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+                self.events.moved_to = Some([r.min.x, r.min.y]);
+            }
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.events.exit_full = true;
+        }
+        if ctx.input(|i| fullscreen_pressed(&i.events, cfg!(target_os = "macos"))) {
+            self.events.toggle_full = true;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.events.close = true;
+        }
+        let keys = ctx.input(|i| self.keys.pressed(&i.events, Instant::now()));
+        self.events.shortcuts.extend(keys);
+        let e = &self.events;
+        if e.toggle_full || e.exit_full || e.close || !e.shortcuts.is_empty() {
+            // The night acts on them: wake it, if nothing is playing.
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -153,7 +235,8 @@ pub struct OwnedLook {
 }
 
 impl OwnedLook {
-    /// `line`: there's a scrolling line.
+    /// `line`: there's a scrolling line. (No line of who's coming up
+    /// during songs: see [`display::Look::ticker`].)
     pub fn borrowed(&self, line: bool) -> display::Look<'_> {
         display::Look {
             backdrop: self.backdrop.as_ref(),
@@ -164,6 +247,7 @@ impl OwnedLook {
             invite: self.invite,
             words: self.words,
             line,
+            ticker: false,
             between_singers: self.between_singers,
             margin_pct: self.margin_pct,
             box_pct: self.box_pct,
@@ -202,13 +286,11 @@ impl ScreenShare {
             codes: OwnedCodes::default(),
             look: OwnedLook::default(),
             line: None,
+            ticker: None,
             scroller: Scroller::default(),
-            fullscreen: false,
-            hint_until: None,
-            clicked_at: None,
-            events: ScreenEvents::default(),
-            keys: Shortcuts::default(),
+            chrome: Chrome::default(),
             floats: Floats::default(),
+            recording: false,
         })))
     }
 
@@ -227,66 +309,9 @@ impl ScreenShare {
             return;
         }
         let mut st = self.state();
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(Color32::BLACK))
-            .show(ui, |ui| {
-                let rect = ui.max_rect();
-                let r = ui.allocate_rect(rect, egui::Sense::click());
-                st.draw(&ctx, ui.painter(), rect);
-                if r.clicked() {
-                    // Both clicks can land in one (slow) frame.
-                    let (now, clicks) = ctx.input(|i| (i.time, releases(&i.events)));
-                    for _ in 0..clicks {
-                        st.events.toggle_full |= second_click(&mut st.clicked_at, now);
-                    }
-                }
-                if r.hovered() {
-                    ctx.set_cursor_icon(egui::CursorIcon::None);
-                    // Moving the mouse over the screen shows how to go
-                    // fullscreen (or leave it), briefly.
-                    if ctx.input(|i| i.pointer.is_moving()) {
-                        st.hint_until = Some(Instant::now() + Duration::from_secs(2));
-                    }
-                }
-                if let Some(until) = st.hint_until {
-                    let left = until.saturating_duration_since(Instant::now());
-                    if !left.is_zero() {
-                        let alpha = (left.as_secs_f32() / 0.5).min(1.0);
-                        draw_screen_hint(ui.painter(), rect, st.fullscreen, alpha);
-                        ctx.request_repaint_after(Duration::from_millis(50));
-                    }
-                }
-            });
-        // Remember where the window is (not while fullscreen, where it's
-        // the whole monitor), to open there next time.
-        let is_full = ctx.input(|i| i.viewport().fullscreen);
-        if let Some(full) = is_full {
-            st.events.is_full = Some((full, Instant::now()));
-            if full != st.fullscreen {
-                ctx.request_repaint_of(egui::ViewportId::ROOT);
-            }
-        }
-        if !st.fullscreen && is_full != Some(true) {
-            if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-                st.events.moved_to = Some([r.min.x, r.min.y]);
-            }
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            st.events.exit_full = true;
-        }
-        if ctx.input(|i| fullscreen_pressed(&i.events, cfg!(target_os = "macos"))) {
-            st.events.toggle_full = true;
-        }
-        if ctx.input(|i| i.viewport().close_requested()) {
-            st.events.close = true;
-        }
-        let keys = ctx.input(|i| st.keys.pressed(&i.events, Instant::now()));
-        st.events.shortcuts.extend(keys);
-        let e = &st.events;
-        if e.toggle_full || e.exit_full || e.close || !e.shortcuts.is_empty() {
-            // The night acts on them: wake it, if nothing is playing.
-            ctx.request_repaint_of(egui::ViewportId::ROOT);
-        }
+        let mut chrome = std::mem::take(&mut st.chrome);
+        chrome.frame(ui, |painter, rect| st.draw(&ctx, painter, rect));
+        st.chrome = chrome;
         // A slideshow's next fade.
         if let Some(wait) = st.next_slide() {
             ctx.request_repaint_after(wait);
@@ -413,16 +438,31 @@ impl ScreenState {
             ctx.request_repaint_after(wait.max(Duration::from_millis(100)));
         }
         let codes = self.codes.borrowed();
-        let look = self.look.borrowed(self.line.is_some());
-        let line = self.line.as_deref().filter(|_| look.shows_on(&screen));
+        let mut look = self.look.borrowed(self.line.is_some());
+        let during_song = matches!(screen, Screen::Picture { .. });
+        let ticker = self.ticker.as_deref().filter(|_| during_song);
+        look.ticker = ticker.is_some();
+        let line = match ticker {
+            Some(t) => Some(t),
+            None => self.line.as_deref().filter(|_| look.shows_on(&screen)),
+        };
         let drawn = display::draw(painter, rect, &screen, &codes, &look);
         self.scroller.set(line);
         if self.scroller.is_on() {
-            let band = display::line_band(rect, &look);
             let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-            self.scroller.draw(&painter, band, rect, Instant::now());
+            if look.ticker {
+                let band = display::ticker_band(rect, &look);
+                self.scroller
+                    .draw_ticker(&painter, band, rect, Instant::now());
+            } else {
+                let band = display::line_band(rect, &look);
+                self.scroller.draw(&painter, band, rect, Instant::now());
+            }
             // Enough for the little preview; the TV's window asks for more.
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if during_song && self.recording {
+            draw_recording(painter, rect, &drawn.taken);
         }
         if !matches!(screen, Screen::Picture { .. } | Screen::Cheers { .. }) {
             self.floats.clear();
@@ -432,6 +472,45 @@ impl ScreenState {
             ctx.request_repaint();
         }
     }
+}
+
+/// A small "● Recording" in a corner nothing else is in (top left, or
+/// top right), so singers know.
+pub fn draw_recording(painter: &egui::Painter, rect: egui::Rect, taken: &[egui::Rect]) {
+    let h = rect.height() * 0.032;
+    let font = egui::FontId::proportional(h);
+    let text = "● Recording";
+    let galley = painter.layout_no_wrap(text.into(), font, egui::Color32::WHITE);
+    let pad = h * 0.4;
+    let size = galley.size() + egui::vec2(pad * 2.0, pad);
+    let margin = rect.height() * 0.02;
+    let left = egui::Rect::from_min_size(rect.min + egui::vec2(margin, margin), size);
+    let right = egui::Rect::from_min_size(
+        egui::pos2(rect.max.x - margin - size.x, rect.min.y + margin),
+        size,
+    );
+    let at = if taken.iter().any(|t| t.intersects(left)) {
+        right
+    } else {
+        left
+    };
+    painter.rect_filled(at, h * 0.3, egui::Color32::from_black_alpha(160));
+    painter.galley(
+        at.min + egui::vec2(pad, pad * 0.5),
+        galley,
+        egui::Color32::WHITE,
+    );
+    // The dot in red, over the white one.
+    let red = painter.layout_no_wrap(
+        "●".into(),
+        egui::FontId::proportional(h),
+        egui::Color32::from_rgb(235, 60, 60),
+    );
+    painter.galley(
+        at.min + egui::vec2(pad, pad * 0.5),
+        red,
+        egui::Color32::from_rgb(235, 60, 60),
+    );
 }
 
 /// `rgba` (`size` pixels) with each pixel repeated `k` times across and

@@ -370,6 +370,12 @@ pub enum ToPhone {
         /// `http(s)` address). Added in 0.3.6.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ask_link: Option<String>,
+        /// The host's tip page (an `http(s)` address) and the button's
+        /// words. Added in 0.5.7.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_link: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tip_label: Option<String>,
         /// Guests can add a photo ([`FromPhone::Photo`]). Added in 0.3.7.
         #[serde(default, skip_serializing_if = "is_false")]
         photos: bool,

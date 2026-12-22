@@ -175,9 +175,9 @@ whenever you're not sure where something lives.
 
 ```
 abyssal-cdg/
-├── src/                  The editor's 29 Rust files, plus host/ - see the
+├── src/                  The editor's 40 Rust files, plus host/ - see the
 │   │                     per-module chapters below
-│   └── host/             Host mode's 32 modules (its own two chapters)
+│   └── host/             Host mode's 69 modules (its own two chapters)
 ├── relay/                The relay (Cloudflare Worker) and the phone page
 │                         for Host mode's phone requests - relay/README.md
 ├── tests/fixtures/       Small audio/video files some tests decode
@@ -266,7 +266,7 @@ abyssal-cdg/
 | `fonts.rs` | Lists and loads the fonts installed on your computer, for the lyric font picker |
 | `codex.rs` | The in-app help browser (the 📖 Codex), which shows this guide too |
 | `test_support.rs` | Test-only helpers (compiled only for `cargo test`), e.g. `TestAppId`, a throwaway app data folder that's deleted when the test ends |
-| `host/` | Host mode: running a karaoke night and phone requests. 32 modules, covered in the two Host Mode chapters |
+| `host/` | Host mode: running a karaoke night and phone requests. 69 modules, covered in the two Host Mode chapters |
 
 ## Glossary
 
@@ -3181,7 +3181,7 @@ singers, prints a songbook, and takes song requests from guests' phones.
 The user guide is [HOST_MODE.md](../HOST_MODE.md); this chapter and the
 next are about how it's built.
 
-All of it lives in one folder, `src/host/`, as 32 modules under one
+All of it lives in one folder, `src/host/`, as 69 modules under one
 parent, `host/mod.rs`. Three things keep it separate from the editor:
 
 - **It's a Cargo feature.** `main.rs` declares it as

@@ -144,6 +144,27 @@ pub struct Night {
     /// loading).
     playing: Option<PathBuf>,
     screen_open: bool,
+    /// The audience screen (see `audience.rs`): what it shows, its window,
+    /// its picture, and when what it shows was last worked out.
+    pub(super) audience: super::audience::AudienceShare,
+    pub(super) audience_win: super::audience::AudienceWindow,
+    pub(super) audience_backdrop: super::look::Backdrop,
+    /// The sound board: its settings, the sounds ready to play (by what
+    /// they play), and its window.
+    pub board: super::soundboard::BoardPrefs,
+    board_clips: HashMap<super::soundboard::PadSound, super::soundboard::Clip>,
+    pub(super) board_win: super::soundboard_ui::BoardWindow,
+    /// Recording each song (see `recorder.rs`), its settings tab, the
+    /// last problem told (not told again until it changes), tonight's
+    /// folder name, and the last take finished.
+    pub(super) recorder: super::recorder::Recorder,
+    pub(super) rec_ui: super::recording_ui::RecordingUi,
+    pub(super) rec_error: Option<String>,
+    rec_night: Option<String>,
+    pub(super) rec_last: Option<PathBuf>,
+    /// The song a take couldn't start for (not tried again).
+    rec_failed: Option<u64>,
+    audience_at: Option<Instant>,
     fullscreen: bool,
     /// When `fullscreen` was last changed from here.
     fullscreen_set: Option<Instant>,
@@ -232,6 +253,11 @@ pub struct Night {
     pub asks: super::asks::AskBook,
     /// The request page's QR code (its link, and the texture).
     ask_qr: Option<(String, egui::TextureHandle)>,
+    /// The host's tip page as a QR code (see `ask_qr`).
+    tip_qr: Option<(String, egui::TextureHandle)>,
+    /// The host's note of tips, and its window.
+    pub(super) tips: super::tips::TipLog,
+    pub(super) tips_win: super::tips_ui::TipsWindow,
     /// The room's QR code (for the link it was made from).
     qr: Option<(String, egui::TextureHandle)>,
     /// The optional "join the Wi-Fi" code, made when its text changes.
@@ -356,6 +382,7 @@ impl Night {
         let people = People::load(data_dir.as_deref(), show.history().len());
         let up_next = show.next().map(|t| t.entry);
         let data_dir_for_asks = data_dir.clone();
+        let tips = super::tips::TipLog::load(data_dir.as_deref());
         let mut player = Player::default();
         let screen = ScreenShare::new(player.feed());
         player.set_volume(prefs.volume);
@@ -364,6 +391,9 @@ impl Night {
         player.set_video_height(prefs.video_height as usize);
         player.prefer_device(prefs.device.clone());
         player.set_screen_delay(prefs.screen_delay());
+        player.set_mono(prefs.mono);
+        player.set_tone(prefs.tone);
+        player.set_music_device(prefs.music_device.clone());
         Night {
             data_dir,
             saved: Some(show.clone()),
@@ -385,6 +415,19 @@ impl Night {
             preloaded_for: None,
             playing: None,
             screen_open: false,
+            audience: Default::default(),
+            audience_win: Default::default(),
+            audience_backdrop: Default::default(),
+            board: Default::default(),
+            board_clips: HashMap::new(),
+            board_win: Default::default(),
+            audience_at: None,
+            recorder: Default::default(),
+            rec_ui: Default::default(),
+            rec_error: None,
+            rec_night: None,
+            rec_last: None,
+            rec_failed: None,
             fullscreen: false,
             fullscreen_set: None,
             screen_opened_at: None,
@@ -434,6 +477,9 @@ impl Night {
             collage: Default::default(),
             asks: super::asks::AskBook::load(data_dir_for_asks.as_deref()),
             ask_qr: None,
+            tip_qr: None,
+            tips,
+            tips_win: Default::default(),
             qr: None,
             wifi_qr: None,
             photo_tex: HashMap::new(),
@@ -527,6 +573,11 @@ impl Night {
         let rules = self.phone_rules();
         self.phones.update_lan(&self.phone_prefs.local_address);
         self.phones.logic.ask_link = self.phone_prefs.ask_link();
+        self.phones.logic.tip = self
+            .phone_prefs
+            .tip_link()
+            .filter(|_| self.phone_prefs.tip_on_phones)
+            .map(|l| (l, self.phone_prefs.tip_caption()));
         if self.phones.is_open() {
             self.phones.logic.timing = self.line_timing(index);
             self.phones_know(index);
@@ -592,6 +643,7 @@ impl Night {
             .filter_map(|s| self.singer_photo(ctx, s))
             .collect();
         self.ask_qr_texture(ctx);
+        self.tip_qr_texture(ctx);
         if self.phones.is_open() {
             // Keep answering phones while the window is in the background.
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -734,6 +786,58 @@ impl Night {
         }
     }
 
+    /// The host's tip page as a QR code, when it's set and meant for the
+    /// singer screen.
+    fn tip_qr_texture(&mut self, ctx: &egui::Context) {
+        let link = self
+            .phone_prefs
+            .tip_link()
+            .filter(|_| self.phone_prefs.tip_on_screen);
+        match link {
+            Some(link) if self.tip_qr.as_ref().map(|(l, _)| l) != Some(&link) => {
+                self.tip_qr = super::qr::image(&link).map(|img| {
+                    let tex = ctx.load_texture("host_tip_qr", img, egui::TextureOptions::NEAREST);
+                    (link, tex)
+                });
+            }
+            Some(_) => {}
+            None => self.tip_qr = None,
+        }
+    }
+
+    /// Takes on a venue's settings (see `settings::Venue`): the sound
+    /// output switches straight away, a song playing carrying on there;
+    /// the phones' relay changes the next time the room opens.
+    pub fn use_settings(
+        &mut self,
+        prefs: PlayerPrefs,
+        music: MusicPrefs,
+        look: super::look::ScreenPrefs,
+        phones: PhonePrefs,
+    ) {
+        self.tap_test = None;
+        self.player.set_volume(prefs.volume);
+        self.player.set_leveling(prefs.level_songs);
+        self.player.set_softening(prefs.soften_peaks);
+        self.player.set_video_height(prefs.video_height as usize);
+        self.player.set_screen_delay(prefs.screen_delay());
+        self.player.set_mono(prefs.mono);
+        self.player.set_tone(prefs.tone);
+        self.player.set_music_device(prefs.music_device.clone());
+        let device = prefs.device.clone();
+        self.prefs = prefs;
+        if let Err(e) = self.player.set_device(device) {
+            self.warn(e);
+        }
+        let folders_changed = music.folders != self.music_prefs.folders;
+        self.music_prefs = music;
+        if folders_changed {
+            self.music_folders_changed();
+        }
+        self.look = look;
+        self.phone_prefs = phones;
+    }
+
     pub fn prefs(&self) -> &PlayerPrefs {
         &self.prefs
     }
@@ -756,6 +860,8 @@ impl Night {
         self.other_quieting = None;
         self.playing = None;
         self.screen_open = false;
+        self.recorder.close();
+        self.audience_win.close(&self.audience);
         self.screen.state().tex = None;
         self.countdown = None;
     }
@@ -922,6 +1028,8 @@ impl Night {
                 self.set_song_db(db.clamp(-MAX_SONG_DB, MAX_SONG_DB))
             }
             Command::Music { on } => self.music_prefs.enabled = on,
+            Command::Pad { id } if self.board.on_remote => self.pad_press(id),
+            Command::PadsStop => self.player.pads_stop(),
             Command::Move { singer, up } => {
                 let order = self.show.rotation_order();
                 if let Some(pos) = order.iter().position(|&s| s == singer) {
@@ -980,6 +1088,48 @@ impl Night {
             max_db: super::loudness::MAX_SONG_DB,
             music: self.music_prefs.enabled,
             up,
+            pads: self
+                .board
+                .pads
+                .iter()
+                .filter(|_| self.board.on_remote)
+                .map(|p| super::remote::Pad {
+                    id: p.id,
+                    name: p.name.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Plays sound board pad `id`, over whatever's on.
+    pub(super) fn pad_press(&mut self, id: u32) {
+        use super::soundboard::{decode, file_path, PadSound};
+        let Some(pad) = self.board.pad(id).cloned() else {
+            return;
+        };
+        if !self.board_clips.contains_key(&pad.sound) {
+            let clip = match &pad.sound {
+                PadSound::Builtin { sound } => Ok(super::soundboard::Clip {
+                    pcm: sound.pcm().into(),
+                    channels: 1,
+                    rate: super::soundboard::RATE,
+                }),
+                PadSound::File { file } => match self.data_dir() {
+                    Some(dir) => decode(&file_path(dir, file)),
+                    None => Err("There's no folder for the sound board's sounds.".into()),
+                },
+            };
+            match clip {
+                Ok(c) => {
+                    self.board_clips.insert(pad.sound.clone(), c);
+                }
+                Err(e) => return self.warn(format!("\"{}\": {e}", pad.name)),
+            }
+        }
+        let clip = self.board_clips.get(&pad.sound).expect("added").clone();
+        let gain = self.board.volume_pct as f32 / 100.0 * pad.volume_pct as f32 / 100.0;
+        if let Err(e) = self.player.pad_play(id, &clip, gain) {
+            self.warn(e);
         }
     }
 
@@ -1229,6 +1379,72 @@ impl Night {
         self.countdown = None;
         self.show.finish_current(false);
         self.hold_next();
+    }
+
+    /// Recording: the input open while it's on, and a take running while a
+    /// singer's song plays (held while it's paused). Each frame.
+    fn record_tick(&mut self) {
+        for f in self.recorder.finished() {
+            match f {
+                Ok(path) => self.rec_last = Some(path),
+                Err(e) => self.warn(e),
+            }
+        }
+        let p = &self.prefs.record;
+        if !p.on {
+            if self.recorder.is_open() {
+                self.recorder.close();
+            }
+            self.rec_error = None;
+            return;
+        }
+        if let Err(e) = self.recorder.open(p.input.as_deref()) {
+            if self.rec_error.as_ref() != Some(&e) {
+                self.warn(format!("Not recording: {e}"));
+                self.rec_error = Some(e);
+            }
+            return;
+        }
+        if self.rec_error.take().is_some() {
+            self.tell("Recording: the sound input works now.");
+        }
+        let now = self
+            .show
+            .current()
+            .filter(|_| self.playing.is_some() && !self.karaoke_loading())
+            .map(|c| c.started);
+        self.record_follow(now, self.player.is_paused());
+    }
+
+    /// A take for the song started at `now` (`Current::started`; `None`:
+    /// no song playing), the last one ended.
+    fn record_follow(&mut self, now: Option<u64>, paused: bool) {
+        if self.recorder.take_key() != now && (now.is_none() || now != self.rec_failed) {
+            self.recorder.end();
+            if let Some(c) = self.show.current().filter(|_| now.is_some()) {
+                let night = self
+                    .rec_night
+                    .get_or_insert_with(|| chrono::Local::now().format("%Y-%m-%d").to_string());
+                let dir = self.prefs.record.folder().map(|d| d.join(night.as_str()));
+                let clock = chrono::Local::now().format("%H-%M").to_string();
+                let song = &c.entry.song;
+                let name = super::recorder::file_name(
+                    &clock,
+                    &self.show.current_names(),
+                    &song.title,
+                    &song.artist,
+                );
+                let began = match dir {
+                    Some(dir) => self.recorder.begin(c.started, &dir, &name),
+                    None => Err("There's no folder to put recordings in.".into()),
+                };
+                if let Err(e) = began {
+                    self.rec_failed = now;
+                    self.warn(format!("Not recording this song: {e}"));
+                }
+            }
+        }
+        self.recorder.pause(paused);
     }
 
     /// Undoes starting the song: back to the front of the singer's queue.
@@ -1484,6 +1700,7 @@ impl Night {
         if self.player.is_fading() {
             ctx.request_repaint_after(Duration::from_millis(15));
         }
+        self.record_tick();
         if let Some(c) = &self.card {
             let left = c.until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1549,6 +1766,9 @@ impl Night {
         for key in self.update_screen(ctx) {
             self.shortcut(key, index);
         }
+        for key in self.update_audience(ctx, index) {
+            self.shortcut(key, index);
+        }
         if self.playing.is_some() {
             ctx.request_repaint();
         }
@@ -1572,6 +1792,88 @@ impl Night {
         } else {
             self.screen_opened_at = None;
         }
+        if !self.look.audience.on && self.audience_win.open {
+            // Turned off in the settings.
+            self.audience_win.close(&self.audience);
+        }
+        self.audience_win
+            .show(ctx, &self.audience, self.prefs.audience_pos);
+    }
+
+    /// What the audience screen shows now: who's singing and what, and
+    /// who's next, with about how long until they're up.
+    pub(super) fn audience_view(&mut self, index: &LibraryIndex) -> super::audience::AudienceView {
+        use super::audience::{wait_text, AudienceView, Slot};
+        let p = self.look.audience.clone();
+        let song_text = |e: &super::rotation::Entry| {
+            let (t, a) = (e.song.title.trim(), e.song.artist.trim());
+            match (t.is_empty(), a.is_empty()) {
+                (false, false) => format!("{t} - {a}"),
+                (false, true) => t.to_string(),
+                _ => a.to_string(),
+            }
+        };
+        let now = self.show.current().map(|c| Slot {
+            names: self.show.current_names(),
+            song: p.now_song.then(|| song_text(&c.entry)),
+            wait: None,
+        });
+        let timing = self.line_timing(index);
+        let next = timing
+            .starts(&self.show)
+            .take(40)
+            .map(|(t, at)| Slot {
+                names: self.show.turn_names(&t),
+                song: self.show.entry(t.entry).filter(|_| p.songs).map(song_text),
+                wait: at.filter(|_| p.waits).map(wait_text),
+            })
+            .collect();
+        AudienceView {
+            now,
+            next,
+            room_open: self.phones.is_open(),
+        }
+    }
+
+    /// Tells the audience screen what to show (twice a second at most:
+    /// the waits are worked out from the songs' lengths), and acts on
+    /// what happened in its window. Returns the shortcuts pressed there.
+    fn update_audience(&mut self, ctx: &egui::Context, index: &LibraryIndex) -> Vec<Shortcut> {
+        if !self.audience_win.open {
+            self.audience_at = None;
+            return Vec::new();
+        }
+        let due = self
+            .audience_at
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(500));
+        let events = if due {
+            self.audience_at = Some(Instant::now());
+            let p = self.look.audience.clone();
+            self.audience_backdrop
+                .update(ctx, self.data_dir.as_deref(), p.picture);
+            let view = self.audience_view(index);
+            let codes = super::audience::codes_for(&p, self.playing.is_some(), &self.owned_codes());
+            let look = super::audience::owned_look(&p, self.audience_backdrop.tex.clone());
+            let line = p.line(&self.idle_names());
+            let mut st = self.audience.state();
+            let changed =
+                st.view != view || st.codes != codes || st.look != look || st.line != line;
+            st.view = view;
+            st.codes = codes;
+            st.look = look;
+            st.line = line;
+            st.chrome.fullscreen = self.audience_win.fullscreen;
+            if changed {
+                self.audience_win.changed(ctx);
+            }
+            std::mem::take(&mut st.chrome.events)
+        } else {
+            std::mem::take(&mut self.audience.state().chrome.events)
+        };
+        let shortcuts = events.shortcuts.clone();
+        self.audience_win
+            .handle(ctx, &self.audience, events, &mut self.prefs.audience_pos);
+        shortcuts
     }
 
     /// Music is playing and can be heard (so a karaoke song waits for it
@@ -1998,21 +2300,34 @@ impl Night {
         self.collage
             .update(ctx, self.data_dir.as_deref(), &mut self.look.pictures);
         let look = self.owned_look();
-        let line = self.look.line(&self.idle_names());
+        let names = self.idle_names();
+        let line = self.look.line(&names);
+        let ticker = self.look.ticker(&names, self.phones.room.is_some());
         let events = {
             let mut st = self.screen.state();
             st.pump(ctx);
-            let changed =
-                st.view != view || st.codes != codes || st.look != look || st.line != line;
+            let changed = st.view != view
+                || st.codes != codes
+                || st.look != look
+                || st.line != line
+                || st.ticker != ticker;
             st.view = view;
             st.codes = codes;
             st.look = look;
             st.line = line;
-            st.fullscreen = self.fullscreen;
+            st.ticker = ticker;
+            let recording = self.prefs.record.on_screen && self.recorder.take_key().is_some();
+            if st.recording != recording {
+                st.recording = recording;
+                if self.screen_open {
+                    ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
+                }
+            }
+            st.chrome.fullscreen = self.fullscreen;
             if changed && self.screen_open {
                 ctx.request_repaint_of(egui::ViewportId::from_hash_of(SCREEN_ID));
             }
-            std::mem::take(&mut st.events)
+            std::mem::take(&mut st.chrome.events)
         };
         if !self.screen_open {
             return Vec::new();
@@ -2028,13 +2343,13 @@ impl Night {
         let full = really_full(self.fullscreen, self.fullscreen_set, events.is_full);
         if full != self.fullscreen {
             self.fullscreen = full;
-            self.screen.state().fullscreen = full;
+            self.screen.state().chrome.fullscreen = full;
         }
         if events.close {
             self.screen_open = false;
             self.fullscreen = false;
             self.screen_opened_at = None;
-            self.screen.state().fullscreen = false;
+            self.screen.state().chrome.fullscreen = false;
         } else if events.toggle_full {
             self.set_fullscreen(ctx, !self.fullscreen);
         } else if events.exit_full && self.fullscreen {
@@ -2079,6 +2394,9 @@ impl Night {
             };
             cards.push((t.clone(), caption.to_string()));
         }
+        if let Some((_, t)) = &self.tip_qr {
+            cards.push((t.clone(), self.phone_prefs.tip_caption()));
+        }
         OwnedCodes {
             cards,
             room_open: room.is_some(),
@@ -2112,8 +2430,8 @@ impl Night {
         self.fullscreen_set = Some(Instant::now());
         {
             let mut st = self.screen.state();
-            st.hint_until = None;
-            st.fullscreen = on;
+            st.chrome.hint_until = None;
+            st.chrome.fullscreen = on;
         }
         ctx.send_viewport_cmd_to(
             egui::ViewportId::from_hash_of(SCREEN_ID),
@@ -2349,6 +2667,12 @@ impl Night {
         if self.tap_test_running() {
             return;
         }
+        if let Shortcut::Pad(n) = key {
+            if let Some(id) = self.board.on_key(n).map(|p| p.id) {
+                self.pad_press(id);
+            }
+            return;
+        }
         if key == Shortcut::NextSinger {
             match self.show.current().map(|c| c.entry.id) {
                 // Someone's singing: a stray N mustn't cut them off.
@@ -2384,7 +2708,8 @@ impl Night {
                     self.player.seek(to);
                 }
             }
-            Shortcut::NextSinger => {}
+            // (Handled above.)
+            Shortcut::NextSinger | Shortcut::Pad(_) => {}
         }
     }
 
@@ -2586,6 +2911,28 @@ impl Night {
             }
         }
         let ctx = ui.ctx().clone();
+        if self.look.audience.on {
+            let audience_label = if self.audience_win.open {
+                "👥 Close audience screen"
+            } else {
+                "👥 Audience screen"
+            };
+            if ui
+                .button(audience_label)
+                .on_hover_text(
+                    "A second window for a TV the room watches: who's singing and what, who's \
+                     next and how long until they're up, and the codes to sign up. Its own \
+                     settings are in ⚙ Host settings, on the 👥 Audience screen tab.",
+                )
+                .clicked()
+            {
+                if self.audience_win.open {
+                    self.audience_win.close(&self.audience);
+                } else {
+                    self.audience_win.open = true;
+                }
+            }
+        }
         let full_label = if self.screen_open && self.fullscreen {
             "Leave fullscreen"
         } else {
@@ -2607,6 +2954,7 @@ impl Night {
                 self.fullscreen_set = Some(Instant::now());
             }
         }
+        self.recording_transport(ui);
     }
 
     /// The background-music row of the transport bar: on/off, volume,
@@ -2878,12 +3226,12 @@ impl Night {
             self.prefs.device = None;
             device_changed = true;
         }
-        for d in devices {
+        for d in &devices {
             if ui
-                .radio(self.prefs.device.as_deref() == Some(d.as_str()), &d)
+                .radio(self.prefs.device.as_deref() == Some(d.as_str()), d)
                 .clicked()
             {
-                self.prefs.device = Some(d);
+                self.prefs.device = Some(d.clone());
                 device_changed = true;
             }
         }
@@ -2899,6 +3247,63 @@ impl Night {
                 self.warn(e);
             }
         }
+        ui.add_space(8.0);
+        ui.strong("Background music output");
+        let mut music_device_changed = false;
+        if ui
+            .radio(self.prefs.music_device.is_none(), "The same as the songs")
+            .clicked()
+        {
+            self.prefs.music_device = None;
+            music_device_changed = true;
+        }
+        for d in &devices {
+            if ui
+                .radio(self.prefs.music_device.as_deref() == Some(d.as_str()), d)
+                .clicked()
+            {
+                self.prefs.music_device = Some(d.clone());
+                music_device_changed = true;
+            }
+        }
+        if music_device_changed {
+            self.player
+                .set_music_device(self.prefs.music_device.clone());
+            changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "With a mixer: send the music to another output (a second sound card, or \
+                 the other outputs of a USB audio interface) and plug that into its own \
+                 mixer channel, so it has a fader of its own. Only for music from your \
+                 folders: Spotify and other apps choose their own output.",
+            )
+            .weak(),
+        );
+        ui.add_space(8.0);
+        ui.strong("Stereo or mono");
+        let mono_before = self.prefs.mono;
+        ui.radio_value(
+            &mut self.prefs.mono,
+            false,
+            "Stereo: left and right as the song has them",
+        );
+        ui.radio_value(
+            &mut self.prefs.mono,
+            true,
+            "Mono: the same sound from both sides",
+        );
+        if self.prefs.mono != mono_before {
+            self.player.set_mono(self.prefs.mono);
+            changed = true;
+        }
+        ui.label(
+            RichText::new(
+                "Stereo for a pair of speakers. Mono for one speaker, or a mixer channel \
+                 that takes one side only: nothing played on just one side of a song is lost.",
+            )
+            .weak(),
+        );
         ui.add_space(8.0);
         ui.strong("Screen delay");
         let mut delay = self.prefs.screen_delay();
@@ -2967,6 +3372,8 @@ impl Night {
             .weak(),
         );
         ui.add_space(8.0);
+        changed |= self.tone_settings(ui);
+        ui.add_space(8.0);
         ui.strong("When you stop a song");
         ui.horizontal(|ui| {
             ui.label("Fade out over");
@@ -2999,6 +3406,45 @@ impl Night {
                 self.player.set_video_height(h as usize);
                 changed = true;
             }
+        }
+        changed
+    }
+
+    /// The songs' bass, middle and treble. Returns true if they changed.
+    fn tone_settings(&mut self, ui: &mut egui::Ui) -> bool {
+        use super::sound::MAX_TONE_DB;
+        let before = self.prefs.tone;
+        let tone = &mut self.prefs.tone;
+        ui.strong("Songs' tone");
+        ui.checkbox(&mut tone.on, "Bass, middle and treble for the songs");
+        ui.add_enabled_ui(tone.on, |ui| {
+            egui::Grid::new("tone").show(ui, |ui| {
+                for (label, v) in [
+                    ("Bass", &mut tone.bass),
+                    ("Middle", &mut tone.middle),
+                    ("Treble", &mut tone.treble),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::Slider::new(v, -MAX_TONE_DB..=MAX_TONE_DB).suffix(" dB"));
+                    ui.end_row();
+                }
+            });
+            let flat = tone.bass == 0 && tone.middle == 0 && tone.treble == 0;
+            if ui.add_enabled(!flat, egui::Button::new("Flat")).clicked() {
+                (tone.bass, tone.middle, tone.treble) = (0, 0, 0);
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Only the karaoke songs: background music and the microphones stay as they \
+                 are. Set it by ear at the venue with a song playing, e.g. less bass in an \
+                 echoey room. A mixer's tone knobs on the computer's channel do the same.",
+            )
+            .weak(),
+        );
+        let changed = self.prefs.tone != before;
+        if changed {
+            self.player.set_tone(self.prefs.tone);
         }
         changed
     }
@@ -3875,6 +4321,7 @@ fn note_label(ui: &mut egui::Ui, note: &str) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::host::bring_in;
 
     #[test]
     fn the_screen_follows_the_macs_green_button() {
@@ -4067,6 +4514,40 @@ pub(crate) mod tests {
             n.start_song_pick(&idx, "Alex", &[]).is_none(),
             "a song's on"
         );
+    }
+
+    /// A pad plays from the board, F1 to F8 and the remote (which shows
+    /// the pads unless the host took the board off it). Tests have no
+    /// sound output, so playing ends in its warning: it got that far.
+    #[test]
+    fn pads_play_from_the_keys_and_the_remote() {
+        use crate::host::remote::Command;
+        let idx = index_with(&[]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        let tried = |n: &mut Night| {
+            let m = n.message.take();
+            m.is_some_and(|(t, warn)| warn && t.contains("sound output"))
+        };
+        n.shortcut(Shortcut::Pad(0), &idx);
+        assert!(tried(&mut n), "F1: the first pad");
+        n.shortcut(Shortcut::Pad(7), &idx);
+        assert!(!tried(&mut n), "F8: no eighth pad on the board yet");
+        let ids: Vec<u32> = n.remote_state().pads.iter().map(|p| p.id).collect();
+        assert_eq!(ids.len(), crate::host::soundboard::Builtin::ALL.len());
+        n.remote_command(Command::Pad { id: ids[2] }, &idx);
+        assert!(tried(&mut n));
+        n.remote_command(Command::Pad { id: 999 }, &idx);
+        assert!(!tried(&mut n), "no such pad");
+        // Taken off the remote: none shown, and none played from it.
+        n.board.on_remote = false;
+        assert!(n.remote_state().pads.is_empty());
+        n.remote_command(Command::Pad { id: ids[2] }, &idx);
+        assert!(!tried(&mut n));
+        // The remote's commands as the page sends them.
+        let c: Command = serde_json::from_str(r#"{"do":"pad","id":3}"#).unwrap();
+        assert_eq!(c, Command::Pad { id: 3 });
+        let c: Command = serde_json::from_str(r#"{"do":"pads-stop"}"#).unwrap();
+        assert_eq!(c, Command::PadsStop);
     }
 
     #[test]
@@ -4340,6 +4821,200 @@ pub(crate) mod tests {
         // Cleared: nothing.
         n.show.set_celebrate(a, None).unwrap();
         assert!(n.show.singer(a).unwrap().celebrate.is_none());
+    }
+
+    /// The audience screen says who's singing and what, who's next, and
+    /// about how long until each is up; the songs in line only if asked.
+    #[test]
+    fn the_audience_screen_says_who_what_and_when() {
+        let d = TempDir::new("night-audience");
+        let file = d.file("A - One.mp4", b"x");
+        let idx = index_with(&[("A", "One", &file)]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        for name in ["Ann", "Bo", "Cy"] {
+            let s = n.show.add_singer(name).unwrap();
+            n.queue_by_id(s, &file, &idx);
+        }
+        n.start_next(&idx);
+        let v = n.audience_view(&idx);
+        let now = v.now.unwrap();
+        assert_eq!(
+            (now.names.as_str(), now.song.as_deref()),
+            ("Ann", Some("One - A"))
+        );
+        let names: Vec<&str> = v.next.iter().map(|s| s.names.as_str()).collect();
+        assert_eq!(names, ["Bo", "Cy"]);
+        assert!(
+            v.next.iter().all(|s| s.song.is_none()),
+            "songs in line: off to begin with"
+        );
+        let waits: Vec<_> = v.next.iter().map(|s| s.wait.clone().unwrap()).collect();
+        assert_ne!(waits[0], waits[1], "Cy waits longer than Bo: {waits:?}");
+        n.look.audience.songs = true;
+        n.look.audience.waits = false;
+        n.look.audience.now_song = false;
+        let v = n.audience_view(&idx);
+        assert!(v.now.unwrap().song.is_none());
+        assert!(v.next.iter().all(|s| s.song.is_some() && s.wait.is_none()));
+    }
+
+    /// The line of who's coming up names the singers after the one on
+    /// now, in order, and follows the rotation as it changes.
+    #[test]
+    fn the_ticker_follows_the_rotation() {
+        let d = TempDir::new("night-ticker");
+        let file = d.file("A - One.mp4", b"x");
+        let idx = index_with(&[("A", "One", &file)]);
+        let ctx = egui::Context::default();
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        n.show.options.auto_advance_secs = None;
+        let ticker = |n: &mut Night| {
+            n.update_screen(&ctx);
+            n.screen.state().ticker.clone()
+        };
+        let ann = n.show.add_singer("Ann").unwrap();
+        n.queue_by_id(ann, &file, &idx);
+        n.start_next(&idx);
+        assert_eq!(ticker(&mut n), None, "off to begin with");
+        n.look.song_ticker = true;
+        assert!(ticker(&mut n).unwrap().contains("could be next"));
+        for name in ["Bo", "Cy", "Dee"] {
+            let s = n.show.add_singer(name).unwrap();
+            n.queue_by_id(s, &file, &idx);
+        }
+        assert_eq!(ticker(&mut n).unwrap(), "Up next: Bo   •   Then: Cy, Dee");
+        n.song_ended(&idx);
+        n.start_next(&idx);
+        assert_eq!(
+            n.show.current().map(|c| c.singer),
+            n.show.singer_named("Bo")
+        );
+        let t = ticker(&mut n).unwrap();
+        assert!(t.starts_with("Up next: Cy   •   Then: Dee"), "{t}");
+    }
+
+    /// Each singer's song recorded into tonight's folder, named for who
+    /// and what; a take ends when the song does; and a folder that can't
+    /// be made is told once, not every frame.
+    #[test]
+    fn each_song_is_recorded_on_its_own_when_recording_is_on() {
+        let d = TempDir::new("night-rec");
+        let a_file = d.file("Toto - Africa.mp4", b"x");
+        let b_file = d.file("ABBA - Waterloo.mp4", b"x");
+        let idx = index_with(&[("Toto", "Africa", &a_file), ("ABBA", "Waterloo", &b_file)]);
+        let mut n = Night::new(None, PlayerPrefs::default(), MusicPrefs::default());
+        n.show.options.auto_advance_secs = None;
+        let a = n.show.add_singer("Ann").unwrap();
+        let b = n.show.add_singer("Bo").unwrap();
+        n.queue_by_id(a, &a_file, &idx);
+        n.queue_by_id(b, &b_file, &idx);
+        // Off: nothing opened, nothing recorded.
+        n.record_tick();
+        assert!(!n.recorder.is_open());
+        // On, with tests' pretend input.
+        let rec = d.0.join("recs");
+        n.prefs.record.on = true;
+        n.prefs.record.folder = Some(rec.clone());
+        n.recorder.open_fake(1, 8_000);
+        n.start_next(&idx);
+        let ann = n.show.current().unwrap().started;
+        n.record_follow(Some(ann), false);
+        assert_eq!(n.recorder.take_key(), Some(ann));
+        let path = n.recorder.take_path().unwrap().to_path_buf();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(
+            name.ends_with(" Ann - Africa (Toto).mp3")
+                || name.ends_with(" Ann - Africa (Toto).wav"),
+            "{name}"
+        );
+        assert_eq!(
+            path.parent().unwrap().parent(),
+            Some(rec.as_path()),
+            "tonight's folder"
+        );
+        n.record_follow(Some(ann), true);
+        n.record_follow(Some(ann), false);
+        assert_eq!(
+            n.recorder.take_key(),
+            Some(ann),
+            "the same take through a pause"
+        );
+        // The song ends: so does the take.
+        n.record_follow(None, false);
+        assert_eq!(n.recorder.take_key(), None);
+        // Bo's song, into a folder that can't be made (a file's in the way).
+        std::fs::write(d.0.join("blocked"), "").unwrap();
+        n.prefs.record.folder = Some(d.0.join("blocked"));
+        n.start_next(&idx);
+        let bo = n.show.current().unwrap().started;
+        n.message = None;
+        n.record_follow(Some(bo), false);
+        assert!(n
+            .message
+            .take()
+            .is_some_and(|(t, warn)| warn && t.starts_with("Not recording this song")));
+        n.record_follow(Some(bo), false);
+        assert!(n.message.is_none(), "told once");
+        assert_eq!(n.recorder.take_key(), None);
+        // Turned off: the input's closed.
+        n.prefs.record.on = false;
+        n.record_tick();
+        assert!(!n.recorder.is_open());
+    }
+
+    /// A backup made on one computer brings the singers and past nights
+    /// back on another, once: a second time adds nothing new.
+    #[test]
+    fn a_backup_brings_singers_and_nights_back() {
+        use crate::host::people_ui::Export;
+        let (old, new) = (TempDir::new("backup-old"), TempDir::new("backup-new"));
+        let a_file = old.file("Toto - Africa.mp4", b"x");
+        let idx = index_with(&[("Toto", "Africa", &a_file)]);
+        let night = crate::host::recap::Recap {
+            start: 1_766_000_000,
+            end: 1_766_003_600,
+            songs: Vec::new(),
+        };
+        crate::host::recap::keep(&old.0, &night, 1).unwrap();
+        let mut n = Night::new(
+            Some(old.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        let kj = bring_in::read_str("[{\"name\":\"Ann\",\"songs\":[{\"artist\":\"Toto\",\"title\":\"Africa\",\"keychange\":2}]}]");
+        n.bring_in(kj).unwrap();
+        let file = old.0.join("backup.json");
+        n.export_singers(Export::Backup, &file).unwrap();
+        let mut m = Night::new(
+            Some(new.0.clone()),
+            PlayerPrefs::default(),
+            MusicPrefs::default(),
+        );
+        let inc = bring_in::read(&file).unwrap();
+        let p = m.bring_in_preview(&inc, &idx);
+        assert_eq!(
+            p,
+            crate::host::people_ui::Preview {
+                known: 0,
+                in_library: 1,
+                new_nights: 1
+            }
+        );
+        assert_eq!(
+            m.bring_in(inc.clone()).unwrap(),
+            "Brought in 1 new singer, and 1 past night."
+        );
+        assert_eq!(crate::host::recap::kept(&new.0).len(), 1);
+        let songs = m.sang_before("Ann", &idx);
+        assert_eq!(songs.len(), 1);
+        assert!(songs[0].song.is_some() && songs[0].adjust.key == 2);
+        // Again: nothing new.
+        assert_eq!(m.bring_in_preview(&inc, &idx).new_nights, 0);
+        assert_eq!(
+            m.bring_in(inc).unwrap(),
+            "Brought in 0 new singers, 1 singer already known got their songs added."
+        );
+        assert_eq!(crate::host::recap::kept(&new.0).len(), 1);
     }
 
     #[test]

@@ -13,6 +13,8 @@ pub enum Shortcut {
     Ahead,
     KeyDown,
     KeyUp,
+    /// A sound board pad, by its place on the board (0 for F1).
+    Pad(usize),
 }
 
 /// How far ← and → jump, in seconds.
@@ -34,6 +36,7 @@ pub fn help() -> String {
          N: start the next singer (during a song, press it twice)\n\
          Left / right arrow: back or ahead 10 seconds\n\
          − / +: key down or up\n\
+         F1 to F8: the sound board's first eight pads\n\
          {FULLSCREEN_KEY} on the singer screen: fullscreen on or off (Esc: off)\n\n\
          They wait while you're typing in a box: click outside it first."
     )
@@ -128,6 +131,14 @@ fn shortcut(key: Key) -> Option<Shortcut> {
         Key::ArrowRight => Some(Shortcut::Ahead),
         Key::Minus => Some(Shortcut::KeyDown),
         Key::Plus | Key::Equals => Some(Shortcut::KeyUp),
+        Key::F1 => Some(Shortcut::Pad(0)),
+        Key::F2 => Some(Shortcut::Pad(1)),
+        Key::F3 => Some(Shortcut::Pad(2)),
+        Key::F4 => Some(Shortcut::Pad(3)),
+        Key::F5 => Some(Shortcut::Pad(4)),
+        Key::F6 => Some(Shortcut::Pad(5)),
+        Key::F7 => Some(Shortcut::Pad(6)),
+        Key::F8 => Some(Shortcut::Pad(7)),
         _ => None,
     }
 }
@@ -194,6 +205,21 @@ mod tests {
         // It isn't one of the show's shortcuts too.
         let mut s = Shortcuts::default();
         assert_eq!(s.pressed(&f(ctrl_cmd, false), Instant::now()), []);
+    }
+
+    #[test]
+    fn f1_to_f8_are_the_sound_boards_pads_and_not_while_typing() {
+        let none = Modifiers::NONE;
+        let mut s = Shortcuts::default();
+        let now = Instant::now();
+        let keys = [Key::F1, Key::F8, Key::F9, Key::F11];
+        let events: Vec<Event> = keys.iter().map(|&k| key(k, true, false, none)).collect();
+        assert_eq!(
+            s.pressed(&events, now),
+            [Shortcut::Pad(0), Shortcut::Pad(7)]
+        );
+        let typing = [Event::Text("Jo".into()), key(Key::F2, true, false, none)];
+        assert_eq!(s.pressed(&typing, now), []);
     }
 
     #[test]

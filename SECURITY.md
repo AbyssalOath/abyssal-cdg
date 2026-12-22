@@ -140,9 +140,11 @@ what a "vulnerability" can mean here.
     text with `textContent` under a strict Content-Security-Policy, and the desktop
     strips control and invisible/bidi characters from names and from requests for
     songs that aren't in the library (which are also length-limited, and kept to
-    1,000). The host's own request page is the only link the desktop sends phones:
-    it must be an `http`/`https` address with no spaces or HTML characters, is
-    checked again on the phone, and opens in a new tab with `noopener`.
+    1,000). The host's own request page and tip page are the only links the
+    desktop sends phones: each must be an `http`/`https` address with no spaces
+    or HTML characters, is checked again on the phone, and opens in a new tab
+    with `noopener`. The tip button's words are set as text, cut to 30
+    characters.
   - *Guests' names and earlier songs.* A guest who changes their name, or types a
     known singer's, gets nothing of that person's until the host says it's them: not
     their songs from other nights, their favorites or their photo. A phone can tell

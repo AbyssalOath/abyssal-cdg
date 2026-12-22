@@ -95,7 +95,7 @@ fn lufs(power: f64) -> f64 {
 /// How loud `audio` is overall, in LUFS. `None` if it's silent or under
 /// 0.4 seconds long. Quiet stretches (an intro's silence, a pause) don't
 /// count, as the standard has it.
-fn measure(audio: &[i16], channels: u16, rate: u32) -> Option<f64> {
+pub(super) fn measure(audio: &[i16], channels: u16, rate: u32) -> Option<f64> {
     let ch = channels.max(1) as usize;
     // Below 8 kHz the filters make no sense (and no song is).
     if rate < 8_000 {

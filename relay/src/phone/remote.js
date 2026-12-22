@@ -336,6 +336,7 @@ function renderShow() {
   }
   $("rm-music").textContent = s.music ? "🎵 Music between singers: on" : "🎵 Music between singers: off";
   $("rm-music").classList.toggle("primary", s.music);
+  renderPads(s.pads || []);
   const list = $("rm-up");
   list.textContent = "";
   $("rm-up-none").hidden = s.up.length > 0;
@@ -361,6 +362,23 @@ function renderShow() {
     list.appendChild(li);
   });
 }
+
+/** The sound board's pads (made again only when they change, so a tap
+ * isn't lost to a redraw). */
+function renderPads(pads) {
+  $("rm-board").hidden = pads.length === 0;
+  const key = JSON.stringify(pads);
+  if (state.padsKey === key) return;
+  state.padsKey = key;
+  const box = $("rm-pads");
+  box.textContent = "";
+  for (const p of pads) {
+    const b = el("button", "big", p.name);
+    b.onclick = () => command({ do: "pad", id: p.id });
+    box.appendChild(b);
+  }
+}
+$("rm-pads-stop").onclick = () => command({ do: "pads-stop" });
 
 /** Asks first: a tap in a pocket mustn't end someone's song. */
 function ask(text, icon, yes, then) {

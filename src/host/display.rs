@@ -112,6 +112,9 @@ pub struct Look<'a> {
     pub words: WordLayout,
     /// There's a scrolling line: the bottom is kept free for it.
     pub line: bool,
+    /// There's a line of who's coming up during songs: the song is made
+    /// smaller to leave the bottom free for it.
+    pub ticker: bool,
     /// The picture and the line also show between two singers ("Up next"
     /// and the crowd's card), not only while nobody's up.
     pub between_singers: bool,
@@ -146,6 +149,7 @@ impl Look<'_> {
             invite: true,
             words: WordLayout::default(),
             line: false,
+            ticker: false,
             between_singers: false,
             margin_pct: 0,
             box_pct: BOX_PCT,
@@ -157,7 +161,7 @@ impl Look<'_> {
 pub const BOX_PCT: u8 = 73;
 
 /// The part of the screen the TV really shows.
-fn visible(rect: Rect, look: &Look) -> Rect {
+pub fn visible(rect: Rect, look: &Look) -> Rect {
     rect.shrink2(rect.size() * look.margin_pct.min(MAX_MARGIN_PCT) as f32 / 100.0)
 }
 
@@ -171,13 +175,24 @@ pub fn line_band(rect: Rect, look: &Look) -> Rect {
     Rect::from_min_max(egui::pos2(rect.left(), top), rect.max)
 }
 
+/// Where the line of who's coming up goes during songs.
+pub fn ticker_band(rect: Rect, look: &Look) -> Rect {
+    let rect = visible(rect, look);
+    let top = rect.bottom() - rect.height() * super::look::TICKER_HEIGHT;
+    Rect::from_min_max(egui::pos2(rect.left(), top), rect.max)
+}
+
 /// The part of the screen everything but the host's picture and the
 /// scrolling line goes in.
 fn inside(rect: Rect, screen: &Screen, look: &Look) -> Rect {
-    if look.shows_on(screen) {
-        own_area(rect, look)
-    } else {
-        visible(rect, look)
+    match screen {
+        Screen::Picture { .. } if look.ticker => {
+            let mut r = visible(rect, look);
+            r.max.y = ticker_band(rect, look).top();
+            r
+        }
+        _ if look.shows_on(screen) => own_area(rect, look),
+        _ => visible(rect, look),
     }
 }
 
@@ -587,7 +602,7 @@ fn outlines(
 }
 
 /// The host's picture, covering the screen or all of it inside.
-fn draw_backdrop(painter: &egui::Painter, rect: Rect, tex: &TextureHandle, look: &Look) {
+pub fn draw_backdrop(painter: &egui::Painter, rect: Rect, tex: &TextureHandle, look: &Look) {
     let size = tex.size_vec2();
     let (x, y) = (rect.width() / size.x, rect.height() / size.y);
     let k = if look.fill { x.max(y) } else { x.min(y) };
@@ -704,9 +719,30 @@ fn draw_cards(painter: &egui::Painter, rect: Rect, codes: &Codes, clear: f32) {
     let h = rect.height();
     let font = FontId::proportional(caption_size(h));
     let (cards, side) = card_layout(rect, codes.cards.len(), codes.size_pct, codes.corner, clear);
+    for (card, c) in cards.into_iter().zip(&codes.cards) {
+        draw_card(painter, card, side, c, codes, &font);
+    }
+}
+
+/// How big a card is for a code `side` across (its caption below it).
+pub fn card_size(side: f32, h: f32) -> egui::Vec2 {
+    let pad = side * 0.06;
+    egui::vec2(side + pad * 2.0, side + pad * 2.0 + caption_size(h) * 1.7)
+}
+
+/// One code on its card at `card` (see [`card_size`]), the code `side`
+/// across, in the colors and brightness of `codes`.
+pub fn draw_card(
+    painter: &egui::Painter,
+    card: Rect,
+    side: f32,
+    c: &Card,
+    codes: &Codes,
+    font: &FontId,
+) {
     let pad = side * 0.06;
     let (paper, ink) = card_colors(codes.color, codes.brightness_pct);
-    for (card, c) in cards.into_iter().zip(&codes.cards) {
+    {
         painter.rect_filled(card, pad, paper);
         let code = Rect::from_min_size(card.min + egui::vec2(pad, pad), egui::vec2(side, side));
         painter.image(
@@ -1052,6 +1088,93 @@ mod tests {
                 })
                 .count();
             assert_eq!(drawn, if during { 2 } else { 0 }, "during songs: {during}");
+        }
+    }
+
+    /// With the line of who's coming up during songs, the song, the QR
+    /// codes and the labels all stay above it, on any screen and margin;
+    /// without it, the song has the whole height as before.
+    #[test]
+    fn the_ticker_keeps_the_bottom_free_during_songs() {
+        let ctx = egui::Context::default();
+        let tex = |name, size| {
+            let img = egui::ColorImage::filled(size, Color32::BLUE);
+            ctx.load_texture(name, img, Default::default())
+        };
+        let qr = tex("q", [4, 4]);
+        let (cdg, video) = (tex("cdg", [300, 216]), tex("video", [320, 180]));
+        let tv = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let old_tv = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1024.0, 768.0));
+        for (rect, song) in [(tv, &cdg), (tv, &video), (old_tv, &cdg)] {
+            for (ticker, margin_pct, corner) in [true, false].into_iter().flat_map(|t| {
+                [0, 10]
+                    .into_iter()
+                    .flat_map(move |m| CORNERS.map(|c| (t, m, c)))
+            }) {
+                let screen = Screen::Picture {
+                    tex: Some(song),
+                    error: None,
+                    labels: Labels {
+                        singing: Some("Ann"),
+                        next: Some("Bo"),
+                        intro: true,
+                    },
+                };
+                let codes = Codes {
+                    cards: vec![
+                        Card {
+                            qr: &qr,
+                            caption: "Scan",
+                        };
+                        2
+                    ],
+                    corner,
+                    ..Codes::none()
+                };
+                let look = Look {
+                    ticker,
+                    margin_pct,
+                    ..Look::plain()
+                };
+                let mut drawn = None;
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    drawn = Some(draw(ui.painter(), rect, &screen, &codes, &look));
+                });
+                out.textures_delta.clear();
+                let drawn = drawn.unwrap();
+                let band = ticker_band(rect, &look);
+                let song_rect = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Mesh(m) if m.texture_id == song.id() => {
+                            Some(Rect::from_points(
+                                &m.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(),
+                            ))
+                        }
+                        egui::Shape::Rect(r) if r.fill_texture_id() == song.id() => Some(r.rect),
+                        _ => None,
+                    })
+                    .expect("the song is drawn");
+                let at = format!("{rect:?} ticker {ticker} margin {margin_pct} {corner:?}");
+                if ticker {
+                    assert!(song_rect.bottom() <= band.top() + 0.5, "{at}");
+                    assert!(drawn.inside.bottom() <= band.top() + 0.5, "{at}");
+                    for t in &drawn.taken {
+                        assert!(t.bottom() <= band.top() + 0.5, "{at}: {t:?}");
+                    }
+                    // Smaller only by the band: no more.
+                    let lost = 1.0
+                        - song_rect.height()
+                            / (rect.height() * (1.0 - 2.0 * margin_pct as f32 / 100.0));
+                    assert!(
+                        lost < crate::host::look::TICKER_HEIGHT + 0.01,
+                        "{at}: {lost}"
+                    );
+                } else if margin_pct == 0 && song.id() == cdg.id() && rect == tv {
+                    assert!((song_rect.height() - rect.height()).abs() < 0.5, "{at}");
+                }
+            }
         }
     }
 

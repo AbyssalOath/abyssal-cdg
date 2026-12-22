@@ -26,6 +26,9 @@
 
 pub mod asks;
 pub mod asks_ui;
+pub mod audience;
+pub mod audience_ui;
+pub mod bring_in;
 pub mod cache;
 pub mod celebrate;
 pub mod cloudflare;
@@ -63,6 +66,8 @@ pub mod qr;
 pub mod reactions;
 pub mod recap;
 pub mod recap_ui;
+pub mod recorder;
+pub mod recording_ui;
 pub mod relay;
 pub mod remote;
 pub mod remote_ui;
@@ -74,10 +79,16 @@ pub mod shortcuts;
 pub mod showfile;
 pub mod slides;
 pub mod songbook;
+pub mod sound;
+pub mod soundboard;
+pub mod soundboard_ui;
 pub mod store;
 pub mod tap_test;
+pub mod tips;
+pub mod tips_ui;
 pub mod to_editor;
 pub mod ui;
+pub mod venues_ui;
 pub mod wheel;
 pub mod worker;
 pub mod zipread;
@@ -94,8 +105,10 @@ enum SettingsTab {
     Library,
     Playback,
     Screen,
+    Audience,
     Music,
     Phones,
+    Recording,
     HostMode,
 }
 
@@ -137,6 +150,7 @@ pub struct HostState {
     just: Option<just_play::JustPlay>,
     /// The ▶ Just play screen is showing (instead of the editor).
     just_active: bool,
+    venue_bar: venues_ui::VenueBar,
 }
 
 impl HostState {
@@ -171,6 +185,7 @@ impl HostState {
             requests: Vec::new(),
             just: None,
             just_active: false,
+            venue_bar: Default::default(),
         }
     }
 
@@ -262,8 +277,75 @@ impl HostState {
         self.active && self.settings.enabled
     }
 
-    fn save(&self) {
+    /// Saves the settings (into the venue in use too), and deletes singer
+    /// screen pictures no venue shows any more.
+    fn save(&mut self) {
+        self.settings.keep_venue();
         self.settings.save_to(self.data_dir.as_deref());
+        if let Some(dir) = &self.data_dir {
+            let (mut backdrops, mut pieces) = self.settings.pictures_in_use();
+            if let Some(n) = &self.night {
+                // (Chosen but not saved yet.)
+                backdrops.extend(n.look.picture);
+                backdrops.extend(n.look.audience.picture);
+                pieces.extend(collage::ids_of(&n.look.pictures));
+            }
+            look::tidy(dir, &backdrops);
+            collage::tidy(dir, &pieces);
+            // (A sound just added to the night's board isn't lost: it's
+            // saved with it.)
+            let board = self
+                .night
+                .as_ref()
+                .map_or(&self.settings.soundboard, |n| &n.board);
+            soundboard::tidy(dir, board);
+        }
+    }
+
+    /// Does what the venue bar asked: the night (and ▶ Just play) take on
+    /// the venue's settings straight away.
+    fn venue_action(&mut self, action: venues_ui::VenueAction) {
+        use venues_ui::VenueAction;
+        // Anything changed in the night not saved yet stays with the venue
+        // it was changed in.
+        if let Some(n) = &self.night {
+            self.settings.player = n.prefs().clone();
+            self.settings.music = n.music_prefs.clone();
+            self.settings.screen = n.look.clone();
+        }
+        let switching = match action {
+            VenueAction::Switch(i) => {
+                self.settings.switch_venue(i);
+                true
+            }
+            VenueAction::Add(name) => {
+                self.settings.add_venue(&name);
+                false
+            }
+            VenueAction::Rename(i, name) => {
+                self.settings.rename_venue(i, &name);
+                false
+            }
+            VenueAction::Remove(i) => {
+                let was = self.settings.venue;
+                self.settings.remove_venue(i);
+                i == was
+            }
+        };
+        if switching {
+            if let Some(n) = &mut self.night {
+                n.use_settings(
+                    self.settings.player.clone(),
+                    self.settings.music.clone(),
+                    self.settings.screen.clone(),
+                    self.settings.phones.clone(),
+                );
+            }
+            if let Some(j) = &mut self.just {
+                j.use_prefs(&self.settings.player);
+            }
+        }
+        self.save();
     }
 
     fn root_configs(&self) -> Vec<RootConfig> {
@@ -298,6 +380,7 @@ impl HostState {
             );
             night.phone_prefs = self.settings.phones.clone();
             night.look = self.settings.screen.clone();
+            night.board = self.settings.soundboard.clone();
             self.night = Some(night);
         }
         if let Some(n) = &mut self.night {
@@ -357,6 +440,54 @@ impl HostState {
         self.save();
     }
 
+    /// Says, once, that the settings file couldn't all be read, and where
+    /// the copy of it is.
+    fn draw_unreadable(&mut self, ctx: &egui::Context) {
+        let Some(u) = &self.settings.unreadable else {
+            return;
+        };
+        let mut ok = false;
+        egui::Window::new("Host settings couldn't all be read")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                if u.lost.is_empty() {
+                    ui.label(
+                        "Host mode's settings file was damaged, so its settings are back to \
+                         how they start. Your songs, singers and nights aren't affected.",
+                    );
+                } else {
+                    let parts: Vec<&str> = u.lost.iter().map(|k| settings::part_name(k)).collect();
+                    ui.label(format!(
+                        "Part of Host mode's settings file couldn't be read ({}), so that part is \
+                         back to how it starts. Everything else was kept.",
+                        parts.join(", ")
+                    ));
+                }
+                match &u.copy {
+                    Some(copy) => {
+                        ui.label("A copy of the file as it was is kept here:");
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(copy.display().to_string()).monospace(),
+                            )
+                            .selectable(true),
+                        );
+                    }
+                    None => {
+                        ui.label("A copy of it couldn't be kept.");
+                    }
+                }
+                ok = ui.button("OK").clicked();
+            });
+        if ok {
+            self.settings.unreadable = None;
+            self.save();
+        }
+    }
+
     /// Turns host mode off and deletes its own files (never song files).
     pub fn turn_off_and_remove_data(&mut self) {
         if let Some(lib) = self.library.take() {
@@ -398,6 +529,9 @@ impl HostState {
     /// button while host mode is off). `blocked` while another first-launch
     /// window (the disclaimer) is showing, so they never stack.
     pub fn draw_prompt(&mut self, ctx: &egui::Context, blocked: bool) {
+        if !blocked {
+            self.draw_unreadable(ctx);
+        }
         if !self.prompt_open || blocked {
             return;
         }
@@ -455,6 +589,14 @@ impl HostState {
             ui.horizontal(|ui| {
                 ui.heading("Abyssal CDG Creator");
                 ui.label(egui::RichText::new("Host mode (beta)").weak());
+                if self.settings.venues.len() > 1 {
+                    ui.label(
+                        egui::RichText::new(format!("· 🏠 {}", self.settings.venue_name())).weak(),
+                    )
+                    .on_hover_text(
+                        "The venue whose settings are in use: change it in ⚙ Host settings.",
+                    );
+                }
             });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -483,6 +625,8 @@ impl HostState {
                     self.requests_win.button(ui, &n.asks);
                     self.recap_win.button(ui, n);
                     self.pick_win.button(ui);
+                    n.board_win.button(ui);
+                    n.tips_win.button(ui);
                 }
                 ui.label(egui::RichText::new("⌨ Shortcuts").weak())
                     .on_hover_text(shortcuts::help());
@@ -535,6 +679,9 @@ impl HostState {
             let room = &self.settings.songbook.title;
             self.recap_win.ui(ui.ctx(), n, room);
             self.pick_win.ui(ui.ctx(), n, &index);
+            n.board_window(ui.ctx());
+            let venue = self.settings.venue_name().to_string();
+            n.tips_window(ui.ctx(), &venue);
             if self.phones_win.ui(ui.ctx(), n, &mut self.settings.phones)
                 && !ui.ctx().input(|i| i.pointer.any_down())
             {
@@ -567,11 +714,13 @@ impl HostState {
         let Some(n) = &self.night else { return };
         let changed = n.prefs() != &self.settings.player
             || n.music_prefs != self.settings.music
-            || n.look != self.settings.screen;
+            || n.look != self.settings.screen
+            || n.board != self.settings.soundboard;
         if changed && !ctx.input(|i| i.pointer.any_down()) {
             self.settings.player = n.prefs().clone();
             self.settings.music = n.music_prefs.clone();
             self.settings.screen = n.look.clone();
+            self.settings.soundboard = n.board.clone();
             self.save();
         }
     }
@@ -584,6 +733,8 @@ impl HostState {
         let mut open = true;
         let mut actions = Vec::new();
         let mut phones_changed = false;
+        let mut venue_action = None;
+        let room_open = self.night.as_ref().is_some_and(|n| n.phones.room.is_some());
         egui::Window::new("Host settings")
             .open(&mut open)
             .collapsible(false)
@@ -593,13 +744,17 @@ impl HostState {
             .min_width(560.0)
             .min_height(360.0)
             .show(ctx, |ui| {
+                venue_action = self.venue_bar.ui(ui, &self.settings, room_open);
+                ui.separator();
                 ui.horizontal(|ui| {
                     for (tab, label) in [
                         (SettingsTab::Library, "📁 Library"),
                         (SettingsTab::Playback, "🔈 Playback"),
                         (SettingsTab::Screen, "📺 Singer screen"),
+                        (SettingsTab::Audience, "👥 Audience screen"),
                         (SettingsTab::Music, "🎵 Background music"),
                         (SettingsTab::Phones, "📱 Phones"),
+                        (SettingsTab::Recording, "⏺ Recording"),
                         (SettingsTab::HostMode, "🎤 Host mode"),
                     ] {
                         ui.selectable_value(&mut self.settings_tab, tab, label);
@@ -627,9 +782,19 @@ impl HostState {
                                 n.look_settings(ui);
                             }
                         }
+                        SettingsTab::Audience => {
+                            if let Some(n) = &mut self.night {
+                                n.audience_settings(ui);
+                            }
+                        }
                         SettingsTab::Music => {
                             if let Some(n) = &mut self.night {
                                 n.music_settings(ui);
+                            }
+                        }
+                        SettingsTab::Recording => {
+                            if let Some(n) = &mut self.night {
+                                n.recording_settings(ui);
                             }
                         }
                         SettingsTab::Phones => {
@@ -685,6 +850,9 @@ impl HostState {
         }
         if phones_changed {
             self.save();
+        }
+        if let Some(a) = venue_action {
+            self.venue_action(a);
         }
         for a in actions {
             self.apply(a);
@@ -838,6 +1006,55 @@ mod tests {
             !h.prompt_open,
             "removing data doesn't bring the prompt back"
         );
+    }
+
+    /// Switching venue changes what the night uses straight away, keeps
+    /// what was changed in the one before, and is remembered.
+    #[test]
+    fn venues_switch_the_nights_settings_and_keep_their_own() {
+        use venues_ui::VenueAction;
+        let d = TempDir::new("venues");
+        let mut h = HostState::with_data_dir(Some(d.0.clone()));
+        h.turn_on();
+        h.ensure_running(&egui::Context::default());
+        assert_eq!(h.settings.venue_name(), settings::FIRST_VENUE);
+        let n = h.night.as_mut().unwrap();
+        n.prefs.volume = 0.6;
+        n.prefs.screen_delay_ms.insert("default".into(), 150);
+        n.look.title = "Home".into();
+        n.phone_prefs.wifi_name = "HomeNet".into();
+        h.settings.phones.wifi_name = "HomeNet".into();
+        // Changed in the night, not saved yet: the new venue starts as a
+        // copy of it all the same.
+        h.venue_action(VenueAction::Add("The Crown".into()));
+        assert_eq!(h.settings.venue, 1);
+        assert_eq!(h.settings.player.volume, 0.6);
+        let n = h.night.as_mut().unwrap();
+        n.prefs.volume = 0.9;
+        n.look.title = "The Crown".into();
+        h.settings.phones.wifi_name = "CrownGuest".into();
+        h.save();
+        h.venue_action(VenueAction::Switch(0));
+        let n = h.night.as_ref().unwrap();
+        assert_eq!(n.prefs().volume, 0.6);
+        assert_eq!(n.look.title, "Home");
+        assert_eq!(n.phone_prefs.wifi_name, "HomeNet");
+        assert_eq!(n.prefs().screen_delay_ms.get("default"), Some(&150));
+        // Kept for next time, the Crown's settings with it.
+        let mut h = HostState::with_data_dir(Some(d.0.clone()));
+        assert_eq!(h.settings.venue_name(), settings::FIRST_VENUE);
+        assert_eq!(h.settings.player.volume, 0.6);
+        h.ensure_running(&egui::Context::default());
+        h.venue_action(VenueAction::Switch(1));
+        let n = h.night.as_ref().unwrap();
+        assert_eq!(n.prefs().volume, 0.9);
+        assert_eq!(n.look.title, "The Crown");
+        assert_eq!(n.phone_prefs.wifi_name, "CrownGuest");
+        // Removing the one in use goes back to the first.
+        h.venue_action(VenueAction::Remove(1));
+        assert_eq!(h.settings.venues.len(), 1);
+        assert_eq!(h.night.as_ref().unwrap().look.title, "Home");
+        h.turn_off();
     }
 
     /// A venue-sized library: 50,000 songs in 2,500 artist folders. Times

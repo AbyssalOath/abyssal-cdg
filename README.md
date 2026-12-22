@@ -185,9 +185,19 @@ once you know your way around.
   with the songs they sang and their keys. A guest whose name is taken
   chooses another on their phone.
 - Your own phone as a remote for the show: pause, stop, next singer, the
-  volumes, music and the line-up, with big buttons. It's paired with a
+  volumes, music, the line-up and the sound board, with big buttons. It's paired with a
   code shown only on the laptop and your OK there, and has a key of its
   own.
+- An audience screen for a second TV (who's singing, who's next and how
+  long until they're up), who's next scrolling along the bottom during
+  songs, and a sound board (applause, air horn, drum roll and your own
+  sounds, on F1 to F8).
+- Settings for each venue you host at; sound settings that work with a
+  mixer (music on its own output, mono, bass/middle/treble); recording
+  each singer's song (off unless you turn it on).
+- Bring in your regulars from OpenKJ or a spreadsheet, and back up or
+  export your singers. A "Tip the KJ" code and phone button for your own
+  tip page, and a private note of tips by night and venue.
 
 The full walkthrough is in **[FEATURES.md](FEATURES.md)** (Host mode in
 **[HOST_MODE.md](HOST_MODE.md)**), and the newest
