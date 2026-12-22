@@ -331,7 +331,8 @@ mod tests {
             got = take();
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert_eq!(got, [song]);
+        // Made a full path first (on Windows, given its drive letter).
+        assert_eq!(got, [std::path::absolute(&song).unwrap()]);
         // The wrong password is refused, and nothing is queued.
         let mut info: Info = serde_json::from_str(&info).unwrap();
         info.token = "0".repeat(64);
